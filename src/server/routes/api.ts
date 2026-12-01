@@ -4,21 +4,30 @@ import {
   AbsenceReason,
   AttendanceStatus,
   CoachAssignmentRole,
+  DevelopmentFocus,
+  DevelopmentPlanStatus,
   DominantFoot,
+  MatchStatus,
   PlayerGender,
   PlayerPosition,
   PlayerStatus,
+  ReportType,
   TrainingFocus,
   TrainingStatus,
   UserRole,
   type AttendanceRecord,
   type DashboardSummary,
+  type DevelopmentPlan,
+  type MatchAppearance,
+  type MatchSession,
   type Player,
+  type PlayerEvaluation,
   type TrainingSession,
 } from '../../shared/types.ts';
 import type { AcademyDataStore } from '../db/store.ts';
 import {
   assertCoachCategoryAccess,
+  assertParentLinkedToPlayer,
   assertResourceBelongsToTenant,
   requireAuth,
   requireRole,
@@ -36,6 +45,32 @@ const VALID_TRAINING_STATUSES = new Set<string>(Object.values(TrainingStatus));
 const VALID_TRAINING_FOCUSES = new Set<string>(Object.values(TrainingFocus));
 const VALID_ATTENDANCE_STATUSES = new Set<string>(Object.values(AttendanceStatus));
 const VALID_ABSENCE_REASONS = new Set<string>(Object.values(AbsenceReason));
+const VALID_DEV_FOCUSES = new Set<string>(Object.values(DevelopmentFocus));
+const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus));
+const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
+const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
+
+function sanitizeCsvCell(value: string | number): string {
+  const raw = String(value ?? '');
+  // Guard against spreadsheet formula injection (=, +, -, @, tab, CR)
+  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(formulaSafe)) {
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
+  }
+  return formulaSafe;
+}
+
+function isValidRating(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5;
+}
+
+function isValidProgress(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
 
 const LOGO_DATA_URL_REGEX = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_LOGO_BYTES = 1_200_000;
@@ -139,6 +174,19 @@ export function createApiRouter(store: AcademyDataStore): Router {
     const schoolSeasons = Array.from(store.seasons.values()).filter((s) => s.school_id === scopedSchoolId);
     const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
 
+    if (user.role === UserRole.PARENT) {
+      const linkedIds = store.getLinkedPlayerIdsForParent(user.id, scopedSchoolId);
+      const summary: DashboardSummary = {
+        role: user.role,
+        school_name: school.name,
+        school_short_name: school.short_name,
+        school_logo: school.logo,
+        linked_children_count: linkedIds.size,
+        active_season_name: activeSeason?.name ?? null,
+      };
+      return res.json(summary);
+    }
+
     if (user.role === UserRole.SCHOOL_ADMIN) {
       const coaches = Array.from(store.users.values()).filter(
         (u) =>
@@ -162,6 +210,20 @@ export function createApiRouter(store: AcademyDataStore): Router {
       const attendanceRate =
         attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
 
+      const evaluations = Array.from(store.playerEvaluations.values()).filter(
+        (ev) => ev.school_id === scopedSchoolId && (!activeSeason || ev.season_id === activeSeason.id)
+      );
+      const activePlans = Array.from(store.developmentPlans.values()).filter(
+        (dp) =>
+          dp.school_id === scopedSchoolId &&
+          dp.status === DevelopmentPlanStatus.ACTIVE &&
+          (!activeSeason || dp.season_id === activeSeason.id)
+      );
+      const matches = Array.from(store.matches.values()).filter(
+        (m) => m.school_id === scopedSchoolId && (!activeSeason || m.season_id === activeSeason.id)
+      );
+      const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
+
       const summary: DashboardSummary = {
         role: user.role,
         school_name: school.name,
@@ -173,6 +235,10 @@ export function createApiRouter(store: AcademyDataStore): Router {
         training_count: trainings.length,
         completed_training_count: completedTrainings.length,
         attendance_rate: attendanceRate,
+        match_count: matches.length,
+        completed_match_count: completedMatches.length,
+        evaluation_count: evaluations.length,
+        active_development_plans_count: activePlans.length,
         active_season_name: activeSeason?.name ?? null,
       };
       return res.json(summary);
@@ -201,6 +267,26 @@ export function createApiRouter(store: AcademyDataStore): Router {
     const attendanceRate =
       attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
 
+    const assignedPlayerIds = new Set(
+      Array.from(store.players.values())
+        .filter((p) => p.school_id === scopedSchoolId && assignedCatIds.has(p.category_id))
+        .map((p) => p.id)
+    );
+
+    const evaluations = Array.from(store.playerEvaluations.values()).filter(
+      (ev) => ev.school_id === scopedSchoolId && assignedCatIds.has(ev.category_id)
+    );
+    const activePlans = Array.from(store.developmentPlans.values()).filter(
+      (dp) =>
+        dp.school_id === scopedSchoolId &&
+        dp.status === DevelopmentPlanStatus.ACTIVE &&
+        assignedPlayerIds.has(dp.player_id)
+    );
+    const matches = Array.from(store.matches.values()).filter(
+      (m) => m.school_id === scopedSchoolId && assignedCatIds.has(m.category_id)
+    );
+    const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
+
     const summary: DashboardSummary = {
       role: user.role,
       school_name: school.name,
@@ -211,6 +297,10 @@ export function createApiRouter(store: AcademyDataStore): Router {
       training_count: trainings.length,
       completed_training_count: completedTrainings.length,
       attendance_rate: attendanceRate,
+      match_count: matches.length,
+      completed_match_count: completedMatches.length,
+      evaluation_count: evaluations.length,
+      active_development_plans_count: activePlans.length,
       active_season_name: activeSeason?.name ?? null,
       assigned_categories: assignedCategories,
     };
@@ -454,6 +544,7 @@ export function createApiRouter(store: AcademyDataStore): Router {
         school_id,
         active,
         category_assignments,
+        linked_player_ids,
       } = req.body ?? {};
 
       if (!isNonEmptyString(first_name) || !isNonEmptyString(last_name) || !isNonEmptyString(email)) {
@@ -472,6 +563,18 @@ export function createApiRouter(store: AcademyDataStore): Router {
 
       const targetSchoolId = resolveScopedSchoolId(req, res, store, school_id);
       if (!targetSchoolId) return;
+
+      const validLinkedPlayerIds: string[] = [];
+      if (role === UserRole.PARENT && Array.isArray(linked_player_ids)) {
+        for (const pId of linked_player_ids) {
+          if (typeof pId !== 'string') continue;
+          const player = store.players.get(pId);
+          if (!player || player.school_id !== targetSchoolId) {
+            return res.status(403).json({ error: 'Forbidden: Linked player does not belong to target school' });
+          }
+          validLinkedPlayerIds.push(player.id);
+        }
+      }
 
       const normalizedEmail = email.trim().toLowerCase();
       if (store.findUserByEmail(normalizedEmail)) {
@@ -516,6 +619,10 @@ export function createApiRouter(store: AcademyDataStore): Router {
         store.setCoachCategoryAssignments(targetSchoolId, userId, validAssignments);
       }
 
+      if (role === UserRole.PARENT && validLinkedPlayerIds.length > 0) {
+        store.setParentPlayerLinks(targetSchoolId, userId, validLinkedPlayerIds);
+      }
+
       return res.status(201).json({ user: store.toPublicUser(newUser) });
     }
   );
@@ -532,7 +639,8 @@ export function createApiRouter(store: AcademyDataStore): Router {
       if (!assertResourceBelongsToTenant(req, res, targetUser.school_id)) return;
 
       const caller = req.auth!.user;
-      const { first_name, last_name, email, role, active, password, category_assignments } = req.body ?? {};
+      const { first_name, last_name, email, role, active, password, category_assignments, linked_player_ids } =
+        req.body ?? {};
 
       if (role !== undefined) {
         if (!VALID_ROLES.has(role)) {
@@ -545,6 +653,20 @@ export function createApiRouter(store: AcademyDataStore): Router {
 
       if (active === false && targetUser.id === caller.id) {
         return res.status(400).json({ error: 'You cannot deactivate your own active account' });
+      }
+
+      const nextRole = (role !== undefined ? role : targetUser.role) as UserRole;
+      const validLinkedPlayerIds: string[] | null =
+        nextRole === UserRole.PARENT && Array.isArray(linked_player_ids) ? [] : null;
+      if (validLinkedPlayerIds !== null) {
+        for (const pId of linked_player_ids) {
+          if (typeof pId !== 'string') continue;
+          const player = store.players.get(pId);
+          if (!player || player.school_id !== targetUser.school_id) {
+            return res.status(403).json({ error: 'Forbidden: Linked player does not belong to user school' });
+          }
+          validLinkedPlayerIds.push(player.id);
+        }
       }
 
       if (isNonEmptyString(email)) {
@@ -583,6 +705,14 @@ export function createApiRouter(store: AcademyDataStore): Router {
           validAssignments.push({ category_id: cat.id, assignment_role: assignmentRole });
         }
         store.setCoachCategoryAssignments(targetUser.school_id, targetUser.id, validAssignments);
+      } else if (nextRole !== UserRole.HEAD_COACH && nextRole !== UserRole.ASSISTANT_COACH) {
+        store.setCoachCategoryAssignments(targetUser.school_id, targetUser.id, []);
+      }
+
+      if (validLinkedPlayerIds !== null) {
+        store.setParentPlayerLinks(targetUser.school_id, targetUser.id, validLinkedPlayerIds);
+      } else if (nextRole !== UserRole.PARENT) {
+        store.setParentPlayerLinks(targetUser.school_id, targetUser.id, []);
       }
 
       return res.json({ user: store.toPublicUser(targetUser) });
@@ -876,6 +1006,11 @@ export function createApiRouter(store: AcademyDataStore): Router {
       return res.status(404).json({ error: 'Player not found' });
     }
     if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    if (req.auth!.user.role === UserRole.PARENT) {
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+      const detailed = store.getPlayerWithDetails(player);
+      return res.json({ player: { ...detailed, notes: '' } });
+    }
     if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
 
     return res.json({ player: store.getPlayerWithDetails(player) });
@@ -1080,7 +1215,11 @@ export function createApiRouter(store: AcademyDataStore): Router {
       return res.status(404).json({ error: 'Player not found' });
     }
     if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
-    if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+    if (req.auth!.user.role === UserRole.PARENT) {
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+    } else {
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+    }
 
     const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
     const history = store.getPlayerAttendanceHistory(player.id, player.school_id, seasonId);
@@ -1362,6 +1501,954 @@ export function createApiRouter(store: AcademyDataStore): Router {
         training: store.getTrainingWithDetails(training),
         roster: store.getTrainingAttendanceRoster(training),
       });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 9. PLAYER PROFILE HISTORIES (PHASE 3)
+  // ---------------------------------------------------------------------------
+  router.get('/players/:id/evaluations', auth, (req: AuthenticatedRequest, res: Response) => {
+    const player = store.players.get(req.params.id);
+    if (!player) {
+      return res.status(404).json({ error: 'Player not found' });
+    }
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    if (req.auth!.user.role === UserRole.PARENT) {
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+    } else {
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+    }
+
+    const evaluations = Array.from(store.playerEvaluations.values())
+      .filter((ev) => ev.player_id === player.id && ev.school_id === player.school_id)
+      .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))
+      .map((ev) => store.getEvaluationWithDetails(ev));
+
+    return res.json({ evaluations });
+  });
+
+  router.get('/players/:id/development-plans', auth, (req: AuthenticatedRequest, res: Response) => {
+    const player = store.players.get(req.params.id);
+    if (!player) {
+      return res.status(404).json({ error: 'Player not found' });
+    }
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    if (req.auth!.user.role === UserRole.PARENT) {
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+    } else {
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+    }
+
+    const plans = Array.from(store.developmentPlans.values())
+      .filter((dp) => dp.player_id === player.id && dp.school_id === player.school_id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((dp) => store.getDevelopmentPlanWithDetails(dp));
+
+    return res.json({ plans });
+  });
+
+  router.get('/players/:id/matches', auth, (req: AuthenticatedRequest, res: Response) => {
+    const player = store.players.get(req.params.id);
+    if (!player) {
+      return res.status(404).json({ error: 'Player not found' });
+    }
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    if (req.auth!.user.role === UserRole.PARENT) {
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+    } else {
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+    }
+
+    const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+    const history = store.getPlayerMatchHistory(player.id, player.school_id, seasonId);
+
+    const playedItems = history.filter((item) => item.played);
+    const totalMinutes = playedItems.reduce((acc, item) => acc + item.minutes_played, 0);
+    const totalGoals = playedItems.reduce((acc, item) => acc + item.goals, 0);
+    const totalAssists = playedItems.reduce((acc, item) => acc + item.assists, 0);
+
+    return res.json({
+      history,
+      summary: {
+        appearances: playedItems.length,
+        minutes_played: totalMinutes,
+        goals: totalGoals,
+        assists: totalAssists,
+      },
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 10. PERFORMANCE EVALUATIONS (PHASE 3)
+  // ---------------------------------------------------------------------------
+  router.get('/evaluations', auth, (req: AuthenticatedRequest, res: Response) => {
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT) {
+      return res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
+    }
+
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+    const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+    if (!scopedSchoolId) return;
+
+    const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+    const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+    const playerIdFilter = typeof req.query.playerId === 'string' ? req.query.playerId : undefined;
+
+    const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+    const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+    if (categoryIdFilter) {
+      const cat = store.categories.get(categoryIdFilter);
+      if (!cat || cat.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+      }
+      if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+        return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+      }
+    }
+
+    const evaluations = Array.from(store.playerEvaluations.values())
+      .filter((ev) => {
+        if (ev.school_id !== scopedSchoolId) return false;
+        if (assignedCatIds) {
+          const player = store.players.get(ev.player_id);
+          const canSeeViaCurrentPlayer = player && assignedCatIds.has(player.category_id);
+          if (!assignedCatIds.has(ev.category_id) && !canSeeViaCurrentPlayer) return false;
+        }
+        if (categoryIdFilter && ev.category_id !== categoryIdFilter) return false;
+        if (seasonIdFilter && ev.season_id !== seasonIdFilter) return false;
+        if (playerIdFilter && ev.player_id !== playerIdFilter) return false;
+        return true;
+      })
+      .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))
+      .map((ev) => store.getEvaluationWithDetails(ev));
+
+    return res.json({ evaluations });
+  });
+
+  router.post(
+    '/evaluations',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const {
+        player_id,
+        evaluation_date,
+        period_label,
+        technical_rating,
+        tactical_rating,
+        physical_rating,
+        mental_rating,
+        strengths,
+        improvement_areas,
+        notes,
+        school_id,
+      } = req.body ?? {};
+
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, school_id);
+      if (!scopedSchoolId) return;
+
+      if (
+        !isNonEmptyString(player_id) ||
+        !isValidDateString(evaluation_date) ||
+        !isNonEmptyString(period_label) ||
+        !isValidRating(technical_rating) ||
+        !isValidRating(tactical_rating) ||
+        !isValidRating(physical_rating) ||
+        !isValidRating(mental_rating)
+      ) {
+        return res.status(400).json({
+          error:
+            'player_id, evaluation_date, period_label, and integer ratings (1-5) for technical, tactical, physical, and mental are required',
+        });
+      }
+
+      const player = store.players.get(player_id);
+      if (!player) {
+        return res.status(404).json({ error: 'Player not found' });
+      }
+      if (player.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+      }
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+
+      const category = store.categories.get(player.category_id);
+      if (!category || category.school_id !== scopedSchoolId) {
+        return res.status(404).json({ error: 'Player category not found' });
+      }
+
+      const overall = Number(
+        ((technical_rating + tactical_rating + physical_rating + mental_rating) / 4).toFixed(1)
+      );
+      const now = new Date().toISOString();
+      const id = crypto.randomUUID();
+      const evaluation: PlayerEvaluation = {
+        id,
+        school_id: scopedSchoolId,
+        player_id: player.id,
+        category_id: category.id,
+        season_id: category.season_id,
+        evaluator_user_id: req.auth!.user.id,
+        evaluation_date,
+        period_label: period_label.trim(),
+        technical_rating,
+        tactical_rating,
+        physical_rating,
+        mental_rating,
+        overall_rating: overall,
+        strengths: typeof strengths === 'string' ? strengths.trim() : '',
+        improvement_areas: typeof improvement_areas === 'string' ? improvement_areas.trim() : '',
+        notes: typeof notes === 'string' ? notes.trim() : '',
+        is_demo: false,
+        created_at: now,
+        updated_at: now,
+      };
+      store.playerEvaluations.set(id, evaluation);
+
+      return res.status(201).json({ evaluation: store.getEvaluationWithDetails(evaluation) });
+    }
+  );
+
+  router.patch(
+    '/evaluations/:id',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const ev = store.playerEvaluations.get(req.params.id);
+      if (!ev) {
+        return res.status(404).json({ error: 'Evaluation not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, ev.school_id)) return;
+
+      const player = store.players.get(ev.player_id);
+      const effectiveCategoryId = player?.category_id ?? ev.category_id;
+      if (!assertCoachCategoryAccess(store, req, res, effectiveCategoryId)) return;
+
+      if (
+        req.auth!.user.role === UserRole.ASSISTANT_COACH &&
+        ev.evaluator_user_id !== req.auth!.user.id
+      ) {
+        return res.status(403).json({
+          error: 'Forbidden: Assistant coaches can only edit evaluations they created',
+        });
+      }
+
+      const {
+        evaluation_date,
+        period_label,
+        technical_rating,
+        tactical_rating,
+        physical_rating,
+        mental_rating,
+        strengths,
+        improvement_areas,
+        notes,
+      } = req.body ?? {};
+
+      if (isValidDateString(evaluation_date)) ev.evaluation_date = evaluation_date;
+      if (isNonEmptyString(period_label)) ev.period_label = period_label.trim();
+      if (isValidRating(technical_rating)) ev.technical_rating = technical_rating;
+      if (isValidRating(tactical_rating)) ev.tactical_rating = tactical_rating;
+      if (isValidRating(physical_rating)) ev.physical_rating = physical_rating;
+      if (isValidRating(mental_rating)) ev.mental_rating = mental_rating;
+      if (typeof strengths === 'string') ev.strengths = strengths.trim();
+      if (typeof improvement_areas === 'string') ev.improvement_areas = improvement_areas.trim();
+      if (typeof notes === 'string') ev.notes = notes.trim();
+
+      ev.overall_rating = Number(
+        (
+          (ev.technical_rating + ev.tactical_rating + ev.physical_rating + ev.mental_rating) /
+          4
+        ).toFixed(1)
+      );
+      ev.updated_at = new Date().toISOString();
+
+      return res.json({ evaluation: store.getEvaluationWithDetails(ev) });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 11. PLAYER DEVELOPMENT PLANS (PHASE 3)
+  // ---------------------------------------------------------------------------
+  router.get('/development-plans', auth, (req: AuthenticatedRequest, res: Response) => {
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT) {
+      return res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
+    }
+
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+    const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+    if (!scopedSchoolId) return;
+
+    const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+    const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+    const playerIdFilter = typeof req.query.playerId === 'string' ? req.query.playerId : undefined;
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
+
+    const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+    const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+    if (categoryIdFilter) {
+      const cat = store.categories.get(categoryIdFilter);
+      if (!cat || cat.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+      }
+      if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+        return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+      }
+    }
+
+    const plans = Array.from(store.developmentPlans.values())
+      .filter((dp) => {
+        if (dp.school_id !== scopedSchoolId) return false;
+        if (assignedCatIds) {
+          const player = store.players.get(dp.player_id);
+          const canSeeViaCurrentPlayer = player && assignedCatIds.has(player.category_id);
+          if (!assignedCatIds.has(dp.category_id) && !canSeeViaCurrentPlayer) return false;
+        }
+        if (categoryIdFilter && dp.category_id !== categoryIdFilter) return false;
+        if (seasonIdFilter && dp.season_id !== seasonIdFilter) return false;
+        if (playerIdFilter && dp.player_id !== playerIdFilter) return false;
+        if (statusFilter && dp.status !== statusFilter) return false;
+        return true;
+      })
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((dp) => store.getDevelopmentPlanWithDetails(dp));
+
+    return res.json({ plans });
+  });
+
+  router.post(
+    '/development-plans',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const {
+        player_id,
+        title,
+        focus_area,
+        target_date,
+        status,
+        progress_percent,
+        goal_description,
+        action_steps,
+        coach_feedback,
+        school_id,
+      } = req.body ?? {};
+
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, school_id);
+      if (!scopedSchoolId) return;
+
+      if (
+        !isNonEmptyString(player_id) ||
+        !isNonEmptyString(title) ||
+        !isValidDateString(target_date)
+      ) {
+        return res.status(400).json({
+          error: 'player_id, title, and target_date (YYYY-MM-DD) are required',
+        });
+      }
+
+      const player = store.players.get(player_id);
+      if (!player) {
+        return res.status(404).json({ error: 'Player not found' });
+      }
+      if (player.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+      }
+      if (!assertCoachCategoryAccess(store, req, res, player.category_id)) return;
+
+      const category = store.categories.get(player.category_id);
+      if (!category || category.school_id !== scopedSchoolId) {
+        return res.status(404).json({ error: 'Player category not found' });
+      }
+
+      const resolvedFocus = VALID_DEV_FOCUSES.has(focus_area)
+        ? (focus_area as DevelopmentFocus)
+        : DevelopmentFocus.TECHNICAL;
+      const resolvedStatus = VALID_DEV_STATUSES.has(status)
+        ? (status as DevelopmentPlanStatus)
+        : DevelopmentPlanStatus.ACTIVE;
+      const resolvedProgress = isValidProgress(progress_percent) ? progress_percent : 0;
+
+      const now = new Date().toISOString();
+      const id = crypto.randomUUID();
+      const plan: DevelopmentPlan = {
+        id,
+        school_id: scopedSchoolId,
+        player_id: player.id,
+        category_id: category.id,
+        season_id: category.season_id,
+        created_by_user_id: req.auth!.user.id,
+        title: title.trim(),
+        focus_area: resolvedFocus,
+        target_date,
+        status: resolvedStatus,
+        progress_percent: resolvedStatus === DevelopmentPlanStatus.ACHIEVED ? 100 : resolvedProgress,
+        goal_description: typeof goal_description === 'string' ? goal_description.trim() : '',
+        action_steps: typeof action_steps === 'string' ? action_steps.trim() : '',
+        coach_feedback: typeof coach_feedback === 'string' ? coach_feedback.trim() : '',
+        is_demo: false,
+        created_at: now,
+        updated_at: now,
+      };
+      store.developmentPlans.set(id, plan);
+
+      return res.status(201).json({ plan: store.getDevelopmentPlanWithDetails(plan) });
+    }
+  );
+
+  router.patch(
+    '/development-plans/:id',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const plan = store.developmentPlans.get(req.params.id);
+      if (!plan) {
+        return res.status(404).json({ error: 'Development plan not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, plan.school_id)) return;
+
+      const player = store.players.get(plan.player_id);
+      const effectiveCategoryId = player?.category_id ?? plan.category_id;
+      if (!assertCoachCategoryAccess(store, req, res, effectiveCategoryId)) return;
+
+      const {
+        title,
+        focus_area,
+        target_date,
+        status,
+        progress_percent,
+        goal_description,
+        action_steps,
+        coach_feedback,
+      } = req.body ?? {};
+
+      if (isNonEmptyString(title)) plan.title = title.trim();
+      if (VALID_DEV_FOCUSES.has(focus_area)) plan.focus_area = focus_area as DevelopmentFocus;
+      if (isValidDateString(target_date)) plan.target_date = target_date;
+      if (VALID_DEV_STATUSES.has(status)) plan.status = status as DevelopmentPlanStatus;
+      if (isValidProgress(progress_percent)) plan.progress_percent = progress_percent;
+      if (plan.status === DevelopmentPlanStatus.ACHIEVED) plan.progress_percent = 100;
+      if (typeof goal_description === 'string') plan.goal_description = goal_description.trim();
+      if (typeof action_steps === 'string') plan.action_steps = action_steps.trim();
+      if (typeof coach_feedback === 'string') plan.coach_feedback = coach_feedback.trim();
+      plan.updated_at = new Date().toISOString();
+
+      return res.json({ plan: store.getDevelopmentPlanWithDetails(plan) });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 12. MATCHES & MATCH APPEARANCES (PHASE 3)
+  // ---------------------------------------------------------------------------
+  router.get('/matches', auth, (req: AuthenticatedRequest, res: Response) => {
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT) {
+      return res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
+    }
+
+    const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+    const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+    if (!scopedSchoolId) return;
+
+    const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+    const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
+
+    const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+    const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+    if (categoryIdFilter) {
+      const cat = store.categories.get(categoryIdFilter);
+      if (!cat || cat.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+      }
+      if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+        return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+      }
+    }
+
+    const matches = Array.from(store.matches.values())
+      .filter((m) => {
+        if (m.school_id !== scopedSchoolId) return false;
+        if (assignedCatIds && !assignedCatIds.has(m.category_id)) return false;
+        if (categoryIdFilter && m.category_id !== categoryIdFilter) return false;
+        if (seasonIdFilter && m.season_id !== seasonIdFilter) return false;
+        if (statusFilter && m.status !== statusFilter) return false;
+        return true;
+      })
+      .sort((a, b) => b.match_date.localeCompare(a.match_date) || b.kickoff_time.localeCompare(a.kickoff_time))
+      .map((m) => store.getMatchWithDetails(m));
+
+    return res.json({ matches });
+  });
+
+  router.get('/matches/:id', auth, (req: AuthenticatedRequest, res: Response) => {
+    const match = store.matches.get(req.params.id);
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found' });
+    }
+    if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+    if (!assertCoachCategoryAccess(store, req, res, match.category_id)) return;
+
+    return res.json({ match: store.getMatchWithDetails(match) });
+  });
+
+  router.post(
+    '/matches',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const {
+        category_id,
+        opponent,
+        competition,
+        match_date,
+        kickoff_time,
+        location,
+        is_home,
+        status,
+        goals_for,
+        goals_against,
+        notes,
+        school_id,
+      } = req.body ?? {};
+
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, school_id);
+      if (!scopedSchoolId) return;
+
+      if (
+        !isNonEmptyString(category_id) ||
+        !isNonEmptyString(opponent) ||
+        !isValidDateString(match_date) ||
+        !isValidTimeString(kickoff_time)
+      ) {
+        return res.status(400).json({
+          error: 'category_id, opponent, match_date (YYYY-MM-DD), and kickoff_time (HH:MM) are required',
+        });
+      }
+
+      const category = store.categories.get(category_id);
+      if (!category) {
+        return res.status(404).json({ error: 'Category not found' });
+      }
+      if (category.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Category belongs to another school' });
+      }
+      if (req.auth!.user.role === UserRole.HEAD_COACH) {
+        if (!assertCoachCategoryAccess(store, req, res, category.id)) return;
+      }
+
+      const resolvedStatus = VALID_MATCH_STATUSES.has(status)
+        ? (status as MatchStatus)
+        : MatchStatus.SCHEDULED;
+
+      const resolvedGoalsFor = isNonNegativeInt(goals_for) ? goals_for : null;
+      const resolvedGoalsAgainst = isNonNegativeInt(goals_against) ? goals_against : null;
+
+      const now = new Date().toISOString();
+      const id = crypto.randomUUID();
+      const match: MatchSession = {
+        id,
+        school_id: scopedSchoolId,
+        category_id: category.id,
+        season_id: category.season_id,
+        coach_id: req.auth!.user.id,
+        opponent: opponent.trim(),
+        competition: typeof competition === 'string' ? competition.trim() : '',
+        match_date,
+        kickoff_time,
+        location: typeof location === 'string' ? location.trim() : '',
+        is_home: typeof is_home === 'boolean' ? is_home : true,
+        status: resolvedStatus,
+        goals_for: resolvedGoalsFor,
+        goals_against: resolvedGoalsAgainst,
+        notes: typeof notes === 'string' ? notes.trim() : '',
+        is_demo: false,
+        created_at: now,
+        updated_at: now,
+      };
+      store.matches.set(id, match);
+
+      return res.status(201).json({ match: store.getMatchWithDetails(match) });
+    }
+  );
+
+  router.patch(
+    '/matches/:id',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const match = store.matches.get(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!assertCoachCategoryAccess(store, req, res, match.category_id)) return;
+
+      const {
+        opponent,
+        competition,
+        match_date,
+        kickoff_time,
+        location,
+        is_home,
+        status,
+        goals_for,
+        goals_against,
+        notes,
+      } = req.body ?? {};
+
+      if (isNonEmptyString(opponent)) match.opponent = opponent.trim();
+      if (typeof competition === 'string') match.competition = competition.trim();
+      if (isValidDateString(match_date)) match.match_date = match_date;
+      if (isValidTimeString(kickoff_time)) match.kickoff_time = kickoff_time;
+      if (typeof location === 'string') match.location = location.trim();
+      if (typeof is_home === 'boolean') match.is_home = is_home;
+      if (VALID_MATCH_STATUSES.has(status)) match.status = status as MatchStatus;
+      if (goals_for === null || isNonNegativeInt(goals_for)) match.goals_for = goals_for;
+      if (goals_against === null || isNonNegativeInt(goals_against)) match.goals_against = goals_against;
+      if (typeof notes === 'string') match.notes = notes.trim();
+      match.updated_at = new Date().toISOString();
+
+      return res.json({ match: store.getMatchWithDetails(match) });
+    }
+  );
+
+  router.get('/matches/:id/appearances', auth, (req: AuthenticatedRequest, res: Response) => {
+    const match = store.matches.get(req.params.id);
+    if (!match) {
+      return res.status(404).json({ error: 'Match not found' });
+    }
+    if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+    if (!assertCoachCategoryAccess(store, req, res, match.category_id)) return;
+
+    return res.json({
+      match: store.getMatchWithDetails(match),
+      roster: store.getMatchRoster(match),
+    });
+  });
+
+  router.post(
+    '/matches/:id/appearances',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const match = store.matches.get(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!assertCoachCategoryAccess(store, req, res, match.category_id)) return;
+
+      const { entries, goals_for, goals_against, mark_completed } = req.body ?? {};
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return res.status(400).json({ error: 'entries array is required' });
+      }
+
+      for (const entry of entries) {
+        if (!entry || !isNonEmptyString(entry.player_id) || typeof entry.played !== 'boolean') {
+          return res.status(400).json({ error: 'Each appearance entry requires player_id and played boolean' });
+        }
+        const player = store.players.get(entry.player_id);
+        if (!player) {
+          return res.status(404).json({ error: `Player ${entry.player_id} not found` });
+        }
+        if (player.school_id !== match.school_id) {
+          return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+        }
+        if (
+          (entry.minutes_played !== undefined && !isNonNegativeInt(entry.minutes_played)) ||
+          (entry.goals !== undefined && !isNonNegativeInt(entry.goals)) ||
+          (entry.assists !== undefined && !isNonNegativeInt(entry.assists)) ||
+          (entry.yellow_cards !== undefined && !isNonNegativeInt(entry.yellow_cards)) ||
+          (entry.red_cards !== undefined && !isNonNegativeInt(entry.red_cards))
+        ) {
+          return res.status(400).json({ error: 'Match stat numbers must be non-negative integers' });
+        }
+      }
+
+      const now = new Date().toISOString();
+      const callerId = req.auth!.user.id;
+
+      for (const entry of entries) {
+        const played = Boolean(entry.played);
+        const started = played ? Boolean(entry.started) : false;
+        const minutesPlayed = played && isNonNegativeInt(entry.minutes_played) ? entry.minutes_played : 0;
+        const goals = played && isNonNegativeInt(entry.goals) ? entry.goals : 0;
+        const assists = played && isNonNegativeInt(entry.assists) ? entry.assists : 0;
+        const yellowCards = played && isNonNegativeInt(entry.yellow_cards) ? entry.yellow_cards : 0;
+        const redCards = played && isNonNegativeInt(entry.red_cards) ? entry.red_cards : 0;
+        const notes = typeof entry.notes === 'string' ? entry.notes.trim() : '';
+
+        let existingApp: MatchAppearance | undefined;
+        for (const app of store.matchAppearances.values()) {
+          if (
+            app.match_id === match.id &&
+            app.player_id === entry.player_id &&
+            app.school_id === match.school_id
+          ) {
+            existingApp = app;
+            break;
+          }
+        }
+
+        if (existingApp) {
+          existingApp.played = played;
+          existingApp.started = started;
+          existingApp.minutes_played = minutesPlayed;
+          existingApp.goals = goals;
+          existingApp.assists = assists;
+          existingApp.yellow_cards = yellowCards;
+          existingApp.red_cards = redCards;
+          existingApp.notes = notes;
+          existingApp.recorded_by_user_id = callerId;
+          existingApp.updated_at = now;
+        } else {
+          const appId = crypto.randomUUID();
+          store.matchAppearances.set(appId, {
+            id: appId,
+            school_id: match.school_id,
+            match_id: match.id,
+            player_id: entry.player_id,
+            category_id: match.category_id,
+            season_id: match.season_id,
+            played,
+            started,
+            minutes_played: minutesPlayed,
+            goals,
+            assists,
+            yellow_cards: yellowCards,
+            red_cards: redCards,
+            notes,
+            recorded_by_user_id: callerId,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+      }
+
+      if (isNonNegativeInt(goals_for)) match.goals_for = goals_for;
+      if (isNonNegativeInt(goals_against)) match.goals_against = goals_against;
+      if (mark_completed === true && match.status !== MatchStatus.CANCELLED) {
+        match.status = MatchStatus.COMPLETED;
+      }
+      match.updated_at = now;
+
+      return res.json({
+        match: store.getMatchWithDetails(match),
+        roster: store.getMatchRoster(match),
+      });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 13. ANALYTICS (PHASE 4)
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/analytics',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const caller = req.auth!.user;
+      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      const seasonIdFilter = typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL'
+        ? req.query.seasonId
+        : undefined;
+      const categoryIdFilter = typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
+        ? req.query.categoryId
+        : undefined;
+
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (seasonIdFilter) {
+        const season = store.seasons.get(seasonIdFilter);
+        if (!season || season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        }
+      }
+
+      if (categoryIdFilter) {
+        const cat = store.categories.get(categoryIdFilter);
+        if (!cat || cat.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+        }
+        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+        }
+      }
+
+      const analytics = store.getAnalyticsOverview(scopedSchoolId, {
+        assignedCatIds,
+        seasonId: seasonIdFilter,
+        categoryId: categoryIdFilter,
+      });
+
+      return res.json({ analytics });
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 14. REPORTS & CSV EXPORTS (PHASE 4)
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/reports/preview',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const caller = req.auth!.user;
+      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      const typeParam = typeof req.query.type === 'string' ? req.query.type : ReportType.ATTENDANCE;
+      if (!VALID_REPORT_TYPES.has(typeParam)) {
+        return res.status(400).json({ error: 'Invalid report type' });
+      }
+      const language = req.query.lang === 'en' ? 'en' : 'hr';
+
+      const seasonIdFilter = typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL'
+        ? req.query.seasonId
+        : undefined;
+      const categoryIdFilter = typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
+        ? req.query.categoryId
+        : undefined;
+
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (seasonIdFilter) {
+        const season = store.seasons.get(seasonIdFilter);
+        if (!season || season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        }
+      }
+
+      if (categoryIdFilter) {
+        const cat = store.categories.get(categoryIdFilter);
+        if (!cat || cat.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+        }
+        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+        }
+      }
+
+      const report = store.buildReportPreview(scopedSchoolId, {
+        type: typeParam as ReportType,
+        language,
+        assignedCatIds,
+        seasonId: seasonIdFilter,
+        categoryId: categoryIdFilter,
+      });
+
+      return res.json({ report });
+    }
+  );
+
+  router.get(
+    '/reports/csv',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
+    (req: AuthenticatedRequest, res: Response) => {
+      const caller = req.auth!.user;
+      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const scopedSchoolId = resolveScopedSchoolId(req, res, store, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      const typeParam = typeof req.query.type === 'string' ? req.query.type : ReportType.ATTENDANCE;
+      if (!VALID_REPORT_TYPES.has(typeParam)) {
+        return res.status(400).json({ error: 'Invalid report type' });
+      }
+      const language = req.query.lang === 'en' ? 'en' : 'hr';
+
+      const seasonIdFilter = typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL'
+        ? req.query.seasonId
+        : undefined;
+      const categoryIdFilter = typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
+        ? req.query.categoryId
+        : undefined;
+
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? store.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (seasonIdFilter) {
+        const season = store.seasons.get(seasonIdFilter);
+        if (!season || season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        }
+      }
+
+      if (categoryIdFilter) {
+        const cat = store.categories.get(categoryIdFilter);
+        if (!cat || cat.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+        }
+        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+        }
+      }
+
+      const report = store.buildReportPreview(scopedSchoolId, {
+        type: typeParam as ReportType,
+        language,
+        assignedCatIds,
+        seasonId: seasonIdFilter,
+        categoryId: categoryIdFilter,
+      });
+
+      const lines = [
+        report.columns.map(sanitizeCsvCell).join(','),
+        ...report.rows.map((row) => row.map(sanitizeCsvCell).join(',')),
+      ];
+      const csvBody = '\uFEFF' + lines.join('\r\n');
+      const safeDate = new Date().toISOString().slice(0, 10);
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="academy-${typeParam}-${safeDate}.csv"`);
+      return res.status(200).send(csvBody);
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // 15. PARENT PORTAL (PHASE 4)
+  // ---------------------------------------------------------------------------
+  router.get(
+    '/parent/children',
+    auth,
+    requireRole(UserRole.PARENT),
+    (req: AuthenticatedRequest, res: Response) => {
+      const caller = req.auth!.user;
+      const linkedPlayerIds = store.getLinkedPlayerIdsForParent(caller.id, caller.school_id);
+      const children = Array.from(linkedPlayerIds)
+        .map((playerId) => store.players.get(playerId))
+        .filter((p): p is Player => Boolean(p && p.school_id === caller.school_id))
+        .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name))
+        .map((player) => store.getParentChildProfile(player));
+
+      return res.json({ children });
+    }
+  );
+
+  router.get(
+    '/parent/children/:playerId',
+    auth,
+    requireRole(UserRole.PARENT),
+    (req: AuthenticatedRequest, res: Response) => {
+      const player = store.players.get(req.params.playerId);
+      if (!player) {
+        return res.status(404).json({ error: 'Player not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+      if (!assertParentLinkedToPlayer(store, req, res, player.id)) return;
+
+      return res.json({ child: store.getParentChildProfile(player) });
     }
   );
 

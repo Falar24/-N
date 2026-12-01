@@ -3,13 +3,18 @@ import { ArrowRightLeft, Edit2, History, Plus, Search, X } from 'lucide-react';
 import {
   AbsenceReason,
   AttendanceStatus,
+  DevelopmentPlanStatus,
   DominantFoot,
+  MatchStatus,
   PlayerGender,
   PlayerPosition,
   PlayerStatus,
   UserRole,
   type CategoryWithDetails,
+  type DevelopmentPlanWithDetails,
   type PlayerAttendanceHistoryItem,
+  type PlayerEvaluationWithDetails,
+  type PlayerMatchHistoryItem,
   type PlayerWithDetails,
   type Season,
 } from '../../shared/types.ts';
@@ -50,8 +55,9 @@ export function PlayersView() {
     notes: '',
   });
 
-  // Category transition & history modal
+  // Category transition & tabbed profile history modal
   const [historyPlayer, setHistoryPlayer] = useState<PlayerWithDetails | null>(null);
+  const [historyTab, setHistoryTab] = useState<'overview' | 'attendance' | 'performance' | 'matches'>('overview');
   const [attendanceHistory, setAttendanceHistory] = useState<PlayerAttendanceHistoryItem[]>([]);
   const [attendanceSummary, setAttendanceSummary] = useState<{
     total: number;
@@ -61,7 +67,16 @@ export function PlayersView() {
     excused: number;
     rate: number | null;
   } | null>(null);
-  const [loadingAttendance, setLoadingAttendance] = useState(false);
+  const [playerEvaluations, setPlayerEvaluations] = useState<PlayerEvaluationWithDetails[]>([]);
+  const [playerPlans, setPlayerPlans] = useState<DevelopmentPlanWithDetails[]>([]);
+  const [playerMatches, setPlayerMatches] = useState<PlayerMatchHistoryItem[]>([]);
+  const [playerMatchSummary, setPlayerMatchSummary] = useState<{
+    appearances: number;
+    minutes_played: number;
+    goals: number;
+    assists: number;
+  } | null>(null);
+  const [loadingProfileExtras, setLoadingProfileExtras] = useState(false);
   const [transitionForm, setTransitionForm] = useState({
     new_category_id: '',
     effective_date: new Date().toISOString().slice(0, 10),
@@ -153,10 +168,15 @@ export function PlayersView() {
 
   const openHistoryModal = (p: PlayerWithDetails) => {
     setHistoryPlayer(p);
+    setHistoryTab('overview');
     setFormError(null);
     setAttendanceHistory([]);
     setAttendanceSummary(null);
-    setLoadingAttendance(true);
+    setPlayerEvaluations([]);
+    setPlayerPlans([]);
+    setPlayerMatches([]);
+    setPlayerMatchSummary(null);
+    setLoadingProfileExtras(true);
     const otherCat = categories.find((c) => c.id !== p.category_id);
     setTransitionForm({
       new_category_id: otherCat?.id ?? '',
@@ -164,30 +184,47 @@ export function PlayersView() {
       notes: '',
     });
 
-    apiRequest<{
-      history: PlayerAttendanceHistoryItem[];
-      summary: {
-        total: number;
-        present: number;
-        late: number;
-        absent: number;
-        excused: number;
-        rate: number | null;
-      };
-    }>(`/api/players/${p.id}/attendance`, {
-      token,
-      onUnauthorized: clearSession,
-    })
-      .then((res) => {
-        setAttendanceHistory(res.history);
-        setAttendanceSummary(res.summary);
-      })
-      .catch(() => {
-        setAttendanceHistory([]);
-        setAttendanceSummary(null);
+    Promise.all([
+      apiRequest<{
+        history: PlayerAttendanceHistoryItem[];
+        summary: {
+          total: number;
+          present: number;
+          late: number;
+          absent: number;
+          excused: number;
+          rate: number | null;
+        };
+      }>(`/api/players/${p.id}/attendance`, { token, onUnauthorized: clearSession }).catch(() => ({
+        history: [],
+        summary: null,
+      })),
+      apiRequest<{ evaluations: PlayerEvaluationWithDetails[] }>(`/api/players/${p.id}/evaluations`, {
+        token,
+        onUnauthorized: clearSession,
+      }).catch(() => ({ evaluations: [] })),
+      apiRequest<{ plans: DevelopmentPlanWithDetails[] }>(`/api/players/${p.id}/development-plans`, {
+        token,
+        onUnauthorized: clearSession,
+      }).catch(() => ({ plans: [] })),
+      apiRequest<{
+        history: PlayerMatchHistoryItem[];
+        summary: { appearances: number; minutes_played: number; goals: number; assists: number };
+      }>(`/api/players/${p.id}/matches`, { token, onUnauthorized: clearSession }).catch(() => ({
+        history: [],
+        summary: null,
+      })),
+    ])
+      .then(([attRes, evalRes, planRes, matchRes]) => {
+        setAttendanceHistory(attRes.history);
+        setAttendanceSummary(attRes.summary);
+        setPlayerEvaluations(evalRes.evaluations);
+        setPlayerPlans(planRes.plans);
+        setPlayerMatches(matchRes.history);
+        setPlayerMatchSummary(matchRes.summary);
       })
       .finally(() => {
-        setLoadingAttendance(false);
+        setLoadingProfileExtras(false);
       });
   };
 
@@ -635,10 +672,10 @@ export function PlayersView() {
         </div>
       )}
 
-      {/* Player History & Category Transition Modal */}
+      {/* Player History, Performance, Matches & Category Transition Modal */}
       {historyPlayer && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-6">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
@@ -658,160 +695,347 @@ export function PlayersView() {
               </button>
             </div>
 
-            {/* Chronological History Timeline */}
-            <div>
-              <h4 className="text-sm font-bold text-slate-900 mb-3">{t.players.historyTitle}</h4>
-              <div className="space-y-2.5">
-                {historyPlayer.history.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">
-                        {entry.season_name} — {entry.category_name}
-                      </p>
-                      {entry.notes && <p className="text-xs text-slate-600 mt-0.5">{entry.notes}</p>}
-                    </div>
-                    <div className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
-                      {entry.valid_from} → {entry.valid_to ?? t.players.currentAssignment}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            {/* Profile History Tabs */}
+            <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'overview', label: t.players.tabs.overview },
+                  { id: 'attendance', label: t.players.tabs.attendance },
+                  { id: 'performance', label: t.players.tabs.performance },
+                  { id: 'matches', label: t.players.tabs.matches },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setHistoryTab(tab.id)}
+                  className={`flex-1 min-w-[110px] min-h-[38px] px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    historyTab === tab.id
+                      ? 'bg-[#0B1D39] text-white'
+                      : 'text-slate-700 hover:bg-white/80'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
-            {/* Training Attendance History across categories & seasons */}
-            <div className="pt-5 border-t border-slate-200">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <h4 className="text-sm font-bold text-slate-900">{t.players.attendanceHistoryTitle}</h4>
-                {attendanceSummary && attendanceSummary.total > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-slate-600">
-                    {attendanceSummary.rate !== null ? `${attendanceSummary.rate}%` : '—'} ·{' '}
-                    {t.attendance.statuses.present}: {attendanceSummary.present + attendanceSummary.late}/
-                    {attendanceSummary.total}
-                  </span>
+            {/* Tab 1: Category & Season Overview + Category Transition */}
+            {historyTab === 'overview' && (
+              <div className="space-y-5">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900 mb-3">{t.players.historyTitle}</h4>
+                  <div className="space-y-2.5">
+                    {historyPlayer.history.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900">
+                            {entry.season_name} — {entry.category_name}
+                          </p>
+                          {entry.notes && <p className="text-xs text-slate-600 mt-0.5">{entry.notes}</p>}
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+                          {entry.valid_from} → {entry.valid_to ?? t.players.currentAssignment}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {canMutatePlayers && categories.filter((c) => c.id !== historyPlayer.category_id).length > 0 && (
+                  <form onSubmit={handleChangeCategory} className="pt-5 border-t border-slate-200 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <ArrowRightLeft className="w-4 h-4 text-[#16A34A]" />
+                      <h4 className="text-sm font-bold text-slate-900">{t.players.changeCategory}</h4>
+                    </div>
+                    <p className="text-xs text-slate-500">{t.players.transitionPreserveNote}</p>
+
+                    {formError && (
+                      <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                        {formError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          {t.players.newCategory} *
+                        </label>
+                        <select
+                          required
+                          value={transitionForm.new_category_id}
+                          onChange={(e) => setTransitionForm({ ...transitionForm, new_category_id: e.target.value })}
+                          className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                        >
+                          {categories
+                            .filter((c) => c.id !== historyPlayer.category_id)
+                            .map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.season_name} — {c.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          {t.players.effectiveDate} *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={transitionForm.effective_date}
+                          onChange={(e) => setTransitionForm({ ...transitionForm, effective_date: e.target.value })}
+                          className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        {t.players.transitionNotes}
+                      </label>
+                      <input
+                        value={transitionForm.notes}
+                        onChange={(e) => setTransitionForm({ ...transitionForm, notes: e.target.value })}
+                        placeholder="npr. Sezonski prijelaz u višu dobnu kategoriju"
+                        className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+
+                    <div className="flex justify-end pt-2">
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="min-h-[44px] px-4 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-semibold cursor-pointer"
+                      >
+                        {saving ? t.school.saving : t.players.confirmTransition}
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
+            )}
 
-              {loadingAttendance ? (
-                <p className="text-xs text-slate-500">{t.common.loading}</p>
-              ) : attendanceHistory.length === 0 ? (
-                <p className="text-xs text-slate-500">{t.players.attendanceEmpty}</p>
-              ) : (
-                <div className="space-y-2">
-                  {attendanceHistory.map((item) => {
-                    const statusColor =
-                      item.status === AttendanceStatus.PRESENT
-                        ? 'text-[#16A34A]'
-                        : item.status === AttendanceStatus.LATE
-                          ? 'text-amber-700'
-                          : item.status === AttendanceStatus.EXCUSED
-                            ? 'text-[#0B1D39]'
-                            : 'text-red-600';
-                    return (
+            {/* Tab 2: Training Attendance History */}
+            {historyTab === 'attendance' && (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h4 className="text-sm font-bold text-slate-900">{t.players.attendanceHistoryTitle}</h4>
+                  {attendanceSummary && attendanceSummary.total > 0 && (
+                    <span className="text-xs font-mono tabular-nums text-slate-600">
+                      {attendanceSummary.rate !== null ? `${attendanceSummary.rate}%` : '—'} ·{' '}
+                      {t.attendance.statuses.present}: {attendanceSummary.present + attendanceSummary.late}/
+                      {attendanceSummary.total}
+                    </span>
+                  )}
+                </div>
+
+                {loadingProfileExtras ? (
+                  <p className="text-xs text-slate-500">{t.common.loading}</p>
+                ) : attendanceHistory.length === 0 ? (
+                  <p className="text-xs text-slate-500">{t.players.attendanceEmpty}</p>
+                ) : (
+                  <div className="space-y-2">
+                    {attendanceHistory.map((item) => {
+                      const statusColor =
+                        item.status === AttendanceStatus.PRESENT
+                          ? 'text-[#16A34A]'
+                          : item.status === AttendanceStatus.LATE
+                            ? 'text-amber-700'
+                            : item.status === AttendanceStatus.EXCUSED
+                              ? 'text-[#0B1D39]'
+                              : 'text-red-600';
+                      return (
+                        <div
+                          key={item.id}
+                          className="p-3 rounded-lg border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 truncate">{item.training_title}</p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {item.season_name} · {item.category_name}
+                              {item.absence_reason !== AbsenceReason.NONE
+                                ? ` · ${t.attendance.reasons[item.absence_reason]}`
+                                : ''}
+                            </p>
+                            {item.notes && <p className="text-[11px] text-slate-500 mt-0.5">{item.notes}</p>}
+                          </div>
+                          <div className="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0.5 shrink-0">
+                            <span className={`text-xs font-semibold ${statusColor}`}>
+                              {t.attendance.statuses[item.status]}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                              {item.session_date}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab 3: Performance Evaluations & Development Plans */}
+            {historyTab === 'performance' && (
+              <div className="space-y-5">
+                {loadingProfileExtras ? (
+                  <p className="text-xs text-slate-500">{t.common.loading}</p>
+                ) : (
+                  <>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 mb-3">{t.performance.title}</h4>
+                      {playerEvaluations.length === 0 ? (
+                        <p className="text-xs text-slate-500">{t.players.evaluationsEmpty}</p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {playerEvaluations.map((ev) => (
+                            <div key={ev.id} className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-900">{ev.period_label}</p>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    {ev.season_name} · {ev.category_name} · {ev.evaluator_name}
+                                  </p>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <span className="text-sm font-bold font-mono tabular-nums text-[#16A34A]">
+                                    {ev.overall_rating.toFixed(1)}/5
+                                  </span>
+                                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                                    {ev.evaluation_date}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums text-slate-700 pt-1 border-t border-slate-200/80">
+                                <span>T: {ev.technical_rating}/5</span>
+                                <span>Tk: {ev.tactical_rating}/5</span>
+                                <span>F: {ev.physical_rating}/5</span>
+                                <span>M: {ev.mental_rating}/5</span>
+                              </div>
+                              {ev.strengths && (
+                                <p className="text-xs text-slate-700">
+                                  <span className="font-semibold">{t.performance.strengths}:</span> {ev.strengths}
+                                </p>
+                              )}
+                              {ev.improvement_areas && (
+                                <p className="text-xs text-slate-600">
+                                  <span className="font-semibold">{t.performance.improvementAreas}:</span>{' '}
+                                  {ev.improvement_areas}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-200">
+                      <h4 className="text-sm font-bold text-slate-900 mb-3">{t.development.title}</h4>
+                      {playerPlans.length === 0 ? (
+                        <p className="text-xs text-slate-500">{t.players.plansEmpty}</p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {playerPlans.map((plan) => (
+                            <div key={plan.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-900">{plan.title}</p>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    {plan.season_name} · {plan.category_name} · {t.development.focuses[plan.focus_area]}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`text-xs font-semibold shrink-0 ${
+                                    plan.status === DevelopmentPlanStatus.ACHIEVED
+                                      ? 'text-[#16A34A]'
+                                      : plan.status === DevelopmentPlanStatus.PAUSED
+                                        ? 'text-amber-700'
+                                        : 'text-[#0B1D39]'
+                                  }`}
+                                >
+                                  {t.development.statuses[plan.status]}
+                                </span>
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 mb-1">
+                                  <span>{t.development.targetDate}: {plan.target_date}</span>
+                                  <span>{plan.progress_percent}%</span>
+                                </div>
+                                <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#16A34A] rounded-full"
+                                    style={{ width: `${plan.progress_percent}%` }}
+                                  />
+                                </div>
+                              </div>
+                              {plan.goal_description && (
+                                <p className="text-xs text-slate-600">{plan.goal_description}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Tab 4: Match Appearances & Stats */}
+            {historyTab === 'matches' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-slate-900">{t.matches.title}</h4>
+                  {playerMatchSummary && (
+                    <div className="text-xs font-mono tabular-nums text-slate-600">
+                      {t.matches.appearancesCount}: {playerMatchSummary.appearances} · {t.matches.minutes}:{' '}
+                      {playerMatchSummary.minutes_played}&apos; · {t.matches.goals}: {playerMatchSummary.goals} ·{' '}
+                      {t.matches.assists}: {playerMatchSummary.assists}
+                    </div>
+                  )}
+                </div>
+
+                {loadingProfileExtras ? (
+                  <p className="text-xs text-slate-500">{t.common.loading}</p>
+                ) : playerMatches.length === 0 ? (
+                  <p className="text-xs text-slate-500">{t.players.matchesEmpty}</p>
+                ) : (
+                  <div className="space-y-2">
+                    {playerMatches.map((m) => (
                       <div
-                        key={item.id}
+                        key={m.id}
                         className="p-3 rounded-lg border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-slate-900 truncate">
-                            {item.training_title}
-                          </p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            {item.season_name} · {item.category_name}
-                            {item.absence_reason !== AbsenceReason.NONE
-                              ? ` · ${t.attendance.reasons[item.absence_reason]}`
+                            {m.opponent} ({m.is_home ? t.matches.home : t.matches.away})
+                            {m.match_status === MatchStatus.COMPLETED &&
+                            m.goals_for !== null &&
+                            m.goals_against !== null
+                              ? ` · ${m.goals_for}:${m.goals_against}`
                               : ''}
                           </p>
-                          {item.notes && <p className="text-[11px] text-slate-500 mt-0.5">{item.notes}</p>}
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {m.season_name} · {m.category_name} · {m.competition}
+                          </p>
                         </div>
-                        <div className="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0.5 shrink-0">
-                          <span className={`text-xs font-semibold ${statusColor}`}>
-                            {t.attendance.statuses[item.status]}
+                        <div className="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0.5 shrink-0 font-mono tabular-nums">
+                          <span className="text-xs font-semibold text-slate-900">
+                            {m.minutes_played}&apos; · G:{m.goals} · A:{m.assists}
+                            {m.yellow_cards > 0 ? ` · Ž:${m.yellow_cards}` : ''}
+                            {m.red_cards > 0 ? ` · C:${m.red_cards}` : ''}
                           </span>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                            {item.session_date}
-                          </span>
+                          <span className="text-[11px] text-slate-500">{m.match_date}</span>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Category Change Form */}
-            {canMutatePlayers && categories.filter((c) => c.id !== historyPlayer.category_id).length > 0 && (
-              <form onSubmit={handleChangeCategory} className="pt-5 border-t border-slate-200 space-y-3">
-                <div className="flex items-center gap-2">
-                  <ArrowRightLeft className="w-4 h-4 text-[#16A34A]" />
-                  <h4 className="text-sm font-bold text-slate-900">{t.players.changeCategory}</h4>
-                </div>
-                <p className="text-xs text-slate-500">{t.players.transitionPreserveNote}</p>
-
-                {formError && (
-                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                    {formError}
+                    ))}
                   </div>
                 )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      {t.players.newCategory} *
-                    </label>
-                    <select
-                      required
-                      value={transitionForm.new_category_id}
-                      onChange={(e) => setTransitionForm({ ...transitionForm, new_category_id: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                    >
-                      {categories
-                        .filter((c) => c.id !== historyPlayer.category_id)
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.season_name} — {c.name}
-                          </option>
-                        ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      {t.players.effectiveDate} *
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={transitionForm.effective_date}
-                      onChange={(e) => setTransitionForm({ ...transitionForm, effective_date: e.target.value })}
-                      className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {t.players.transitionNotes}
-                  </label>
-                  <input
-                    value={transitionForm.notes}
-                    onChange={(e) => setTransitionForm({ ...transitionForm, notes: e.target.value })}
-                    placeholder="npr. Sezonski prijelaz u višu dobnu kategoriju"
-                    className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                  />
-                </div>
-
-                <div className="flex justify-end pt-2">
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="min-h-[44px] px-4 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-semibold cursor-pointer"
-                  >
-                    {saving ? t.school.saving : t.players.confirmTransition}
-                  </button>
-                </div>
-              </form>
+              </div>
             )}
           </div>
         </div>

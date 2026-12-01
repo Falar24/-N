@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import {
+  Award,
+  BarChart3,
   Building2,
   ClipboardCheck,
   Dumbbell,
+  FileSpreadsheet,
   FolderKanban,
   Globe,
   LayoutDashboard,
@@ -10,6 +13,8 @@ import {
   Menu,
   Settings,
   Shield,
+  TrendingUp,
+  Trophy,
   Users,
   UserSquare2,
   X,
@@ -25,6 +30,11 @@ export type NavSection =
   | 'players'
   | 'trainings'
   | 'attendance'
+  | 'performance'
+  | 'development'
+  | 'matches'
+  | 'analytics'
+  | 'reports'
   | 'settings';
 
 interface AppShellProps {
@@ -41,31 +51,33 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
 
   const isSuperadmin = user.role === UserRole.SUPERADMIN;
   const isSchoolAdmin = user.role === UserRole.SCHOOL_ADMIN;
+  const isParent = user.role === UserRole.PARENT;
   const canManageUsers = isSuperadmin || isSchoolAdmin;
 
-  const primaryNav: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
-    { id: 'school', label: isSuperadmin ? t.nav.schoolsPlatform : t.nav.school, icon: Building2 },
-    ...(canManageUsers ? [{ id: 'users' as NavSection, label: t.nav.users, icon: Users }] : []),
-    ...(!isSuperadmin
-      ? [
-          { id: 'categories' as NavSection, label: t.nav.categories, icon: FolderKanban },
-          { id: 'players' as NavSection, label: t.nav.players, icon: UserSquare2 },
-          { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
-          { id: 'attendance' as NavSection, label: t.nav.attendance, icon: ClipboardCheck },
-        ]
-      : []),
-    { id: 'settings', label: t.nav.settings, icon: Settings },
-  ];
-
-  const upcomingModules = [
-    t.nav.upcomingItems.performance,
-    t.nav.upcomingItems.development,
-    t.nav.upcomingItems.matches,
-    t.nav.upcomingItems.analytics,
-    t.nav.upcomingItems.reports,
-    t.nav.upcomingItems.parents,
-  ];
+  const primaryNav: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = isParent
+    ? [
+        { id: 'dashboard', label: t.nav.parentPortal, icon: UserSquare2 },
+        { id: 'settings', label: t.nav.settings, icon: Settings },
+      ]
+    : [
+        { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
+        { id: 'school', label: isSuperadmin ? t.nav.schoolsPlatform : t.nav.school, icon: Building2 },
+        ...(canManageUsers ? [{ id: 'users' as NavSection, label: t.nav.users, icon: Users }] : []),
+        ...(!isSuperadmin
+          ? [
+              { id: 'categories' as NavSection, label: t.nav.categories, icon: FolderKanban },
+              { id: 'players' as NavSection, label: t.nav.players, icon: UserSquare2 },
+              { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
+              { id: 'attendance' as NavSection, label: t.nav.attendance, icon: ClipboardCheck },
+              { id: 'performance' as NavSection, label: t.nav.performance, icon: Award },
+              { id: 'development' as NavSection, label: t.nav.development, icon: TrendingUp },
+              { id: 'matches' as NavSection, label: t.nav.matches, icon: Trophy },
+              { id: 'analytics' as NavSection, label: t.nav.analytics, icon: BarChart3 },
+              { id: 'reports' as NavSection, label: t.nav.reports, icon: FileSpreadsheet },
+            ]
+          : []),
+        { id: 'settings', label: t.nav.settings, icon: Settings },
+      ];
 
   const activeTitle = primaryNav.find((item) => item.id === activeSection)?.label ?? t.nav.dashboard;
 
@@ -74,10 +86,12 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
     setMobileMenuOpen(false);
   };
 
-  // Bottom bar prioritizes daily pitch actions on mobile for non-superadmin users
-  const mobileBottomIds: NavSection[] = isSuperadmin
-    ? ['dashboard', 'school', 'users', 'settings']
-    : ['dashboard', 'trainings', 'attendance', 'players'];
+  // Bottom bar prioritizes daily pitch actions on mobile for staff, or parent portal for parents
+  const mobileBottomIds: NavSection[] = isParent
+    ? ['dashboard', 'settings']
+    : isSuperadmin
+      ? ['dashboard', 'school', 'users', 'settings']
+      : ['dashboard', 'trainings', 'attendance', 'analytics'];
   const mobileBottomItems = mobileBottomIds
     .map((id) => primaryNav.find((item) => item.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
@@ -127,22 +141,6 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
             </button>
           );
         })}
-
-        {/* Upcoming Modules Roadmap */}
-        <div className="pt-6 mt-6 border-t border-white/10 px-2">
-          <p className="text-[11px] font-semibold text-slate-400 mb-2.5">{t.nav.upcomingTitle}</p>
-          <div className="space-y-1">
-            {upcomingModules.map((mod) => (
-              <div
-                key={mod}
-                className="px-2 py-1.5 text-xs text-slate-400 flex items-center justify-between"
-              >
-                <span className="truncate">{mod}</span>
-                <span className="text-[10px] text-slate-500 shrink-0">—</span>
-              </div>
-            ))}
-          </div>
-        </div>
       </nav>
 
       {/* User Footer */}
@@ -168,7 +166,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen">
+      <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen print:hidden">
         {renderSidebarContent()}
       </aside>
 
@@ -197,7 +195,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar (Compact 3-zone contract) */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -232,14 +230,14 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto print:p-0 print:pb-0">
           {children}
         </main>
       </div>
 
       {/* Mobile Bottom Touch Bar (Large touch targets >= 44px, under 15% sticky height) */}
       <nav
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0B1D39] border-t border-white/10 grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0B1D39] border-t border-white/10 grid grid-cols-5 items-center px-1 print:hidden"
         aria-label="Mobile Navigation"
       >
         {mobileBottomItems.map((item) => {

@@ -38,6 +38,14 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
     pass: 'DemoPass2026!',
   },
   {
+    labelHr: 'Roditelj (Marija Horvat · Matej U11)',
+    labelEn: 'Parent (Marija Horvat · Matej U11)',
+    role: 'PARENT',
+    school: 'Demo Nogometna škola',
+    email: 'roditelj@demo-skola.hr',
+    pass: 'DemoPass2026!',
+  },
+  {
     labelHr: 'Superadmin platforme',
     labelEn: 'Platform Superadmin',
     role: 'SUPERADMIN',

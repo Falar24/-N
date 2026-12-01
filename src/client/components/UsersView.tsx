@@ -4,6 +4,7 @@ import {
   CoachAssignmentRole,
   UserRole,
   type CategoryWithDetails,
+  type PlayerWithDetails,
   type PublicUser,
   type School,
 } from '../../shared/types.ts';
@@ -17,6 +18,7 @@ export function UsersView() {
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [schools, setSchools] = useState<School[]>([]);
   const [categories, setCategories] = useState<CategoryWithDetails[]>([]);
+  const [players, setPlayers] = useState<PlayerWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,6 +39,7 @@ export function UsersView() {
     school_id: string;
     active: boolean;
     category_assignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }>;
+    linked_player_ids: string[];
   }>({
     first_name: '',
     last_name: '',
@@ -46,21 +49,27 @@ export function UsersView() {
     school_id: currentUser?.school_id ?? '',
     active: true,
     category_assignments: [],
+    linked_player_ids: [],
   });
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [usersRes, categoriesRes] = await Promise.all([
+      const [usersRes, categoriesRes, playersRes] = await Promise.all([
         apiRequest<{ users: PublicUser[] }>('/api/users', { token, onUnauthorized: clearSession }),
         apiRequest<{ categories: CategoryWithDetails[] }>('/api/categories', {
           token,
           onUnauthorized: clearSession,
         }),
+        apiRequest<{ players: PlayerWithDetails[] }>('/api/players', {
+          token,
+          onUnauthorized: clearSession,
+        }).catch(() => ({ players: [] as PlayerWithDetails[] })),
       ]);
       setUsers(usersRes.users);
       setCategories(categoriesRes.categories);
+      setPlayers(playersRes.players);
 
       if (isSuperadmin) {
         const schoolsRes = await apiRequest<{ schools: School[] }>('/api/schools', {
@@ -111,6 +120,7 @@ export function UsersView() {
       school_id: currentUser?.school_id ?? '',
       active: true,
       category_assignments: [],
+      linked_player_ids: [],
     });
     setModalOpen(true);
   };
@@ -130,6 +140,7 @@ export function UsersView() {
         category_id: c.category_id,
         assignment_role: c.assignment_role,
       })),
+      linked_player_ids: (target.linked_players ?? []).map((p) => p.player_id),
     });
     setModalOpen(true);
   };
@@ -166,12 +177,25 @@ export function UsersView() {
     }));
   };
 
+  const toggleLinkedPlayer = (playerId: string) => {
+    setForm((prev) => {
+      const exists = prev.linked_player_ids.includes(playerId);
+      return {
+        ...prev,
+        linked_player_ids: exists
+          ? prev.linked_player_ids.filter((id) => id !== playerId)
+          : [...prev.linked_player_ids, playerId],
+      };
+    });
+  };
+
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setFormError(null);
     try {
       const isCoach = form.role === UserRole.HEAD_COACH || form.role === UserRole.ASSISTANT_COACH;
+      const isParent = form.role === UserRole.PARENT;
       if (editingUser) {
         await apiRequest(`/api/users/${editingUser.id}`, {
           method: 'PATCH',
@@ -184,6 +208,7 @@ export function UsersView() {
             active: form.active,
             ...(form.password ? { password: form.password } : {}),
             category_assignments: isCoach ? form.category_assignments : [],
+            linked_player_ids: isParent ? form.linked_player_ids : [],
           },
           onUnauthorized: clearSession,
         });
@@ -200,6 +225,7 @@ export function UsersView() {
             school_id: form.school_id,
             active: form.active,
             category_assignments: isCoach ? form.category_assignments : [],
+            linked_player_ids: isParent ? form.linked_player_ids : [],
           },
           onUnauthorized: clearSession,
         });
@@ -229,7 +255,9 @@ export function UsersView() {
   };
 
   const isCoachRole = form.role === UserRole.HEAD_COACH || form.role === UserRole.ASSISTANT_COACH;
+  const isParentRole = form.role === UserRole.PARENT;
   const assignableCategories = categories.filter((c) => c.school_id === form.school_id);
+  const linkablePlayers = players.filter((p) => p.school_id === form.school_id);
 
   return (
     <div className="space-y-6">
@@ -308,11 +336,17 @@ export function UsersView() {
                       </td>
                     )}
                     <td className="py-3.5 px-4 text-xs text-slate-600">
-                      {u.assigned_categories && u.assigned_categories.length > 0
-                        ? u.assigned_categories
-                            .map((c) => `${c.category_name} (${c.season_name})`)
-                            .join(' · ')
-                        : '—'}
+                      {u.role === UserRole.PARENT
+                        ? u.linked_players && u.linked_players.length > 0
+                          ? u.linked_players
+                              .map((p) => `${p.first_name} ${p.last_name} (${p.category_name})`)
+                              .join(' · ')
+                          : t.users.noLinkedPlayers
+                        : u.assigned_categories && u.assigned_categories.length > 0
+                          ? u.assigned_categories
+                              .map((c) => `${c.category_name} (${c.season_name})`)
+                              .join(' · ')
+                          : '—'}
                     </td>
                     <td className="py-3.5 px-4">
                       <span className={`text-xs font-semibold ${u.active ? 'text-[#16A34A]' : 'text-red-600'}`}>
@@ -370,6 +404,17 @@ export function UsersView() {
                   <p className="text-xs text-slate-600">
                     {t.users.assignedCategories}:{' '}
                     {u.assigned_categories.map((c) => `${c.category_name} (${c.season_name})`).join(' · ')}
+                  </p>
+                )}
+
+                {u.role === UserRole.PARENT && (
+                  <p className="text-xs text-slate-600">
+                    {t.users.linkedPlayers}:{' '}
+                    {u.linked_players && u.linked_players.length > 0
+                      ? u.linked_players
+                          .map((p) => `${p.first_name} ${p.last_name} (${p.category_name})`)
+                          .join(' · ')
+                      : t.users.noLinkedPlayers}
                   </p>
                 )}
 
@@ -494,7 +539,14 @@ export function UsersView() {
                     <label className="block text-xs font-medium text-slate-700 mb-1">{t.users.school} *</label>
                     <select
                       value={form.school_id}
-                      onChange={(e) => setForm({ ...form, school_id: e.target.value, category_assignments: [] })}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          school_id: e.target.value,
+                          category_assignments: [],
+                          linked_player_ids: [],
+                        })
+                      }
                       className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                     >
                       {schools.map((s) => (
@@ -547,6 +599,44 @@ export function UsersView() {
                               </select>
                             )}
                           </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Parent-Player Linking */}
+              {isParentRole && (
+                <div className="pt-3 border-t border-slate-200">
+                  <p className="text-xs font-semibold text-slate-900">{t.users.linkedPlayers}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 mb-2.5">{t.users.parentLinksHint}</p>
+                  {linkablePlayers.length === 0 ? (
+                    <p className="text-xs text-slate-500">{t.users.noPlayersInSchool}</p>
+                  ) : (
+                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                      {linkablePlayers.map((player) => {
+                        const checked = form.linked_player_ids.includes(player.id);
+                        return (
+                          <label
+                            key={player.id}
+                            className="flex items-center justify-between gap-3 p-2.5 rounded-lg border border-slate-200 cursor-pointer text-sm text-slate-800"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleLinkedPlayer(player.id)}
+                                className="w-4 h-4 accent-[#16A34A]"
+                              />
+                              <span className="truncate font-medium">
+                                {player.first_name} {player.last_name}
+                              </span>
+                            </span>
+                            <span className="text-xs text-slate-500 shrink-0">
+                              {player.category_name} · {player.season_name}
+                            </span>
+                          </label>
                         );
                       })}
                     </div>

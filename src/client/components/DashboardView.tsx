@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   Building2,
   Calendar,
   CalendarCheck,
   ClipboardCheck,
   FolderKanban,
   ShieldCheck,
+  TrendingUp,
+  Trophy,
   Users,
   UserSquare2,
 } from 'lucide-react';
@@ -143,7 +146,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
       )}
 
       {isSchoolAdmin && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <div className="flex items-center justify-between text-slate-500 text-sm">
               <span>{t.dashboard.coachesCount}</span>
@@ -198,12 +201,45 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
                 : '—'}
             </p>
           </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between text-slate-500 text-sm">
+              <span>{t.dashboard.matchesCount}</span>
+              <Trophy className="w-4 h-4 text-[#0B1D39]" />
+            </div>
+            <p className="mt-3 text-3xl font-bold font-mono tabular-nums text-slate-900">
+              {summary.match_count ?? 0}
+            </p>
+            <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+              {summary.completed_match_count ?? 0} {t.dashboard.completedMatches}
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between text-slate-500 text-sm">
+              <span>{t.dashboard.evaluationsCount}</span>
+              <Award className="w-4 h-4 text-[#16A34A]" />
+            </div>
+            <p className="mt-3 text-3xl font-bold font-mono tabular-nums text-slate-900">
+              {summary.evaluation_count ?? 0}
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between text-slate-500 text-sm">
+              <span>{t.dashboard.activePlansCount}</span>
+              <TrendingUp className="w-4 h-4 text-[#0B1D39]" />
+            </div>
+            <p className="mt-3 text-3xl font-bold font-mono tabular-nums text-slate-900">
+              {summary.active_development_plans_count ?? 0}
+            </p>
+          </div>
         </div>
       )}
 
       {isCoach && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <div className="flex items-center justify-between text-slate-500 text-sm">
                 <span>{t.dashboard.categoriesCount}</span>
@@ -246,6 +282,32 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
                 {summary.attendance_rate !== null && summary.attendance_rate !== undefined
                   ? `${summary.attendance_rate}%`
                   : '—'}
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex items-center justify-between text-slate-500 text-sm">
+                <span>{t.dashboard.matchesCount}</span>
+                <Trophy className="w-4 h-4 text-[#0B1D39]" />
+              </div>
+              <p className="mt-3 text-3xl font-bold font-mono tabular-nums text-slate-900">
+                {summary.match_count ?? 0}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                {summary.completed_match_count ?? 0} {t.dashboard.completedMatches}
+              </p>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex items-center justify-between text-slate-500 text-sm">
+                <span>{t.dashboard.evaluationsCount}</span>
+                <Award className="w-4 h-4 text-[#16A34A]" />
+              </div>
+              <p className="mt-3 text-3xl font-bold font-mono tabular-nums text-slate-900">
+                {summary.evaluation_count ?? 0}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                {summary.active_development_plans_count ?? 0} {t.dashboard.activePlansCount}
               </p>
             </div>
           </div>
@@ -320,18 +382,26 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('attendance')}
+                onClick={() => onNavigate('matches')}
                 className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0B1D39] hover:bg-[#132B52] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
-                <span>{t.dashboard.recordAttendance}</span>
+                <span>{t.dashboard.openMatches}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('categories')}
+                onClick={() => onNavigate('performance')}
                 className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
-                <span>{t.dashboard.manageCategories}</span>
+                <span>{t.dashboard.openPerformance}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('development')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>{t.dashboard.openDevelopment}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
@@ -344,10 +414,18 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('users')}
+                onClick={() => onNavigate('analytics')}
                 className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
-                <span>{t.dashboard.manageUsers}</span>
+                <span>{t.dashboard.openAnalytics}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>{t.dashboard.openReports}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </>
@@ -365,18 +443,42 @@ export function DashboardView({ onNavigate }: { onNavigate: (section: NavSection
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('trainings')}
+                onClick={() => onNavigate('matches')}
                 className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0B1D39] hover:bg-[#132B52] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
-                <span>{user.role === UserRole.HEAD_COACH ? t.dashboard.manageTrainings : t.nav.trainings}</span>
+                <span>{t.dashboard.openMatches}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate('players')}
+                onClick={() => onNavigate('performance')}
                 className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
               >
-                <span>{t.dashboard.managePlayers}</span>
+                <span>{t.dashboard.openPerformance}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('development')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>{t.dashboard.openDevelopment}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>{t.dashboard.openAnalytics}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <span>{t.dashboard.openReports}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </>

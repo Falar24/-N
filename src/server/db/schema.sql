@@ -131,6 +131,100 @@ CREATE TABLE attendance_records (
   UNIQUE (training_session_id, player_id)
 );
 
+CREATE TABLE player_evaluations (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  evaluator_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  evaluation_date DATE NOT NULL,
+  period_label TEXT NOT NULL,
+  technical_rating SMALLINT NOT NULL CHECK (technical_rating BETWEEN 1 AND 5),
+  tactical_rating SMALLINT NOT NULL CHECK (tactical_rating BETWEEN 1 AND 5),
+  physical_rating SMALLINT NOT NULL CHECK (physical_rating BETWEEN 1 AND 5),
+  mental_rating SMALLINT NOT NULL CHECK (mental_rating BETWEEN 1 AND 5),
+  overall_rating NUMERIC(3, 1) NOT NULL,
+  strengths TEXT NOT NULL DEFAULT '',
+  improvement_areas TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE development_plans (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  created_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  title TEXT NOT NULL,
+  focus_area TEXT NOT NULL CHECK (focus_area IN ('technical', 'tactical', 'physical', 'mental')),
+  target_date DATE NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active', 'achieved', 'paused')),
+  progress_percent SMALLINT NOT NULL CHECK (progress_percent BETWEEN 0 AND 100),
+  goal_description TEXT NOT NULL DEFAULT '',
+  action_steps TEXT NOT NULL DEFAULT '',
+  coach_feedback TEXT NOT NULL DEFAULT '',
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE matches (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  coach_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  opponent TEXT NOT NULL,
+  competition TEXT NOT NULL DEFAULT '',
+  match_date DATE NOT NULL,
+  kickoff_time TEXT NOT NULL,
+  location TEXT NOT NULL DEFAULT '',
+  is_home BOOLEAN NOT NULL DEFAULT TRUE,
+  status TEXT NOT NULL CHECK (status IN ('scheduled', 'completed', 'cancelled')),
+  goals_for SMALLINT,
+  goals_against SMALLINT,
+  notes TEXT NOT NULL DEFAULT '',
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE match_appearances (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  match_id UUID NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  played BOOLEAN NOT NULL DEFAULT FALSE,
+  started BOOLEAN NOT NULL DEFAULT FALSE,
+  minutes_played SMALLINT NOT NULL DEFAULT 0,
+  goals SMALLINT NOT NULL DEFAULT 0,
+  assists SMALLINT NOT NULL DEFAULT 0,
+  yellow_cards SMALLINT NOT NULL DEFAULT 0,
+  red_cards SMALLINT NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (match_id, player_id)
+);
+
+CREATE TABLE parent_player_links (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  parent_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  relationship TEXT NOT NULL DEFAULT 'parent' CHECK (relationship IN ('parent', 'guardian')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (parent_user_id, player_id)
+);
+
 CREATE INDEX idx_users_school ON users(school_id);
 CREATE INDEX idx_seasons_school ON seasons(school_id);
 CREATE INDEX idx_categories_school_season ON categories(school_id, season_id);
@@ -139,3 +233,10 @@ CREATE INDEX idx_history_player_season ON player_category_history(school_id, pla
 CREATE INDEX idx_trainings_school_category_date ON training_sessions(school_id, category_id, session_date);
 CREATE INDEX idx_attendance_school_session ON attendance_records(school_id, training_session_id);
 CREATE INDEX idx_attendance_school_player_season ON attendance_records(school_id, player_id, season_id);
+CREATE INDEX idx_evaluations_school_player_season ON player_evaluations(school_id, player_id, season_id);
+CREATE INDEX idx_dev_plans_school_player_season ON development_plans(school_id, player_id, season_id);
+CREATE INDEX idx_matches_school_category_date ON matches(school_id, category_id, match_date);
+CREATE INDEX idx_match_appearances_school_match ON match_appearances(school_id, match_id);
+CREATE INDEX idx_match_appearances_school_player ON match_appearances(school_id, player_id, season_id);
+CREATE INDEX idx_parent_links_school_parent ON parent_player_links(school_id, parent_user_id);
+CREATE INDEX idx_parent_links_school_player ON parent_player_links(school_id, player_id);

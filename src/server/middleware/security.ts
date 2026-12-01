@@ -154,13 +154,41 @@ export function assertCoachCategoryAccess(
   }
 
   if (user.role === UserRole.PARENT) {
-    res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
+    res.status(403).json({ error: 'Forbidden: Parent role cannot access academy-wide category endpoints' });
     return false;
   }
 
   const assignedIds = store.getAssignedCategoryIdsForCoach(user.id, user.school_id);
   if (!assignedIds.has(categoryId)) {
     res.status(403).json({ error: 'Forbidden: You are not assigned to this category' });
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Verifies parent-level player link ownership within the parent's school.
+ */
+export function assertParentLinkedToPlayer(
+  store: AcademyDataStore,
+  req: AuthenticatedRequest,
+  res: Response,
+  playerId: string
+): boolean {
+  if (!req.auth) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return false;
+  }
+
+  const { user } = req.auth;
+  if (user.role !== UserRole.PARENT) {
+    return true;
+  }
+
+  const linkedPlayerIds = store.getLinkedPlayerIdsForParent(user.id, user.school_id);
+  if (!linkedPlayerIds.has(playerId)) {
+    res.status(403).json({ error: 'Forbidden: Parents can only access data of their linked children' });
     return false;
   }
 
