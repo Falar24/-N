@@ -1,0 +1,141 @@
+-- PostgreSQL-compatible reference DDL for Football Academy Manager (Phase 1)
+-- Used as the structural blueprint behind the in-memory relational repository layer.
+
+CREATE TABLE schools (
+  id UUID PRIMARY KEY,
+  name TEXT NOT NULL,
+  short_name TEXT NOT NULL,
+  logo TEXT,
+  address TEXT NOT NULL DEFAULT '',
+  city TEXT NOT NULL DEFAULT '',
+  country TEXT NOT NULL DEFAULT '',
+  contact_email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE users (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('SUPERADMIN', 'SCHOOL_ADMIN', 'HEAD_COACH', 'ASSISTANT_COACH', 'PARENT')),
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE seasons (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  is_current BOOLEAN NOT NULL DEFAULT FALSE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (school_id, name)
+);
+
+CREATE TABLE categories (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  age_group TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (school_id, season_id, name)
+);
+
+CREATE TABLE coach_category_assignments (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  assignment_role TEXT NOT NULL CHECK (assignment_role IN ('HEAD_COACH', 'ASSISTANT_COACH')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (category_id, user_id)
+);
+
+CREATE TABLE players (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  date_of_birth DATE NOT NULL,
+  gender TEXT NOT NULL CHECK (gender IN ('M', 'F', 'other')),
+  position TEXT NOT NULL CHECK (position IN ('GK', 'DF', 'MF', 'FW')),
+  dominant_foot TEXT NOT NULL CHECK (dominant_foot IN ('right', 'left', 'both')),
+  joined_date DATE NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('active', 'inactive', 'injured', 'archived')),
+  notes TEXT NOT NULL DEFAULT '',
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE player_category_history (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  valid_from DATE NOT NULL,
+  valid_to DATE,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE training_sessions (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  coach_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  title TEXT NOT NULL,
+  session_date DATE NOT NULL,
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  location TEXT NOT NULL DEFAULT '',
+  focus_area TEXT NOT NULL CHECK (focus_area IN ('technical', 'tactical', 'conditioning', 'match_prep', 'recovery')),
+  status TEXT NOT NULL CHECK (status IN ('scheduled', 'completed', 'cancelled')),
+  notes TEXT NOT NULL DEFAULT '',
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE attendance_records (
+  id UUID PRIMARY KEY,
+  school_id UUID NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  training_session_id UUID NOT NULL REFERENCES training_sessions(id) ON DELETE CASCADE,
+  player_id UUID NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  category_id UUID NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+  season_id UUID NOT NULL REFERENCES seasons(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL CHECK (status IN ('present', 'late', 'absent', 'excused')),
+  absence_reason TEXT NOT NULL CHECK (absence_reason IN ('none', 'illness', 'injury', 'school_obligations', 'family', 'other')),
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (training_session_id, player_id)
+);
+
+CREATE INDEX idx_users_school ON users(school_id);
+CREATE INDEX idx_seasons_school ON seasons(school_id);
+CREATE INDEX idx_categories_school_season ON categories(school_id, season_id);
+CREATE INDEX idx_players_school_category ON players(school_id, category_id);
+CREATE INDEX idx_history_player_season ON player_category_history(school_id, player_id, season_id);
+CREATE INDEX idx_trainings_school_category_date ON training_sessions(school_id, category_id, session_date);
+CREATE INDEX idx_attendance_school_session ON attendance_records(school_id, training_session_id);
+CREATE INDEX idx_attendance_school_player_season ON attendance_records(school_id, player_id, season_id);

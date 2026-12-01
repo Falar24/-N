@@ -1,0 +1,273 @@
+import React, { useState } from 'react';
+import {
+  Building2,
+  ClipboardCheck,
+  Dumbbell,
+  FolderKanban,
+  Globe,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Settings,
+  Shield,
+  Users,
+  UserSquare2,
+  X,
+} from 'lucide-react';
+import { UserRole } from '../../shared/types.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+
+export type NavSection =
+  | 'dashboard'
+  | 'school'
+  | 'users'
+  | 'categories'
+  | 'players'
+  | 'trainings'
+  | 'attendance'
+  | 'settings';
+
+interface AppShellProps {
+  activeSection: NavSection;
+  onSelectSection: (section: NavSection) => void;
+  children: React.ReactNode;
+}
+
+export function AppShell({ activeSection, onSelectSection, children }: AppShellProps) {
+  const { user, school, language, setLanguage, logout, t } = useAuth();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  if (!user) return null;
+
+  const isSuperadmin = user.role === UserRole.SUPERADMIN;
+  const isSchoolAdmin = user.role === UserRole.SCHOOL_ADMIN;
+  const canManageUsers = isSuperadmin || isSchoolAdmin;
+
+  const primaryNav: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
+    { id: 'school', label: isSuperadmin ? t.nav.schoolsPlatform : t.nav.school, icon: Building2 },
+    ...(canManageUsers ? [{ id: 'users' as NavSection, label: t.nav.users, icon: Users }] : []),
+    ...(!isSuperadmin
+      ? [
+          { id: 'categories' as NavSection, label: t.nav.categories, icon: FolderKanban },
+          { id: 'players' as NavSection, label: t.nav.players, icon: UserSquare2 },
+          { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
+          { id: 'attendance' as NavSection, label: t.nav.attendance, icon: ClipboardCheck },
+        ]
+      : []),
+    { id: 'settings', label: t.nav.settings, icon: Settings },
+  ];
+
+  const upcomingModules = [
+    t.nav.upcomingItems.performance,
+    t.nav.upcomingItems.development,
+    t.nav.upcomingItems.matches,
+    t.nav.upcomingItems.analytics,
+    t.nav.upcomingItems.reports,
+    t.nav.upcomingItems.parents,
+  ];
+
+  const activeTitle = primaryNav.find((item) => item.id === activeSection)?.label ?? t.nav.dashboard;
+
+  const handleNavClick = (section: NavSection) => {
+    onSelectSection(section);
+    setMobileMenuOpen(false);
+  };
+
+  // Bottom bar prioritizes daily pitch actions on mobile for non-superadmin users
+  const mobileBottomIds: NavSection[] = isSuperadmin
+    ? ['dashboard', 'school', 'users', 'settings']
+    : ['dashboard', 'trainings', 'attendance', 'players'];
+  const mobileBottomItems = mobileBottomIds
+    .map((id) => primaryNav.find((item) => item.id === id))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full bg-[#0B1D39] text-white">
+      {/* Brand Header */}
+      <div className="px-5 py-5 border-b border-white/10 flex items-center gap-3">
+        {school?.logo ? (
+          <img
+            src={school.logo}
+            alt={school.name}
+            referrerPolicy="no-referrer"
+            className="w-10 h-10 rounded-lg object-cover bg-white p-0.5 shrink-0"
+          />
+        ) : (
+          <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5 text-emerald-400" />
+          </div>
+        )}
+        <div className="min-w-0">
+          <p className="font-display font-bold text-sm text-white truncate">
+            {isSuperadmin ? t.appName : school?.name ?? t.appName}
+          </p>
+          <p className="text-xs text-slate-300 truncate">{t.roles[user.role]}</p>
+        </div>
+      </div>
+
+      {/* Primary Phase 1 Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Primary Navigation">
+        {primaryNav.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNavClick(item.id)}
+              className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-lg text-sm font-medium flex items-center gap-3 transition-colors cursor-pointer whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#16A34A] text-white'
+                  : 'text-slate-200 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+
+        {/* Upcoming Modules Roadmap */}
+        <div className="pt-6 mt-6 border-t border-white/10 px-2">
+          <p className="text-[11px] font-semibold text-slate-400 mb-2.5">{t.nav.upcomingTitle}</p>
+          <div className="space-y-1">
+            {upcomingModules.map((mod) => (
+              <div
+                key={mod}
+                className="px-2 py-1.5 text-xs text-slate-400 flex items-center justify-between"
+              >
+                <span className="truncate">{mod}</span>
+                <span className="text-[10px] text-slate-500 shrink-0">—</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </nav>
+
+      {/* User Footer */}
+      <div className="p-4 border-t border-white/10 bg-[#071327]">
+        <div className="mb-3 min-w-0">
+          <p className="text-sm font-semibold text-white truncate">
+            {user.first_name} {user.last_name}
+          </p>
+          <p className="text-xs text-slate-400 truncate">{user.email}</p>
+        </div>
+        <button
+          type="button"
+          onClick={logout}
+          className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-sm font-medium text-white flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          <span>{t.logout}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Slide-Out Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/60"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-xl">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label={t.common.close}
+              className="absolute top-3 right-3 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-white/10 text-white"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            {renderSidebarContent()}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar (Compact 3-zone contract) */}
+        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label={t.nav.menu}
+              className="lg:hidden min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{activeTitle}</h1>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLanguage(language === 'hr' ? 'en' : 'hr')}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs sm:text-sm font-medium text-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe className="w-4 h-4 text-[#16A34A]" />
+              <span>{language.toUpperCase()}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="hidden sm:inline-flex min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0B1D39] hover:bg-[#132B52] text-xs sm:text-sm font-medium text-white items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{t.logout}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Workspace Content */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Touch Bar (Large touch targets >= 44px, under 15% sticky height) */}
+      <nav
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0B1D39] border-t border-white/10 grid grid-cols-5 items-center px-1"
+        aria-label="Mobile Navigation"
+      >
+        {mobileBottomItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNavClick(item.id)}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-lg px-1 ${
+                isActive ? 'text-emerald-400' : 'text-slate-300'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-medium truncate max-w-full">{item.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-lg px-1 text-slate-300"
+        >
+          <Menu className="w-5 h-5" />
+          <span className="text-[10px] font-medium truncate max-w-full">{t.nav.menu}</span>
+        </button>
+      </nav>
+    </div>
+  );
+}
