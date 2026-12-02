@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/server/app.ts';
+import { InMemoryRepository } from '../src/server/db/in-memory-repository.ts';
 import { createSeededStore } from '../src/server/db/store.ts';
 import {
   AbsenceReason,
@@ -22,7 +23,7 @@ import {
 
 async function startTestServer() {
   const store = createSeededStore();
-  const { app } = createApp(store);
+  const { app } = createApp(new InMemoryRepository(store));
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const address = server.address();

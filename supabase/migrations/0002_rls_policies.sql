@@ -224,7 +224,13 @@ CREATE POLICY users_insert_policy ON public.users
 
 DROP POLICY IF EXISTS users_update_policy ON public.users;
 CREATE POLICY users_update_policy ON public.users
-  FOR UPDATE USING (public.is_school_admin(school_id))
+  FOR UPDATE USING (
+    public.is_superadmin()
+    OR (
+      public.is_school_admin(school_id)
+      AND role <> 'SUPERADMIN'
+    )
+  )
   WITH CHECK (
     public.is_superadmin()
     OR (
@@ -258,9 +264,9 @@ CREATE POLICY categories_select_policy ON public.categories
       AND EXISTS (
         SELECT 1
         FROM public.players p
-        WHERE p.school_id = school_id
+        WHERE p.school_id = categories.school_id
           AND p.category_id = categories.id
-          AND public.is_parent_linked_to_player(school_id, p.id)
+          AND public.is_parent_linked_to_player(categories.school_id, p.id)
       )
     )
   );
@@ -321,8 +327,8 @@ CREATE POLICY player_history_insert_policy ON public.player_category_history
 
 DROP POLICY IF EXISTS player_history_update_policy ON public.player_category_history;
 CREATE POLICY player_history_update_policy ON public.player_category_history
-  FOR UPDATE USING (public.is_school_admin(school_id) OR public.current_app_user_role() = 'HEAD_COACH')
-  WITH CHECK (public.is_school_member(school_id));
+  FOR UPDATE USING (public.is_head_coach_assigned_to_category(school_id, category_id))
+  WITH CHECK (public.is_head_coach_assigned_to_category(school_id, category_id));
 
 -- 8. training_sessions
 DROP POLICY IF EXISTS trainings_select_policy ON public.training_sessions;
@@ -336,7 +342,7 @@ CREATE POLICY trainings_select_policy ON public.training_sessions
         SELECT 1
         FROM public.attendance_records ar
         WHERE ar.training_session_id = training_sessions.id
-          AND public.is_parent_linked_to_player(school_id, ar.player_id)
+          AND public.is_parent_linked_to_player(training_sessions.school_id, ar.player_id)
       )
     )
   );
@@ -411,7 +417,7 @@ CREATE POLICY matches_select_policy ON public.matches
         SELECT 1
         FROM public.match_appearances ma
         WHERE ma.match_id = matches.id
-          AND public.is_parent_linked_to_player(school_id, ma.player_id)
+          AND public.is_parent_linked_to_player(matches.school_id, ma.player_id)
       )
     )
   );

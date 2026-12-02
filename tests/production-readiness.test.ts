@@ -125,3 +125,32 @@ test('4. Vercel config and .env.example contain required production settings wit
     assert.ok(envExample.includes(v), `Missing ${v} in .env.example`);
   }
 });
+
+test('5. Express app has no in-memory store coupling and schema.sql includes full RLS policies', () => {
+  const appSource = fs.readFileSync(path.join(ROOT_DIR, 'src/server/app.ts'), 'utf8');
+  assert.equal(appSource.includes('AcademyDataStore'), false);
+  assert.equal(appSource.includes('InMemoryRepository'), false);
+  assert.equal(appSource.includes('createSeededStore'), false);
+
+  const schemaSql = fs.readFileSync(path.join(ROOT_DIR, 'src/server/db/schema.sql'), 'utf8');
+  const migration001 = fs.readFileSync(
+    path.join(ROOT_DIR, 'supabase/migrations/0001_initial_schema.sql'),
+    'utf8'
+  );
+  const tableMatches = Array.from(
+    migration001.matchAll(/CREATE TABLE IF NOT EXISTS public\.([a-z_]+)/g),
+    (m) => m[1]
+  );
+
+  for (const table of tableMatches) {
+    assert.ok(
+      schemaSql.includes(`ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY`),
+      `src/server/db/schema.sql is missing ENABLE ROW LEVEL SECURITY for ${table}`
+    );
+    assert.ok(
+      schemaSql.includes(`ON public.${table}`),
+      `src/server/db/schema.sql is missing RLS policies for ${table}`
+    );
+  }
+});
+

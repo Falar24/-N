@@ -333,6 +333,8 @@ export interface UpsertMatchAppearancesInput {
 }
 
 export interface AcademyRepository {
+  readonly storageBackend: 'database' | 'memory';
+
   // Health / readiness
   ping(): Promise<boolean>;
 

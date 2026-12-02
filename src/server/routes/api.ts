@@ -337,6 +337,12 @@ export function createApiRouter(
             : undefined,
         });
 
+        if (provisionedAuthUserId && supabaseAuth?.canProvisionUsers()) {
+          await supabaseAuth
+            .updateAuthUser(provisionedAuthUserId, { schoolId: result.school.id })
+            .catch(() => {});
+        }
+
         return res.status(201).json(result);
       } catch (err) {
         if (provisionedAuthUserId && supabaseAuth?.canProvisionUsers()) {
@@ -592,6 +598,10 @@ export function createApiRouter(
       if (!assertResourceBelongsToTenant(req, res, targetUser.school_id)) return;
 
       const caller = req.auth!.user;
+      if (caller.role !== UserRole.SUPERADMIN && targetUser.role === UserRole.SUPERADMIN) {
+        return res.status(403).json({ error: 'Forbidden: Only SUPERADMIN can modify a SUPERADMIN account' });
+      }
+
       const { first_name, last_name, email, role, active, password, category_assignments, linked_player_ids } =
         req.body ?? {};
 

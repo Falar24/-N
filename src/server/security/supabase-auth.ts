@@ -23,6 +23,7 @@ export interface UpdateSupabaseUserParams {
   password?: string;
   firstName?: string;
   lastName?: string;
+  schoolId?: string;
   role?: UserRole;
   active?: boolean;
 }
@@ -210,9 +211,10 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
         ...(params.lastName !== undefined ? { last_name: params.lastName } : {}),
       };
     }
-    if (params.role !== undefined) {
+    if (params.role !== undefined || params.schoolId !== undefined) {
       updatePayload.app_metadata = {
-        role: params.role,
+        ...(params.role !== undefined ? { role: params.role } : {}),
+        ...(params.schoolId !== undefined ? { school_id: params.schoolId } : {}),
       };
     }
 

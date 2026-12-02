@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { createApp } from '../src/server/app.ts';
+import { createDefaultRepository } from '../src/server/db/index.ts';
 import { runMigrations } from '../src/server/db/migrate.ts';
 import type { PgConnectionLike } from '../src/server/db/postgres.ts';
 import { PostgresRepository } from '../src/server/db/postgres-repository.ts';
@@ -49,10 +50,11 @@ function createFakePgPool(
   return { pool, queries };
 }
 
-test('PostgreSQL migrations 0001 and 0002 define all tables and multi-tenant RLS policies', async () => {
+test('PostgreSQL migrations 0001, 0002, and 0003 define all tables, indexes, and hardened RLS policies', async () => {
   const migrationsDir = path.resolve(process.cwd(), 'supabase/migrations');
   const schemaSql = await fs.readFile(path.join(migrationsDir, '0001_initial_schema.sql'), 'utf8');
   const rlsSql = await fs.readFile(path.join(migrationsDir, '0002_rls_policies.sql'), 'utf8');
+  const hardeningSql = await fs.readFile(path.join(migrationsDir, '0003_rls_hardening.sql'), 'utf8');
 
   const expectedTables = [
     'schools',
@@ -83,6 +85,16 @@ test('PostgreSQL migrations 0001 and 0002 define all tables and multi-tenant RLS
   assert.match(rlsSql, /CREATE OR REPLACE FUNCTION public\.is_coach_assigned_to_category\(/);
   assert.match(rlsSql, /CREATE OR REPLACE FUNCTION public\.is_parent_linked_to_player\(/);
   assert.match(rlsSql, /CREATE POLICY revoked_tokens_deny_all ON public\.revoked_tokens/);
+
+  // Migration 0003 hardening checks
+  assert.match(hardeningSql, /chk_player_evaluations_overall_rating_range/);
+  assert.match(hardeningSql, /idx_categories_season/);
+  assert.match(hardeningSql, /idx_trainings_coach/);
+  assert.match(hardeningSql, /idx_matches_coach/);
+  assert.match(hardeningSql, /idx_evaluations_evaluator/);
+  assert.match(hardeningSql, /idx_dev_plans_created_by/);
+  assert.match(hardeningSql, /is_head_coach_assigned_to_category\(school_id, category_id\)/);
+  assert.match(hardeningSql, /role <> 'SUPERADMIN'/);
 });
 
 test('runMigrations applies SQL files in order and skips already applied ones', async () => {
@@ -99,7 +111,11 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
   });
 
   const firstRun = await runMigrations(pool);
-  assert.deepEqual(firstRun, ['0001_initial_schema.sql', '0002_rls_policies.sql']);
+  assert.deepEqual(firstRun, [
+    '0001_initial_schema.sql',
+    '0002_rls_policies.sql',
+    '0003_rls_hardening.sql',
+  ]);
 
   const secondRun = await runMigrations(pool);
   assert.deepEqual(secondRun, []);
@@ -181,6 +197,67 @@ test('createApp wires custom PostgresRepository for /api/health', async () => {
     assert.deepEqual(body, { status: 'ok', storage: 'database' });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test('createApp reports 503 degraded when PostgreSQL ping fails', async () => {
+  const failingPool: PgConnectionLike = {
+    query: async () => {
+      throw new Error('ECONNREFUSED');
+    },
+    connect: async () => {
+      throw new Error('ECONNREFUSED');
+    },
+    end: async () => undefined,
+  };
+  const repo = new PostgresRepository(failingPool);
+  const { app } = createApp(repo);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind server');
+  }
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/health`);
+    const body = await res.json();
+    assert.equal(res.status, 503);
+    assert.deepEqual(body, { status: 'degraded' });
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test('createDefaultRepository refuses in-memory fallback in production or Vercel environments', () => {
+  assert.throws(
+    () => createDefaultRepository({ NODE_ENV: 'production' }),
+    /DATABASE_URL environment variable is required in production/
+  );
+  assert.throws(
+    () => createDefaultRepository({ VERCEL: '1' }),
+    /DATABASE_URL environment variable is required in production/
+  );
+  assert.throws(
+    () => createDefaultRepository({ NODE_ENV: 'production', DATABASE_URL: '   ' }),
+    /DATABASE_URL environment variable is required in production/
+  );
+
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:5432/academy_test';
+  try {
+    const prodRepo = createDefaultRepository({
+      NODE_ENV: 'production',
+      DATABASE_URL: process.env.DATABASE_URL,
+    });
+    assert.equal(prodRepo.storageBackend, 'database');
+  } finally {
+    if (prevDbUrl === undefined) {
+      delete process.env.DATABASE_URL;
+    } else {
+      process.env.DATABASE_URL = prevDbUrl;
+    }
   }
 });
 

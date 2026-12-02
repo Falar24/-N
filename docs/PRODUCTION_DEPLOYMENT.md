@@ -15,6 +15,7 @@ Ovaj vodič opisuje korake za postavljanje aplikacije na **Supabase (PostgreSQL 
    - **Opcija B (Supabase SQL Editor):** izvršite datoteke ovim redoslijedom:
      1. `supabase/migrations/0001_initial_schema.sql`
      2. `supabase/migrations/0002_rls_policies.sql`
+     3. `supabase/migrations/0003_rls_hardening.sql`
 
 > **Napomena:** U produkciji ostavite `SEED_DEMO_DATA=false` kako se u produkcijsku bazu ne bi upisivali demonstracijski podaci i testni računi. Demo podatke možete po želji učitati samo u testno/staging okruženje (`SEED_DEMO_DATA=true npm run db:seed`).
 

@@ -2,21 +2,25 @@ import { InMemoryRepository } from './in-memory-repository.ts';
 import { getPgPool } from './postgres.ts';
 import { PostgresRepository } from './postgres-repository.ts';
 import type { AcademyRepository } from './repository.ts';
-import { seedPostgresDemoDataIfNeeded } from './seed-postgres.ts';
-import { createSeededStore, type AcademyDataStore } from './store.ts';
+import { createSeededStore } from './store.ts';
 
-export function createDefaultRepository(): { repo: AcademyRepository; store?: AcademyDataStore } {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
+export function isProductionEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === 'production' || Boolean(env.VERCEL);
+}
+
+export function createDefaultRepository(env: NodeJS.ProcessEnv = process.env): AcademyRepository {
+  const databaseUrl = env.DATABASE_URL?.trim();
   if (databaseUrl) {
     const pool = getPgPool();
-    if (process.env.SEED_DEMO_DATA === 'true') {
-      void seedPostgresDemoDataIfNeeded(pool).catch((err) => {
-        console.error('[DB Seed Warning]', err instanceof Error ? err.message : err);
-      });
-    }
-    return { repo: new PostgresRepository(pool) };
+    return new PostgresRepository(pool);
   }
 
-  const store = createSeededStore();
-  return { repo: new InMemoryRepository(store), store };
+  if (isProductionEnvironment(env)) {
+    throw new Error(
+      'DATABASE_URL environment variable is required in production. In-memory storage fallback is disabled.'
+    );
+  }
+
+  // Non-production local development preview fallback when DATABASE_URL is unset
+  return new InMemoryRepository(createSeededStore());
 }

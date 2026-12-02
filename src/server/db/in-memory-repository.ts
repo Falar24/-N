@@ -63,6 +63,7 @@ import {
 import type { AcademyDataStore } from './store.ts';
 
 export class InMemoryRepository implements AcademyRepository {
+  public readonly storageBackend = 'memory' as const;
   public readonly store: AcademyDataStore;
 
   constructor(store: AcademyDataStore) {

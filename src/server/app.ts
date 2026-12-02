@@ -2,39 +2,19 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { createDefaultRepository } from './db/index.ts';
-import { InMemoryRepository } from './db/in-memory-repository.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
-import type { AcademyDataStore } from './db/store.ts';
 import { createApiRouter } from './routes/api.ts';
 import { createSupabaseAuthProviderFromEnv, type SupabaseAuthProvider } from './security/supabase-auth.ts';
-
-function isAcademyRepository(candidate: AcademyDataStore | AcademyRepository): candidate is AcademyRepository {
-  return typeof (candidate as AcademyRepository).ping === 'function';
-}
 
 export interface CreateAppOptions {
   supabaseAuth?: SupabaseAuthProvider;
 }
 
 export function createApp(
-  customStoreOrRepo?: AcademyDataStore | AcademyRepository,
+  customRepo?: AcademyRepository,
   options?: CreateAppOptions
 ) {
-  let store: AcademyDataStore | undefined;
-  let repo: AcademyRepository;
-
-  if (!customStoreOrRepo) {
-    const resolved = createDefaultRepository();
-    repo = resolved.repo;
-    store = resolved.store;
-  } else if (isAcademyRepository(customStoreOrRepo)) {
-    repo = customStoreOrRepo;
-    store = repo instanceof InMemoryRepository ? repo.store : undefined;
-  } else {
-    store = customStoreOrRepo;
-    repo = new InMemoryRepository(store);
-  }
-
+  const repo: AcademyRepository = customRepo ?? createDefaultRepository();
   const supabaseAuth = options?.supabaseAuth ?? createSupabaseAuthProviderFromEnv();
 
   const app = express();
@@ -86,7 +66,7 @@ export function createApp(
 
   const shouldEnableRateLimit =
     process.env.ENABLE_RATE_LIMIT === 'true' ||
-    (process.env.NODE_ENV === 'production' && !customStoreOrRepo);
+    (process.env.NODE_ENV === 'production' && !customRepo);
 
   if (shouldEnableRateLimit) {
     const loginLimiter = rateLimit({
@@ -107,7 +87,7 @@ export function createApp(
       }
       return res.json({
         status: 'ok',
-        storage: repo instanceof InMemoryRepository ? 'memory' : 'database',
+        storage: repo.storageBackend,
       });
     } catch (err) {
       return next(err);
@@ -127,5 +107,5 @@ export function createApp(
     return res.status(500).json({ error: 'Internal server error' });
   });
 
-  return { app, store, repo };
+  return { app, repo };
 }

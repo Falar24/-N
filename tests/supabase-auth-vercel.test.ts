@@ -4,6 +4,7 @@ import http from 'node:http';
 import test from 'node:test';
 import vercelHandler from '../api/index.ts';
 import { createApp } from '../src/server/app.ts';
+import { InMemoryRepository } from '../src/server/db/in-memory-repository.ts';
 import { createSeededStore } from '../src/server/db/store.ts';
 import type {
   CreateSupabaseUserParams,
@@ -99,7 +100,7 @@ class MockSupabaseAuthProvider implements SupabaseAuthProvider {
 async function startSupabaseTestServer() {
   const store = createSeededStore();
   const mockSupabase = new MockSupabaseAuthProvider();
-  const { app } = createApp(store, { supabaseAuth: mockSupabase });
+  const { app } = createApp(new InMemoryRepository(store), { supabaseAuth: mockSupabase });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const address = server.address();
@@ -248,7 +249,7 @@ test('2. Provisioning, rollback on DB rejection, and user sync via SupabaseAuthP
 test('3. CORS allows APP_URL and same-origin host while blocking unauthorized origins', async () => {
   const prevAppUrl = process.env.APP_URL;
   process.env.APP_URL = 'https://academy.example.com';
-  const { app } = createApp(createSeededStore());
+  const { app } = createApp(new InMemoryRepository(createSeededStore()));
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const address = server.address();

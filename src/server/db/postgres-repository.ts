@@ -333,6 +333,7 @@ function mapMatchAppearance(row: Record<string, unknown>): MatchAppearance {
 }
 
 export class PostgresRepository implements AcademyRepository {
+  public readonly storageBackend = 'database' as const;
   private readonly pool: PgConnectionLike;
 
   constructor(pool: PgConnectionLike) {
