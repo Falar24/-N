@@ -119,13 +119,13 @@ export function LoginView() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
       {/* Left Brand / Architecture Panel */}
-      <div className="bg-[#0B1D39] text-white lg:w-[44%] p-6 sm:p-10 lg:p-14 flex flex-col justify-between">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-emerald-400" />
+      <div className="bg-[#0B1D39] text-white lg:w-[44%] p-5 sm:p-10 lg:p-14 flex flex-col justify-between">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
             </div>
-            <span className="font-display font-bold text-lg tracking-tight whitespace-nowrap">
+            <span className="font-display font-bold text-sm sm:text-lg tracking-tight truncate">
               {t.appName}
             </span>
           </div>
@@ -133,7 +133,7 @@ export function LoginView() {
           <button
             type="button"
             onClick={() => setLanguage(language === 'hr' ? 'en' : 'hr')}
-            className="min-h-[44px] px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-sm font-medium flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium flex items-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap shrink-0"
           >
             <Globe className="w-4 h-4 text-emerald-400" />
             <span>{language === 'hr' ? 'HR / EN' : 'EN / HR'}</span>
@@ -141,9 +141,6 @@ export function LoginView() {
         </div>
 
         <div className="my-8 lg:my-0 max-w-md">
-          <p className="text-xs font-medium tracking-wide text-emerald-400 mb-3">
-            {t.phaseBadge}
-          </p>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-white [text-wrap:balance]">
             {language === 'hr'
               ? 'Centralizirano upravljanje nogometnom školom'
@@ -189,7 +186,6 @@ export function LoginView() {
         <div className="w-full max-w-md">
           <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
             <h2 className="text-2xl font-bold text-slate-900">{t.loginTitle}</h2>
-            <p className="mt-1.5 text-sm text-slate-600">{t.loginSubtitle}</p>
 
             {error && (
               <div
