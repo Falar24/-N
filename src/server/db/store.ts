@@ -113,7 +113,7 @@ export class AcademyDataStore {
 
   public getCategoryWithDetails(category: Category): CategoryWithDetails {
     const season = this.seasons.get(category.season_id);
-    let headCoach: CategoryCoachInfo | null = null;
+    const headCoaches: CategoryCoachInfo[] = [];
     const assistantCoaches: CategoryCoachInfo[] = [];
 
     for (const assignment of this.coachAssignments.values()) {
@@ -128,7 +128,7 @@ export class AcademyDataStore {
         assignment_role: assignment.assignment_role,
       };
       if (assignment.assignment_role === CoachAssignmentRole.HEAD_COACH) {
-        headCoach = info;
+        headCoaches.push(info);
       } else {
         assistantCoaches.push(info);
       }
@@ -144,7 +144,8 @@ export class AcademyDataStore {
     return {
       ...category,
       season_name: season?.name ?? '',
-      head_coach: headCoach,
+      head_coaches: headCoaches,
+      head_coach: headCoaches[0] ?? null,
       assistant_coaches: assistantCoaches,
       player_count: playerCount,
     };
@@ -203,18 +204,6 @@ export class AcademyDataStore {
     for (const item of assignments) {
       const cat = this.categories.get(item.category_id);
       if (!cat || cat.school_id !== schoolId) continue;
-      // If assigning HEAD_COACH, ensure only one HEAD_COACH per category by demoting/removing previous HEAD_COACH on that category if different user
-      if (item.assignment_role === CoachAssignmentRole.HEAD_COACH) {
-        for (const [existingId, existing] of this.coachAssignments.entries()) {
-          if (
-            existing.school_id === schoolId &&
-            existing.category_id === item.category_id &&
-            existing.assignment_role === CoachAssignmentRole.HEAD_COACH
-          ) {
-            this.coachAssignments.delete(existingId);
-          }
-        }
-      }
       const id = crypto.randomUUID();
       this.coachAssignments.set(id, {
         id,
@@ -230,7 +219,7 @@ export class AcademyDataStore {
   public setCategoryCoaches(
     schoolId: string,
     categoryId: string,
-    headCoachId: string | null,
+    headCoachIds: string[] | string | null,
     assistantCoachIds: string[]
   ): void {
     for (const [id, assignment] of this.coachAssignments.entries()) {
@@ -239,20 +228,27 @@ export class AcademyDataStore {
       }
     }
 
+    const heads = Array.isArray(headCoachIds)
+      ? headCoachIds
+      : headCoachIds
+      ? [headCoachIds]
+      : [];
+
     const now = new Date().toISOString();
-    if (headCoachId) {
+    const uniqueHeads = Array.from(new Set(heads));
+    for (const headId of uniqueHeads) {
       const id = crypto.randomUUID();
       this.coachAssignments.set(id, {
         id,
         school_id: schoolId,
         category_id: categoryId,
-        user_id: headCoachId,
+        user_id: headId,
         assignment_role: CoachAssignmentRole.HEAD_COACH,
         created_at: now,
       });
     }
 
-    const uniqueAssistants = Array.from(new Set(assistantCoachIds)).filter((cid) => cid !== headCoachId);
+    const uniqueAssistants = Array.from(new Set(assistantCoachIds)).filter((cid) => !uniqueHeads.includes(cid));
     for (const assistantId of uniqueAssistants) {
       const id = crypto.randomUUID();
       this.coachAssignments.set(id, {

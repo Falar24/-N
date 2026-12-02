@@ -127,7 +127,8 @@ export interface CreateCategoryInput {
   name: string;
   age_group: string;
   active: boolean;
-  head_coach_id: string | null;
+  head_coach_ids: string[];
+  head_coach_id?: string | null;
   assistant_coach_ids: string[];
 }
 
@@ -136,6 +137,7 @@ export interface UpdateCategoryInput {
   age_group?: string;
   season_id?: string;
   active?: boolean;
+  head_coach_ids?: string[];
   head_coach_id?: string | null;
   assistant_coach_ids?: string[];
 }

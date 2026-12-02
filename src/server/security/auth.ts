@@ -8,7 +8,16 @@ const EPHEMERAL_SIGNING_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSigningSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SIGNING_SECRET;
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  if (isProd) {
+    throw new Error(
+      'SESSION_SECRET environment variable is required in production and must be at least 16 characters long. Ephemeral secret fallback is disabled.'
+    );
+  }
+  return EPHEMERAL_SIGNING_SECRET;
 }
 
 export function hashPassword(password: string): string {

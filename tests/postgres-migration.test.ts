@@ -86,6 +86,8 @@ test('PostgreSQL migrations 0001, 0002, and 0003 define all tables, indexes, and
   assert.match(rlsSql, /CREATE OR REPLACE FUNCTION public\.is_parent_linked_to_player\(/);
   assert.match(rlsSql, /CREATE POLICY revoked_tokens_deny_all ON public\.revoked_tokens/);
 
+  const migration0004Sql = await fs.readFile(path.join(migrationsDir, '0004_multiple_head_coaches.sql'), 'utf8');
+
   // Migration 0003 hardening checks
   assert.match(hardeningSql, /chk_player_evaluations_overall_rating_range/);
   assert.match(hardeningSql, /idx_categories_season/);
@@ -95,6 +97,10 @@ test('PostgreSQL migrations 0001, 0002, and 0003 define all tables, indexes, and
   assert.match(hardeningSql, /idx_dev_plans_created_by/);
   assert.match(hardeningSql, /is_head_coach_assigned_to_category\(school_id, category_id\)/);
   assert.match(hardeningSql, /role <> 'SUPERADMIN'/);
+
+  // Migration 0004 checks
+  assert.match(migration0004Sql, /DROP INDEX IF EXISTS public\.idx_one_head_coach_per_category/);
+  assert.match(migration0004Sql, /idx_coach_assignments_category_role/);
 });
 
 test('runMigrations applies SQL files in order and skips already applied ones', async () => {
@@ -115,6 +121,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0001_initial_schema.sql',
     '0002_rls_policies.sql',
     '0003_rls_hardening.sql',
+    '0004_multiple_head_coaches.sql',
   ]);
 
   const secondRun = await runMigrations(pool);

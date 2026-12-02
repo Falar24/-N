@@ -147,6 +147,7 @@ export interface CategoryCoachInfo {
 
 export interface CategoryWithDetails extends Category {
   season_name: string;
+  head_coaches: CategoryCoachInfo[];
   head_coach: CategoryCoachInfo | null;
   assistant_coaches: CategoryCoachInfo[];
   player_count: number;

@@ -13,56 +13,58 @@ interface DemoAccount {
   pass: string;
 }
 
-const DEMO_ACCOUNTS: DemoAccount[] = [
-  {
-    labelHr: 'Administrator (Demo Nogometna škola)',
-    labelEn: 'School Admin (Demo Nogometna škola)',
-    role: 'SCHOOL_ADMIN',
-    school: 'Demo Nogometna škola',
-    email: 'admin@demo-skola.hr',
-    pass: 'DemoPass2026!',
-  },
-  {
-    labelHr: 'Glavni trener (U9, U11)',
-    labelEn: 'Head Coach (U9, U11)',
-    role: 'HEAD_COACH',
-    school: 'Demo Nogometna škola',
-    email: 'glavni.trener@demo-skola.hr',
-    pass: 'DemoPass2026!',
-  },
-  {
-    labelHr: 'Pomoćni trener (U11, U13)',
-    labelEn: 'Assistant Coach (U11, U13)',
-    role: 'ASSISTANT_COACH',
-    school: 'Demo Nogometna škola',
-    email: 'pomocni.trener@demo-skola.hr',
-    pass: 'DemoPass2026!',
-  },
-  {
-    labelHr: 'Roditelj (Marija Horvat · Matej U11)',
-    labelEn: 'Parent (Marija Horvat · Matej U11)',
-    role: 'PARENT',
-    school: 'Demo Nogometna škola',
-    email: 'roditelj@demo-skola.hr',
-    pass: 'DemoPass2026!',
-  },
-  {
-    labelHr: 'Superadmin platforme',
-    labelEn: 'Platform Superadmin',
-    role: 'SUPERADMIN',
-    school: 'Sve škole / All schools',
-    email: 'superadmin@academy-platform.hr',
-    pass: 'SuperAdmin2026!',
-  },
-  {
-    labelHr: 'Admin Škole B (Demo Akademija Jug)',
-    labelEn: 'School B Admin (Demo Akademija Jug)',
-    role: 'SCHOOL_ADMIN',
-    school: 'Demo Akademija Jug',
-    email: 'admin@demo-jug.hr',
-    pass: 'DemoPass2026!',
-  },
-];
+const DEMO_ACCOUNTS: DemoAccount[] = isDemoLoginEnabled
+  ? [
+      {
+        labelHr: 'Administrator (Demo Nogometna škola)',
+        labelEn: 'School Admin (Demo Nogometna škola)',
+        role: 'SCHOOL_ADMIN',
+        school: 'Demo Nogometna škola',
+        email: 'admin@demo-skola.hr',
+        pass: 'DemoPass2026!',
+      },
+      {
+        labelHr: 'Glavni trener (U9, U11)',
+        labelEn: 'Head Coach (U9, U11)',
+        role: 'HEAD_COACH',
+        school: 'Demo Nogometna škola',
+        email: 'glavni.trener@demo-skola.hr',
+        pass: 'DemoPass2026!',
+      },
+      {
+        labelHr: 'Pomoćni trener (U11, U13)',
+        labelEn: 'Assistant Coach (U11, U13)',
+        role: 'ASSISTANT_COACH',
+        school: 'Demo Nogometna škola',
+        email: 'pomocni.trener@demo-skola.hr',
+        pass: 'DemoPass2026!',
+      },
+      {
+        labelHr: 'Roditelj (Marija Horvat · Matej U11)',
+        labelEn: 'Parent (Marija Horvat · Matej U11)',
+        role: 'PARENT',
+        school: 'Demo Nogometna škola',
+        email: 'roditelj@demo-skola.hr',
+        pass: 'DemoPass2026!',
+      },
+      {
+        labelHr: 'Superadmin platforme',
+        labelEn: 'Platform Superadmin',
+        role: 'SUPERADMIN',
+        school: 'Sve škole / All schools',
+        email: 'superadmin@academy-platform.hr',
+        pass: 'SuperAdmin2026!',
+      },
+      {
+        labelHr: 'Admin Škole B (Demo Akademija Jug)',
+        labelEn: 'School B Admin (Demo Akademija Jug)',
+        role: 'SCHOOL_ADMIN',
+        school: 'Demo Akademija Jug',
+        email: 'admin@demo-jug.hr',
+        pass: 'DemoPass2026!',
+      },
+    ]
+  : [];
 
 export function LoginView() {
   const { login, language, setLanguage, t } = useAuth();
@@ -125,8 +127,13 @@ export function LoginView() {
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
               <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
             </div>
-            <span className="font-display font-bold text-sm sm:text-lg tracking-tight truncate">
-              {t.appName}
+            <span className="font-display tracking-tight leading-tight flex flex-col min-w-0">
+              <span className="font-bold text-sm sm:text-base text-white leading-tight whitespace-nowrap">
+                Football Academy
+              </span>
+              <span className="font-bold text-sm sm:text-base text-white leading-tight whitespace-nowrap">
+                Manager
+              </span>
             </span>
           </div>
 
@@ -152,24 +159,6 @@ export function LoginView() {
               : 'Strict server-side tenant isolation, role-based access for admins and coaches, seasonal categories, and persistent player history.'}
           </p>
 
-          {isDemoLoginEnabled && (
-            <div className="mt-8 pt-6 border-t border-white/15 flex items-center gap-4">
-              <img
-                src="/src/assets/images/demo_academy_crest_1796160791442.jpg"
-                alt="Demo Nogometna škola"
-                referrerPolicy="no-referrer"
-                className="w-14 h-14 rounded-xl object-cover bg-white p-1 shrink-0"
-              />
-              <div>
-                <p className="text-sm font-semibold text-white">Demo Nogometna škola</p>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  {language === 'hr'
-                    ? 'DEMO okruženje · U9, U11, U13 · Sezona 2026/27'
-                    : 'DEMO workspace · U9, U11, U13 · Season 2026/27'}
-                </p>
-              </div>
-            </div>
-          )}
         </div>
 
         <p className="text-xs text-slate-400 hidden lg:block">

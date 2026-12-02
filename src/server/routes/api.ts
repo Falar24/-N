@@ -785,7 +785,7 @@ export function createApiRouter(
     auth,
     requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN),
     asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const { name, age_group, season_id, active, head_coach_id, assistant_coach_ids, school_id } = req.body ?? {};
+      const { name, age_group, season_id, active, head_coach_ids, head_coach_id, assistant_coach_ids, school_id } = req.body ?? {};
       const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, school_id);
       if (!scopedSchoolId) return;
 
@@ -801,8 +801,15 @@ export function createApiRouter(
         return res.status(403).json({ error: 'Forbidden: Season belongs to another school' });
       }
 
-      if (head_coach_id) {
-        const hc = await repo.findUserById(head_coach_id);
+      const rawHeadIds = Array.isArray(head_coach_ids)
+        ? head_coach_ids
+        : head_coach_id
+        ? [head_coach_id]
+        : [];
+      const headCoachIds = Array.from(new Set(rawHeadIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)));
+
+      for (const hId of headCoachIds) {
+        const hc = await repo.findUserById(hId);
         if (!hc || hc.school_id !== scopedSchoolId) {
           return res.status(403).json({ error: 'Forbidden: Head coach does not belong to this school' });
         }
@@ -816,13 +823,20 @@ export function createApiRouter(
         }
       }
 
+      const overlap = headCoachIds.filter((id) => assistantIds.includes(id));
+      if (overlap.length > 0) {
+        return res.status(400).json({
+          error: 'A coach cannot be assigned as both head coach and assistant coach in the same category',
+        });
+      }
+
       const category = await repo.createCategory({
         school_id: scopedSchoolId,
         season_id: season.id,
         name: name.trim(),
         age_group: age_group.trim(),
         active: typeof active === 'boolean' ? active : true,
-        head_coach_id: head_coach_id || null,
+        head_coach_ids: headCoachIds,
         assistant_coach_ids: assistantIds,
       });
 
@@ -841,7 +855,7 @@ export function createApiRouter(
       }
       if (!assertResourceBelongsToTenant(req, res, category.school_id)) return;
 
-      const { name, age_group, season_id, active, head_coach_id, assistant_coach_ids } = req.body ?? {};
+      const { name, age_group, season_id, active, head_coach_ids, head_coach_id, assistant_coach_ids } = req.body ?? {};
 
       let resolvedSeasonId: string | undefined;
       if (isNonEmptyString(season_id)) {
@@ -852,12 +866,18 @@ export function createApiRouter(
         resolvedSeasonId = season.id;
       }
 
-      let resolvedHead: string | null | undefined;
+      let resolvedHeads: string[] | undefined;
       let resolvedAssistants: string[] | undefined;
-      if (head_coach_id !== undefined || assistant_coach_ids !== undefined) {
-        const candidateHead = head_coach_id === null ? null : head_coach_id || null;
-        if (candidateHead) {
-          const hc = await repo.findUserById(candidateHead);
+      if (head_coach_ids !== undefined || head_coach_id !== undefined || assistant_coach_ids !== undefined) {
+        const rawHeadIds = head_coach_ids !== undefined
+          ? (Array.isArray(head_coach_ids) ? head_coach_ids : [])
+          : head_coach_id !== undefined
+          ? (head_coach_id ? [head_coach_id] : [])
+          : [];
+        const headCoachIds = Array.from(new Set(rawHeadIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)));
+
+        for (const hId of headCoachIds) {
+          const hc = await repo.findUserById(hId);
           if (!hc || hc.school_id !== category.school_id) {
             return res.status(403).json({ error: 'Forbidden: Head coach does not belong to this school' });
           }
@@ -869,7 +889,13 @@ export function createApiRouter(
             return res.status(403).json({ error: 'Forbidden: Assistant coach does not belong to this school' });
           }
         }
-        resolvedHead = candidateHead;
+        const overlap = headCoachIds.filter((id) => assistantIds.includes(id));
+        if (overlap.length > 0) {
+          return res.status(400).json({
+            error: 'A coach cannot be assigned as both head coach and assistant coach in the same category',
+          });
+        }
+        resolvedHeads = headCoachIds;
         resolvedAssistants = assistantIds;
       }
 
@@ -878,7 +904,7 @@ export function createApiRouter(
         age_group: isNonEmptyString(age_group) ? age_group.trim() : undefined,
         active: typeof active === 'boolean' ? active : undefined,
         season_id: resolvedSeasonId,
-        head_coach_id: resolvedHead,
+        head_coach_ids: resolvedHeads,
         assistant_coach_ids: resolvedAssistants,
       });
 

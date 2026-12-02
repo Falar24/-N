@@ -28,7 +28,7 @@ export function CategoriesView() {
     age_group: '',
     season_id: '',
     active: true,
-    head_coach_id: '',
+    head_coach_ids: [] as string[],
     assistant_coach_ids: [] as string[],
   });
 
@@ -100,7 +100,7 @@ export function CategoriesView() {
       age_group: '',
       season_id: defaultSeasonId,
       active: true,
-      head_coach_id: '',
+      head_coach_ids: [],
       assistant_coach_ids: [],
     });
     setCategoryModalOpen(true);
@@ -114,10 +114,23 @@ export function CategoriesView() {
       age_group: cat.age_group,
       season_id: cat.season_id,
       active: cat.active,
-      head_coach_id: cat.head_coach?.user_id ?? '',
+      head_coach_ids: cat.head_coaches.map((h) => h.user_id),
       assistant_coach_ids: cat.assistant_coaches.map((a) => a.user_id),
     });
     setCategoryModalOpen(true);
+  };
+
+  const toggleHeadCoach = (coachId: string) => {
+    setCategoryForm((prev) => {
+      const exists = prev.head_coach_ids.includes(coachId);
+      return {
+        ...prev,
+        head_coach_ids: exists
+          ? prev.head_coach_ids.filter((id) => id !== coachId)
+          : [...prev.head_coach_ids, coachId],
+        assistant_coach_ids: prev.assistant_coach_ids.filter((id) => id !== coachId),
+      };
+    });
   };
 
   const toggleAssistantCoach = (coachId: string) => {
@@ -128,6 +141,7 @@ export function CategoriesView() {
         assistant_coach_ids: exists
           ? prev.assistant_coach_ids.filter((id) => id !== coachId)
           : [...prev.assistant_coach_ids, coachId],
+        head_coach_ids: prev.head_coach_ids.filter((id) => id !== coachId),
       };
     });
   };
@@ -142,7 +156,7 @@ export function CategoriesView() {
         age_group: categoryForm.age_group,
         season_id: categoryForm.season_id,
         active: categoryForm.active,
-        head_coach_id: categoryForm.head_coach_id || null,
+        head_coach_ids: categoryForm.head_coach_ids,
         assistant_coach_ids: categoryForm.assistant_coach_ids,
       };
       if (editingCategory) {
@@ -283,10 +297,14 @@ export function CategoriesView() {
 
                 <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-xs">
                   <div>
-                    <span className="text-slate-500">{t.categories.headCoach}: </span>
+                    <span className="text-slate-500">
+                      {cat.head_coaches && cat.head_coaches.length > 1
+                        ? t.categories.headCoaches
+                        : t.categories.headCoach}:{' '}
+                    </span>
                     <span className="font-semibold text-slate-800">
-                      {cat.head_coach
-                        ? `${cat.head_coach.first_name} ${cat.head_coach.last_name}`
+                      {cat.head_coaches && cat.head_coaches.length > 0
+                        ? cat.head_coaches.map((h) => `${h.first_name} ${h.last_name}`).join(', ')
                         : t.categories.noHeadCoach}
                     </span>
                   </div>
@@ -394,21 +412,26 @@ export function CategoriesView() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {t.categories.headCoach}
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  {t.categories.headCoaches}
                 </label>
-                <select
-                  value={categoryForm.head_coach_id}
-                  onChange={(e) => setCategoryForm({ ...categoryForm, head_coach_id: e.target.value })}
-                  className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="">{t.categories.noHeadCoach}</option>
-                  {coaches.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.first_name} {c.last_name} ({t.roles[c.role]})
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5">
+                  {coaches
+                    .filter((c) => !categoryForm.assistant_coach_ids.includes(c.id))
+                    .map((c) => (
+                      <label key={c.id} className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer py-1">
+                        <input
+                          type="checkbox"
+                          checked={categoryForm.head_coach_ids.includes(c.id)}
+                          onChange={() => toggleHeadCoach(c.id)}
+                          className="w-4 h-4 accent-[#16A34A]"
+                        />
+                        <span>
+                          {c.first_name} {c.last_name} ({t.roles[c.role]})
+                        </span>
+                      </label>
+                    ))}
+                </div>
               </div>
 
               <div>
@@ -417,7 +440,7 @@ export function CategoriesView() {
                 </label>
                 <div className="space-y-1.5 max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5">
                   {coaches
-                    .filter((c) => c.id !== categoryForm.head_coach_id)
+                    .filter((c) => !categoryForm.head_coach_ids.includes(c.id))
                     .map((c) => (
                       <label key={c.id} className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer py-1">
                         <input

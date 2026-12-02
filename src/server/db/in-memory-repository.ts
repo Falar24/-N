@@ -622,10 +622,11 @@ export class InMemoryRepository implements AcademyRepository {
       updated_at: now,
     };
     this.store.categories.set(id, category);
+    const headIds = input.head_coach_ids ?? (input.head_coach_id ? [input.head_coach_id] : []);
     this.store.setCategoryCoaches(
       input.school_id,
       id,
-      input.head_coach_id,
+      headIds,
       input.assistant_coach_ids
     );
     return this.store.getCategoryWithDetails(category);
@@ -642,11 +643,12 @@ export class InMemoryRepository implements AcademyRepository {
     if (patch.age_group !== undefined) category.age_group = patch.age_group;
     if (patch.active !== undefined) category.active = patch.active;
     if (patch.season_id !== undefined) category.season_id = patch.season_id;
-    if (patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+    if (patch.head_coach_ids !== undefined || patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+      const headIds = patch.head_coach_ids ?? (patch.head_coach_id !== undefined ? (patch.head_coach_id ? [patch.head_coach_id] : []) : undefined);
       this.store.setCategoryCoaches(
         category.school_id,
         category.id,
-        patch.head_coach_id ?? null,
+        headIds ?? [],
         patch.assistant_coach_ids ?? []
       );
     }

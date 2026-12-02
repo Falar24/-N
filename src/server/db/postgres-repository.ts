@@ -933,13 +933,6 @@ export class PostgresRepository implements AcademyRepository {
       [userId, schoolId]
     );
     for (const item of assignments) {
-      if (item.assignment_role === CoachAssignmentRole.HEAD_COACH) {
-        await db.query(
-          `DELETE FROM public.coach_category_assignments
-           WHERE school_id = $1 AND category_id = $2 AND assignment_role = 'HEAD_COACH'`,
-          [schoolId, item.category_id]
-        );
-      }
       await db.query(
         `INSERT INTO public.coach_category_assignments (id, school_id, category_id, user_id, assignment_role)
          VALUES ($1, $2, $3, $4, $5)
@@ -1276,21 +1269,27 @@ export class PostgresRepository implements AcademyRepository {
     db: QueryableDb,
     schoolId: string,
     categoryId: string,
-    headCoachId: string | null,
+    headCoachIds: string[] | string | null,
     assistantCoachIds: string[]
   ): Promise<void> {
     await db.query(
       'DELETE FROM public.coach_category_assignments WHERE category_id = $1 AND school_id = $2',
       [categoryId, schoolId]
     );
-    if (headCoachId) {
+    const heads = Array.isArray(headCoachIds)
+      ? headCoachIds
+      : headCoachIds
+      ? [headCoachIds]
+      : [];
+    const uniqueHeads = Array.from(new Set(heads));
+    for (const headId of uniqueHeads) {
       await db.query(
         `INSERT INTO public.coach_category_assignments (id, school_id, category_id, user_id, assignment_role)
          VALUES ($1, $2, $3, $4, 'HEAD_COACH')`,
-        [crypto.randomUUID(), schoolId, categoryId, headCoachId]
+        [crypto.randomUUID(), schoolId, categoryId, headId]
       );
     }
-    const uniqueAssistants = Array.from(new Set(assistantCoachIds)).filter((cid) => cid !== headCoachId);
+    const uniqueAssistants = Array.from(new Set(assistantCoachIds)).filter((cid) => !uniqueHeads.includes(cid));
     for (const assistantId of uniqueAssistants) {
       await db.query(
         `INSERT INTO public.coach_category_assignments (id, school_id, category_id, user_id, assignment_role)
@@ -1328,7 +1327,7 @@ export class PostgresRepository implements AcademyRepository {
 
     const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), String(r.name)]));
     const countMap = new Map(countsRes.rows.map((r) => [String(r.category_id), Number(r.player_count)]));
-    const headMap = new Map<string, CategoryCoachInfo>();
+    const headMap = new Map<string, CategoryCoachInfo[]>();
     const assistMap = new Map<string, CategoryCoachInfo[]>();
 
     for (const r of coachesRes.rows) {
@@ -1341,7 +1340,9 @@ export class PostgresRepository implements AcademyRepository {
         assignment_role: r.assignment_role as CoachAssignmentRole,
       };
       if (info.assignment_role === CoachAssignmentRole.HEAD_COACH) {
-        headMap.set(cid, info);
+        const list = headMap.get(cid) ?? [];
+        list.push(info);
+        headMap.set(cid, list);
       } else {
         const list = assistMap.get(cid) ?? [];
         list.push(info);
@@ -1349,13 +1350,17 @@ export class PostgresRepository implements AcademyRepository {
       }
     }
 
-    return categories.map((cat) => ({
-      ...cat,
-      season_name: seasonMap.get(cat.season_id) ?? '',
-      head_coach: headMap.get(cat.id) ?? null,
-      assistant_coaches: assistMap.get(cat.id) ?? [],
-      player_count: countMap.get(cat.id) ?? 0,
-    }));
+    return categories.map((cat) => {
+      const headCoaches = headMap.get(cat.id) ?? [];
+      return {
+        ...cat,
+        season_name: seasonMap.get(cat.season_id) ?? '',
+        head_coaches: headCoaches,
+        head_coach: headCoaches[0] ?? null,
+        assistant_coaches: assistMap.get(cat.id) ?? [],
+        player_count: countMap.get(cat.id) ?? 0,
+      };
+    });
   }
 
   public async listCategories(
@@ -1412,11 +1417,12 @@ export class PostgresRepository implements AcademyRepository {
           [id, input.school_id, input.season_id, input.name, input.age_group, input.active]
         );
         const category = mapCategory(res.rows[0]);
+        const headIds = input.head_coach_ids ?? (input.head_coach_id ? [input.head_coach_id] : []);
         await this.setCategoryCoachesTx(
           client,
           input.school_id,
           id,
-          input.head_coach_id,
+          headIds,
           input.assistant_coach_ids
         );
         const [detailed] = await this.hydrateCategoriesWithDetails(client, [category]);
@@ -1468,12 +1474,13 @@ export class PostgresRepository implements AcademyRepository {
         );
         const updatedCat = mapCategory(updatedRes.rows[0]);
 
-        if (patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+        if (patch.head_coach_ids !== undefined || patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+          const headIds = patch.head_coach_ids ?? (patch.head_coach_id !== undefined ? (patch.head_coach_id ? [patch.head_coach_id] : []) : undefined);
           await this.setCategoryCoachesTx(
             client,
             updatedCat.school_id,
             updatedCat.id,
-            patch.head_coach_id ?? null,
+            headIds ?? [],
             patch.assistant_coach_ids ?? []
           );
         }

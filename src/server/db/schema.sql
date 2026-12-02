@@ -99,9 +99,6 @@ CREATE TABLE IF NOT EXISTS public.coach_category_assignments (
   UNIQUE (category_id, user_id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_one_head_coach_per_category
-  ON public.coach_category_assignments(category_id)
-  WHERE assignment_role = 'HEAD_COACH';
 CREATE INDEX IF NOT EXISTS idx_coach_assignments_school_user
   ON public.coach_category_assignments(school_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_coach_assignments_school_category
