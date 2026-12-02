@@ -1,0 +1,7 @@
+Pričuvna verzija aplikacije Football Academy Manager (ŠN)
+Stanje spremljeno nakon završetka Koraka 1–4 (async repozitorij, PostgreSQL shema + RLS migracije, PostgresRepository).
+
+Za vraćanje na ovu pričuvnu verziju:
+1. Kopirajte sadržaj ove mape (src, supabase, tests, server.ts, index.html, package.json, tsconfig.json, vite.config.ts, metadata.json, .env.example, .gitignore) natrag u korijensku mapu projekta (ili raspakirajte "pričuvna verzija.tar.gz").
+2. Pokrenite: npm install && npm test && npm run build
+Napomena: Datoteka .env s tajnim ključevima namjerno nije uključena u pričuvnu kopiju radi sigurnosti.

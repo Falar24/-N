@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { UserRole, type User } from '../../shared/types.ts';
-import type { AcademyDataStore } from '../db/store.ts';
+import type { AcademyRepository } from '../db/repository.ts';
 import { verifySessionToken } from '../security/auth.ts';
 
 export interface AuthContext {
@@ -13,48 +13,52 @@ export interface AuthenticatedRequest extends Request {
   auth?: AuthContext;
 }
 
-export function requireAuth(store: AcademyDataStore) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Unauthorized: Missing bearer token' });
+export function requireAuth(repo: AcademyRepository) {
+  return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ error: 'Unauthorized: Missing bearer token' });
+      }
+
+      const token = authHeader.slice('Bearer '.length).trim();
+      const payload = verifySessionToken(token);
+      if (!payload) {
+        return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
+      }
+
+      if (await repo.isTokenRevoked(payload.jti)) {
+        return res.status(401).json({ error: 'Unauthorized: Session has been logged out' });
+      }
+
+      const user = await repo.findUserById(payload.sub);
+      if (!user) {
+        return res.status(401).json({ error: 'Unauthorized: User account not found' });
+      }
+
+      if (!user.active) {
+        return res.status(403).json({ error: 'Account is deactivated' });
+      }
+
+      const school = await repo.getSchoolById(user.school_id);
+      if (!school) {
+        return res.status(403).json({ error: 'Assigned school does not exist' });
+      }
+
+      if (user.role !== UserRole.SUPERADMIN && !school.active) {
+        return res.status(403).json({ error: 'School account is deactivated' });
+      }
+
+      req.auth = {
+        user,
+        schoolId: user.school_id,
+        tokenJti: payload.jti,
+      };
+
+      return next();
+    } catch (err) {
+      return next(err);
     }
-
-    const token = authHeader.slice('Bearer '.length).trim();
-    const payload = verifySessionToken(token);
-    if (!payload) {
-      return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
-    }
-
-    if (store.revokedTokenIds.has(payload.jti)) {
-      return res.status(401).json({ error: 'Unauthorized: Session has been logged out' });
-    }
-
-    const user = store.users.get(payload.sub);
-    if (!user) {
-      return res.status(401).json({ error: 'Unauthorized: User account not found' });
-    }
-
-    if (!user.active) {
-      return res.status(403).json({ error: 'Account is deactivated' });
-    }
-
-    const school = store.schools.get(user.school_id);
-    if (!school) {
-      return res.status(403).json({ error: 'Assigned school does not exist' });
-    }
-
-    if (user.role !== UserRole.SUPERADMIN && !school.active) {
-      return res.status(403).json({ error: 'School account is deactivated' });
-    }
-
-    req.auth = {
-      user,
-      schoolId: user.school_id,
-      tokenJti: payload.jti,
-    };
-
-    next();
   };
 }
 
@@ -74,12 +78,12 @@ export function requireRole(...allowedRoles: UserRole[]) {
  * Central multi-tenant isolation helper.
  * Non-SUPERADMIN users can NEVER override or access any school_id other than their own.
  */
-export function resolveScopedSchoolId(
+export async function resolveScopedSchoolId(
   req: AuthenticatedRequest,
   res: Response,
-  store: AcademyDataStore,
+  repo: AcademyRepository,
   requestedSchoolId?: string | null
-): string | null {
+): Promise<string | null> {
   if (!req.auth) {
     res.status(401).json({ error: 'Unauthorized' });
     return null;
@@ -90,7 +94,7 @@ export function resolveScopedSchoolId(
 
   if (user.role === UserRole.SUPERADMIN) {
     const targetId = trimmedRequested || user.school_id;
-    if (!store.schools.has(targetId)) {
+    if (!(await repo.hasSchool(targetId))) {
       res.status(404).json({ error: 'Requested school not found' });
       return null;
     }
@@ -137,12 +141,12 @@ export function assertResourceBelongsToTenant(
 /**
  * Verifies coach-level category assignment for HEAD_COACH and ASSISTANT_COACH.
  */
-export function assertCoachCategoryAccess(
-  store: AcademyDataStore,
+export async function assertCoachCategoryAccess(
+  repo: AcademyRepository,
   req: AuthenticatedRequest,
   res: Response,
   categoryId: string
-): boolean {
+): Promise<boolean> {
   if (!req.auth) {
     res.status(401).json({ error: 'Unauthorized' });
     return false;
@@ -158,7 +162,7 @@ export function assertCoachCategoryAccess(
     return false;
   }
 
-  const assignedIds = store.getAssignedCategoryIdsForCoach(user.id, user.school_id);
+  const assignedIds = await repo.getAssignedCategoryIdsForCoach(user.id, user.school_id);
   if (!assignedIds.has(categoryId)) {
     res.status(403).json({ error: 'Forbidden: You are not assigned to this category' });
     return false;
@@ -170,12 +174,12 @@ export function assertCoachCategoryAccess(
 /**
  * Verifies parent-level player link ownership within the parent's school.
  */
-export function assertParentLinkedToPlayer(
-  store: AcademyDataStore,
+export async function assertParentLinkedToPlayer(
+  repo: AcademyRepository,
   req: AuthenticatedRequest,
   res: Response,
   playerId: string
-): boolean {
+): Promise<boolean> {
   if (!req.auth) {
     res.status(401).json({ error: 'Unauthorized' });
     return false;
@@ -186,7 +190,7 @@ export function assertParentLinkedToPlayer(
     return true;
   }
 
-  const linkedPlayerIds = store.getLinkedPlayerIdsForParent(user.id, user.school_id);
+  const linkedPlayerIds = await repo.getLinkedPlayerIdsForParent(user.id, user.school_id);
   if (!linkedPlayerIds.has(playerId)) {
     res.status(403).json({ error: 'Forbidden: Parents can only access data of their linked children' });
     return false;

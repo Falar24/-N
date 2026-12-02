@@ -1,0 +1,1318 @@
+import crypto from 'node:crypto';
+import {
+  AttendanceStatus,
+  CoachAssignmentRole,
+  DevelopmentPlanStatus,
+  MatchStatus,
+  TrainingStatus,
+  UserRole,
+  type AnalyticsOverview,
+  type AttendanceRecord,
+  type AttendanceRosterItem,
+  type Category,
+  type CategoryWithDetails,
+  type DashboardSummary,
+  type DevelopmentPlan,
+  type DevelopmentPlanWithDetails,
+  type MatchAppearance,
+  type MatchRosterItem,
+  type MatchSession,
+  type MatchSessionWithDetails,
+  type ParentChildProfile,
+  type Player,
+  type PlayerAttendanceHistoryItem,
+  type PlayerEvaluation,
+  type PlayerEvaluationWithDetails,
+  type PlayerMatchHistoryItem,
+  type PlayerWithDetails,
+  type PublicUser,
+  type ReportPreview,
+  type ReportType,
+  type School,
+  type Season,
+  type TrainingSession,
+  type TrainingSessionWithDetails,
+  type User,
+} from '../../shared/types.ts';
+import {
+  RepositoryError,
+  type AcademyRepository,
+  type ChangePlayerCategoryInput,
+  type CreateCategoryInput,
+  type CreateDevelopmentPlanInput,
+  type CreateEvaluationInput,
+  type CreateMatchInput,
+  type CreatePlayerInput,
+  type CreateSchoolInput,
+  type CreateSeasonInput,
+  type CreateTrainingInput,
+  type CreateUserInput,
+  type SchoolWithCounts,
+  type UpdateCategoryInput,
+  type UpdateDevelopmentPlanInput,
+  type UpdateEvaluationInput,
+  type UpdateMatchInput,
+  type UpdatePlayerInput,
+  type UpdateSchoolInput,
+  type UpdateSeasonInput,
+  type UpdateTrainingInput,
+  type UpdateUserInput,
+  type UpsertAttendanceInput,
+  type UpsertMatchAppearancesInput,
+} from './repository.ts';
+import type { AcademyDataStore } from './store.ts';
+
+export class InMemoryRepository implements AcademyRepository {
+  public readonly store: AcademyDataStore;
+
+  constructor(store: AcademyDataStore) {
+    this.store = store;
+  }
+
+  public async ping(): Promise<boolean> {
+    return true;
+  }
+
+  public async isTokenRevoked(jti: string): Promise<boolean> {
+    return this.store.revokedTokenIds.has(jti);
+  }
+
+  public async revokeToken(jti: string): Promise<void> {
+    this.store.revokedTokenIds.add(jti);
+  }
+
+  public async findUserById(userId: string): Promise<User | null> {
+    return this.store.users.get(userId) ?? null;
+  }
+
+  public async findUserByEmail(email: string): Promise<User | null> {
+    return this.store.findUserByEmail(email) ?? null;
+  }
+
+  public async toPublicUser(user: User, includeAssignments = true): Promise<PublicUser> {
+    return this.store.toPublicUser(user, includeAssignments);
+  }
+
+  public async getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>> {
+    return this.store.getAssignedCategoryIdsForCoach(userId, schoolId);
+  }
+
+  public async getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>> {
+    return this.store.getLinkedPlayerIdsForParent(parentUserId, schoolId);
+  }
+
+  public async getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary> {
+    if (user.role === UserRole.SUPERADMIN) {
+      const allSchools = Array.from(this.store.schools.values());
+      const activeSchools = allSchools.filter((s) => s.active);
+      return {
+        role: user.role,
+        total_schools: allSchools.length,
+        active_schools: activeSchools.length,
+        total_users: this.store.users.size,
+      };
+    }
+
+    const school = this.store.schools.get(scopedSchoolId)!;
+    const schoolSeasons = Array.from(this.store.seasons.values()).filter(
+      (s) => s.school_id === scopedSchoolId
+    );
+    const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
+
+    if (user.role === UserRole.PARENT) {
+      const linkedIds = this.store.getLinkedPlayerIdsForParent(user.id, scopedSchoolId);
+      return {
+        role: user.role,
+        school_name: school.name,
+        school_short_name: school.short_name,
+        school_logo: school.logo,
+        linked_children_count: linkedIds.size,
+        active_season_name: activeSeason?.name ?? null,
+      };
+    }
+
+    if (user.role === UserRole.SCHOOL_ADMIN) {
+      const coaches = Array.from(this.store.users.values()).filter(
+        (u) =>
+          u.school_id === scopedSchoolId &&
+          (u.role === UserRole.HEAD_COACH || u.role === UserRole.ASSISTANT_COACH)
+      );
+      const categories = Array.from(this.store.categories.values()).filter(
+        (c) => c.school_id === scopedSchoolId && (!activeSeason || c.season_id === activeSeason.id)
+      );
+      const players = Array.from(this.store.players.values()).filter(
+        (p) => p.school_id === scopedSchoolId
+      );
+      const trainings = Array.from(this.store.trainingSessions.values()).filter(
+        (tr) => tr.school_id === scopedSchoolId && (!activeSeason || tr.season_id === activeSeason.id)
+      );
+      const completedTrainings = trainings.filter((tr) => tr.status === TrainingStatus.COMPLETED);
+      const attendanceRecords = Array.from(this.store.attendanceRecords.values()).filter(
+        (a) => a.school_id === scopedSchoolId && (!activeSeason || a.season_id === activeSeason.id)
+      );
+      const presentCount = attendanceRecords.filter(
+        (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
+      ).length;
+      const attendanceRate =
+        attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
+
+      const evaluations = Array.from(this.store.playerEvaluations.values()).filter(
+        (ev) => ev.school_id === scopedSchoolId && (!activeSeason || ev.season_id === activeSeason.id)
+      );
+      const activePlans = Array.from(this.store.developmentPlans.values()).filter(
+        (dp) =>
+          dp.school_id === scopedSchoolId &&
+          dp.status === DevelopmentPlanStatus.ACTIVE &&
+          (!activeSeason || dp.season_id === activeSeason.id)
+      );
+      const matches = Array.from(this.store.matches.values()).filter(
+        (m) => m.school_id === scopedSchoolId && (!activeSeason || m.season_id === activeSeason.id)
+      );
+      const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
+
+      return {
+        role: user.role,
+        school_name: school.name,
+        school_short_name: school.short_name,
+        school_logo: school.logo,
+        coach_count: coaches.length,
+        category_count: categories.length,
+        player_count: players.length,
+        training_count: trainings.length,
+        completed_training_count: completedTrainings.length,
+        attendance_rate: attendanceRate,
+        match_count: matches.length,
+        completed_match_count: completedMatches.length,
+        evaluation_count: evaluations.length,
+        active_development_plans_count: activePlans.length,
+        active_season_name: activeSeason?.name ?? null,
+      };
+    }
+
+    // HEAD_COACH & ASSISTANT_COACH
+    const assignedCatIds = this.store.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId);
+    const assignedCategories = Array.from(this.store.categories.values())
+      .filter((c) => c.school_id === scopedSchoolId && assignedCatIds.has(c.id))
+      .map((c) => this.store.getCategoryWithDetails(c));
+
+    const playerCount = Array.from(this.store.players.values()).filter(
+      (p) => p.school_id === scopedSchoolId && assignedCatIds.has(p.category_id)
+    ).length;
+
+    const trainings = Array.from(this.store.trainingSessions.values()).filter(
+      (tr) => tr.school_id === scopedSchoolId && assignedCatIds.has(tr.category_id)
+    );
+    const completedTrainings = trainings.filter((tr) => tr.status === TrainingStatus.COMPLETED);
+    const attendanceRecords = Array.from(this.store.attendanceRecords.values()).filter(
+      (a) => a.school_id === scopedSchoolId && assignedCatIds.has(a.category_id)
+    );
+    const presentCount = attendanceRecords.filter(
+      (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
+    ).length;
+    const attendanceRate =
+      attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
+
+    const assignedPlayerIds = new Set(
+      Array.from(this.store.players.values())
+        .filter((p) => p.school_id === scopedSchoolId && assignedCatIds.has(p.category_id))
+        .map((p) => p.id)
+    );
+
+    const evaluations = Array.from(this.store.playerEvaluations.values()).filter(
+      (ev) => ev.school_id === scopedSchoolId && assignedCatIds.has(ev.category_id)
+    );
+    const activePlans = Array.from(this.store.developmentPlans.values()).filter(
+      (dp) =>
+        dp.school_id === scopedSchoolId &&
+        dp.status === DevelopmentPlanStatus.ACTIVE &&
+        assignedPlayerIds.has(dp.player_id)
+    );
+    const matches = Array.from(this.store.matches.values()).filter(
+      (m) => m.school_id === scopedSchoolId && assignedCatIds.has(m.category_id)
+    );
+    const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
+
+    return {
+      role: user.role,
+      school_name: school.name,
+      school_short_name: school.short_name,
+      school_logo: school.logo,
+      category_count: assignedCategories.length,
+      player_count: playerCount,
+      training_count: trainings.length,
+      completed_training_count: completedTrainings.length,
+      attendance_rate: attendanceRate,
+      match_count: matches.length,
+      completed_match_count: completedMatches.length,
+      evaluation_count: evaluations.length,
+      active_development_plans_count: activePlans.length,
+      active_season_name: activeSeason?.name ?? null,
+      assigned_categories: assignedCategories,
+    };
+  }
+
+  public async hasSchool(schoolId: string): Promise<boolean> {
+    return this.store.schools.has(schoolId);
+  }
+
+  public async getSchoolById(schoolId: string): Promise<School | null> {
+    return this.store.schools.get(schoolId) ?? null;
+  }
+
+  public async listSchoolsWithCounts(): Promise<SchoolWithCounts[]> {
+    return Array.from(this.store.schools.values()).map((school) => {
+      const userCount = Array.from(this.store.users.values()).filter(
+        (u) => u.school_id === school.id
+      ).length;
+      const playerCount = Array.from(this.store.players.values()).filter(
+        (p) => p.school_id === school.id
+      ).length;
+      const categoryCount = Array.from(this.store.categories.values()).filter(
+        (c) => c.school_id === school.id
+      ).length;
+      return {
+        ...school,
+        user_count: userCount,
+        player_count: playerCount,
+        category_count: categoryCount,
+      };
+    });
+  }
+
+  public async createSchoolWithDefaults(
+    input: CreateSchoolInput
+  ): Promise<{ school: School; initial_admin: PublicUser | null }> {
+    // Validate email uniqueness upfront so school + season are never left orphaned on conflict
+    if (input.initial_admin) {
+      const emailNormalized = input.initial_admin.email.trim().toLowerCase();
+      if (this.store.findUserByEmail(emailNormalized)) {
+        throw new RepositoryError(409, 'Admin email already exists');
+      }
+    }
+
+    const now = new Date().toISOString();
+    const schoolId = crypto.randomUUID();
+    const school: School = {
+      id: schoolId,
+      name: input.name,
+      short_name: input.short_name,
+      logo: null,
+      address: input.address,
+      city: input.city,
+      country: input.country,
+      contact_email: input.contact_email,
+      phone: input.phone,
+      active: true,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.schools.set(schoolId, school);
+
+    const seasonId = crypto.randomUUID();
+    this.store.seasons.set(seasonId, {
+      id: seasonId,
+      school_id: schoolId,
+      name: '2026/27',
+      start_date: '2026-08-01',
+      end_date: '2027-06-30',
+      is_current: true,
+      active: true,
+      created_at: now,
+      updated_at: now,
+    });
+
+    let createdAdmin: PublicUser | null = null;
+    if (input.initial_admin) {
+      const adminId = crypto.randomUUID();
+      const adminUser: User = {
+        id: adminId,
+        school_id: schoolId,
+        first_name: input.initial_admin.first_name,
+        last_name: input.initial_admin.last_name,
+        email: input.initial_admin.email.trim().toLowerCase(),
+        password_hash: input.initial_admin.password_hash,
+        role: UserRole.SCHOOL_ADMIN,
+        active: true,
+        is_demo: false,
+        created_at: now,
+        updated_at: now,
+      };
+      this.store.users.set(adminId, adminUser);
+      createdAdmin = this.store.toPublicUser(adminUser);
+    }
+
+    return { school, initial_admin: createdAdmin };
+  }
+
+  public async updateSchoolStatus(schoolId: string, active: boolean): Promise<School | null> {
+    const school = this.store.schools.get(schoolId);
+    if (!school) return null;
+    school.active = active;
+    school.updated_at = new Date().toISOString();
+    return school;
+  }
+
+  public async updateSchoolProfile(schoolId: string, patch: UpdateSchoolInput): Promise<School | null> {
+    const school = this.store.schools.get(schoolId);
+    if (!school) return null;
+    if (patch.name !== undefined) school.name = patch.name;
+    if (patch.short_name !== undefined) school.short_name = patch.short_name;
+    if (patch.address !== undefined) school.address = patch.address;
+    if (patch.city !== undefined) school.city = patch.city;
+    if (patch.country !== undefined) school.country = patch.country;
+    if (patch.contact_email !== undefined) school.contact_email = patch.contact_email;
+    if (patch.phone !== undefined) school.phone = patch.phone;
+    school.updated_at = new Date().toISOString();
+    return school;
+  }
+
+  public async updateSchoolLogo(schoolId: string, logo: string | null): Promise<School | null> {
+    const school = this.store.schools.get(schoolId);
+    if (!school) return null;
+    school.logo = logo;
+    school.updated_at = new Date().toISOString();
+    return school;
+  }
+
+  public async listUsers(schoolId?: string): Promise<PublicUser[]> {
+    const all = Array.from(this.store.users.values());
+    const filtered = schoolId ? all.filter((u) => u.school_id === schoolId) : all;
+    return filtered.map((u) => this.store.toPublicUser(u));
+  }
+
+  public async createUser(input: CreateUserInput): Promise<PublicUser> {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    if (this.store.findUserByEmail(normalizedEmail)) {
+      throw new RepositoryError(409, 'A user with this email already exists');
+    }
+
+    const validLinkedPlayerIds: string[] = [];
+    if (input.role === UserRole.PARENT && Array.isArray(input.linked_player_ids)) {
+      for (const pId of input.linked_player_ids) {
+        const player = this.store.players.get(pId);
+        if (!player || player.school_id !== input.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Linked player does not belong to target school');
+        }
+        validLinkedPlayerIds.push(player.id);
+      }
+    }
+
+    const validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> = [];
+    if (
+      Array.isArray(input.category_assignments) &&
+      (input.role === UserRole.HEAD_COACH || input.role === UserRole.ASSISTANT_COACH)
+    ) {
+      for (const item of input.category_assignments) {
+        const cat = this.store.categories.get(item.category_id);
+        if (!cat || cat.school_id !== input.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Category does not belong to target school');
+        }
+        validAssignments.push({ category_id: cat.id, assignment_role: item.assignment_role });
+      }
+    }
+
+    const now = new Date().toISOString();
+    const userId = crypto.randomUUID();
+    const newUser: User = {
+      id: userId,
+      school_id: input.school_id,
+      first_name: input.first_name,
+      last_name: input.last_name,
+      email: normalizedEmail,
+      password_hash: input.password_hash,
+      role: input.role,
+      active: input.active,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+
+    this.store.users.set(userId, newUser);
+    if (validAssignments.length > 0) {
+      this.store.setCoachCategoryAssignments(input.school_id, userId, validAssignments);
+    }
+    if (input.role === UserRole.PARENT && validLinkedPlayerIds.length > 0) {
+      this.store.setParentPlayerLinks(input.school_id, userId, validLinkedPlayerIds);
+    }
+
+    return this.store.toPublicUser(newUser);
+  }
+
+  public async updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null> {
+    const targetUser = this.store.users.get(userId);
+    if (!targetUser) return null;
+
+    const nextRole = patch.role ?? targetUser.role;
+
+    const validLinkedPlayerIds: string[] | null =
+      nextRole === UserRole.PARENT && Array.isArray(patch.linked_player_ids) ? [] : null;
+    if (validLinkedPlayerIds !== null) {
+      for (const pId of patch.linked_player_ids!) {
+        const player = this.store.players.get(pId);
+        if (!player || player.school_id !== targetUser.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Linked player does not belong to user school');
+        }
+        validLinkedPlayerIds.push(player.id);
+      }
+    }
+
+    let validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> | null =
+      null;
+    if (Array.isArray(patch.category_assignments)) {
+      validAssignments = [];
+      for (const item of patch.category_assignments) {
+        const cat = this.store.categories.get(item.category_id);
+        if (!cat || cat.school_id !== targetUser.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Category does not belong to user school');
+        }
+        validAssignments.push({ category_id: cat.id, assignment_role: item.assignment_role });
+      }
+    }
+
+    if (patch.email !== undefined) {
+      const normalized = patch.email.trim().toLowerCase();
+      const existing = this.store.findUserByEmail(normalized);
+      if (existing && existing.id !== targetUser.id) {
+        throw new RepositoryError(409, 'Email is already in use by another account');
+      }
+      targetUser.email = normalized;
+    }
+
+    if (patch.first_name !== undefined) targetUser.first_name = patch.first_name;
+    if (patch.last_name !== undefined) targetUser.last_name = patch.last_name;
+    if (patch.role !== undefined) targetUser.role = patch.role;
+    if (patch.active !== undefined) targetUser.active = patch.active;
+    if (patch.password_hash !== undefined) targetUser.password_hash = patch.password_hash;
+    targetUser.updated_at = new Date().toISOString();
+
+    if (validAssignments !== null) {
+      this.store.setCoachCategoryAssignments(targetUser.school_id, targetUser.id, validAssignments);
+    } else if (nextRole !== UserRole.HEAD_COACH && nextRole !== UserRole.ASSISTANT_COACH) {
+      this.store.setCoachCategoryAssignments(targetUser.school_id, targetUser.id, []);
+    }
+
+    if (validLinkedPlayerIds !== null) {
+      this.store.setParentPlayerLinks(targetUser.school_id, targetUser.id, validLinkedPlayerIds);
+    } else if (nextRole !== UserRole.PARENT) {
+      this.store.setParentPlayerLinks(targetUser.school_id, targetUser.id, []);
+    }
+
+    return this.store.toPublicUser(targetUser);
+  }
+
+  public async listSeasons(schoolId: string): Promise<Season[]> {
+    return Array.from(this.store.seasons.values())
+      .filter((s) => s.school_id === schoolId)
+      .sort((a, b) => b.name.localeCompare(a.name));
+  }
+
+  public async getSeasonById(seasonId: string): Promise<Season | null> {
+    return this.store.seasons.get(seasonId) ?? null;
+  }
+
+  public async findSeasonByName(schoolId: string, name: string): Promise<Season | null> {
+    const normalized = name.trim().toLowerCase();
+    for (const existing of this.store.seasons.values()) {
+      if (existing.school_id === schoolId && existing.name.toLowerCase() === normalized) {
+        return existing;
+      }
+    }
+    return null;
+  }
+
+  public async createSeason(input: CreateSeasonInput): Promise<Season> {
+    if (input.is_current) {
+      for (const existing of this.store.seasons.values()) {
+        if (existing.school_id === input.school_id) {
+          existing.is_current = false;
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const season: Season = {
+      id,
+      school_id: input.school_id,
+      name: input.name,
+      start_date: input.start_date,
+      end_date: input.end_date,
+      is_current: input.is_current,
+      active: true,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.seasons.set(id, season);
+    return season;
+  }
+
+  public async updateSeason(seasonId: string, patch: UpdateSeasonInput): Promise<Season | null> {
+    const season = this.store.seasons.get(seasonId);
+    if (!season) return null;
+    if (patch.name !== undefined) season.name = patch.name;
+    if (patch.active !== undefined) season.active = patch.active;
+    if (patch.is_current === true) {
+      for (const existing of this.store.seasons.values()) {
+        if (existing.school_id === season.school_id) {
+          existing.is_current = existing.id === season.id;
+        }
+      }
+    } else if (patch.is_current === false) {
+      season.is_current = false;
+    }
+    season.updated_at = new Date().toISOString();
+    return season;
+  }
+
+  public async listCategories(
+    schoolId: string,
+    filters: { seasonId?: string; assignedCatIds: Set<string> | null }
+  ): Promise<CategoryWithDetails[]> {
+    return Array.from(this.store.categories.values())
+      .filter((cat) => {
+        if (cat.school_id !== schoolId) return false;
+        if (filters.seasonId && cat.season_id !== filters.seasonId) return false;
+        if (filters.assignedCatIds && !filters.assignedCatIds.has(cat.id)) return false;
+        return true;
+      })
+      .map((cat) => this.store.getCategoryWithDetails(cat));
+  }
+
+  public async getCategoryById(categoryId: string): Promise<Category | null> {
+    return this.store.categories.get(categoryId) ?? null;
+  }
+
+  public async getCategoryDetailsById(categoryId: string): Promise<CategoryWithDetails | null> {
+    const cat = this.store.categories.get(categoryId);
+    return cat ? this.store.getCategoryWithDetails(cat) : null;
+  }
+
+  public async createCategory(input: CreateCategoryInput): Promise<CategoryWithDetails> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const category: Category = {
+      id,
+      school_id: input.school_id,
+      season_id: input.season_id,
+      name: input.name,
+      age_group: input.age_group,
+      active: input.active,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.categories.set(id, category);
+    this.store.setCategoryCoaches(
+      input.school_id,
+      id,
+      input.head_coach_id,
+      input.assistant_coach_ids
+    );
+    return this.store.getCategoryWithDetails(category);
+  }
+
+  public async updateCategory(
+    categoryId: string,
+    patch: UpdateCategoryInput
+  ): Promise<CategoryWithDetails | null> {
+    const category = this.store.categories.get(categoryId);
+    if (!category) return null;
+
+    if (patch.name !== undefined) category.name = patch.name;
+    if (patch.age_group !== undefined) category.age_group = patch.age_group;
+    if (patch.active !== undefined) category.active = patch.active;
+    if (patch.season_id !== undefined) category.season_id = patch.season_id;
+    if (patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+      this.store.setCategoryCoaches(
+        category.school_id,
+        category.id,
+        patch.head_coach_id ?? null,
+        patch.assistant_coach_ids ?? []
+      );
+    }
+    category.updated_at = new Date().toISOString();
+    return this.store.getCategoryWithDetails(category);
+  }
+
+  public async listPlayers(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<PlayerWithDetails[]> {
+    return Array.from(this.store.players.values())
+      .filter((player) => {
+        if (player.school_id !== schoolId) return false;
+        if (filters.assignedCatIds && !filters.assignedCatIds.has(player.category_id)) return false;
+        if (filters.categoryId && player.category_id !== filters.categoryId) return false;
+        if (filters.status && player.status !== filters.status) return false;
+        if (filters.seasonId) {
+          const cat = this.store.categories.get(player.category_id);
+          const hasSeasonInHistory = Array.from(this.store.playerHistory.values()).some(
+            (h) =>
+              h.player_id === player.id &&
+              h.school_id === schoolId &&
+              h.season_id === filters.seasonId
+          );
+          if (cat?.season_id !== filters.seasonId && !hasSeasonInHistory) return false;
+        }
+        return true;
+      })
+      .map((player) => this.store.getPlayerWithDetails(player));
+  }
+
+  public async getPlayerById(playerId: string): Promise<Player | null> {
+    return this.store.players.get(playerId) ?? null;
+  }
+
+  public async getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null> {
+    const player = this.store.players.get(playerId);
+    return player ? this.store.getPlayerWithDetails(player) : null;
+  }
+
+  public async createPlayer(input: CreatePlayerInput): Promise<PlayerWithDetails> {
+    const now = new Date().toISOString();
+    const playerId = crypto.randomUUID();
+    const player: Player = {
+      id: playerId,
+      school_id: input.school_id,
+      category_id: input.category_id,
+      first_name: input.first_name,
+      last_name: input.last_name,
+      date_of_birth: input.date_of_birth,
+      gender: input.gender,
+      position: input.position,
+      dominant_foot: input.dominant_foot,
+      joined_date: input.joined_date,
+      status: input.status,
+      notes: input.notes,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.players.set(playerId, player);
+
+    const historyId = crypto.randomUUID();
+    this.store.playerHistory.set(historyId, {
+      id: historyId,
+      school_id: input.school_id,
+      player_id: playerId,
+      category_id: input.category_id,
+      season_id: input.season_id,
+      valid_from: input.joined_date,
+      valid_to: null,
+      notes: `Početna registracija u ${input.category_name}`,
+      created_at: now,
+    });
+
+    return this.store.getPlayerWithDetails(player);
+  }
+
+  public async updatePlayer(playerId: string, patch: UpdatePlayerInput): Promise<PlayerWithDetails | null> {
+    const player = this.store.players.get(playerId);
+    if (!player) return null;
+
+    if (patch.first_name !== undefined) player.first_name = patch.first_name;
+    if (patch.last_name !== undefined) player.last_name = patch.last_name;
+    if (patch.date_of_birth !== undefined) player.date_of_birth = patch.date_of_birth;
+    if (patch.gender !== undefined) player.gender = patch.gender;
+    if (patch.position !== undefined) player.position = patch.position;
+    if (patch.dominant_foot !== undefined) player.dominant_foot = patch.dominant_foot;
+    if (patch.joined_date !== undefined) player.joined_date = patch.joined_date;
+    if (patch.status !== undefined) player.status = patch.status;
+    if (patch.notes !== undefined) player.notes = patch.notes;
+    player.updated_at = new Date().toISOString();
+
+    return this.store.getPlayerWithDetails(player);
+  }
+
+  public async changePlayerCategory(
+    playerId: string,
+    input: ChangePlayerCategoryInput
+  ): Promise<PlayerWithDetails | null> {
+    const player = this.store.players.get(playerId);
+    if (!player) return null;
+    const targetCategory = this.store.categories.get(input.new_category_id);
+    if (!targetCategory) return null;
+
+    for (const entry of this.store.playerHistory.values()) {
+      if (entry.player_id === player.id && entry.school_id === player.school_id && entry.valid_to === null) {
+        entry.valid_to = input.effective_date;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const newHistId = crypto.randomUUID();
+    this.store.playerHistory.set(newHistId, {
+      id: newHistId,
+      school_id: player.school_id,
+      player_id: player.id,
+      category_id: targetCategory.id,
+      season_id: targetCategory.season_id,
+      valid_from: input.effective_date,
+      valid_to: null,
+      notes: input.notes && input.notes.trim() ? input.notes.trim() : `Prijelaz u ${targetCategory.name}`,
+      created_at: now,
+    });
+
+    player.category_id = targetCategory.id;
+    player.updated_at = now;
+
+    return this.store.getPlayerWithDetails(player);
+  }
+
+  public async getPlayerAttendanceHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerAttendanceHistoryItem[]> {
+    return this.store.getPlayerAttendanceHistory(playerId, schoolId, seasonId);
+  }
+
+  public async listTrainings(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<TrainingSessionWithDetails[]> {
+    return Array.from(this.store.trainingSessions.values())
+      .filter((tr) => {
+        if (tr.school_id !== schoolId) return false;
+        if (filters.assignedCatIds && !filters.assignedCatIds.has(tr.category_id)) return false;
+        if (filters.categoryId && tr.category_id !== filters.categoryId) return false;
+        if (filters.seasonId && tr.season_id !== filters.seasonId) return false;
+        if (filters.status && tr.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => b.session_date.localeCompare(a.session_date) || b.start_time.localeCompare(a.start_time))
+      .map((tr) => this.store.getTrainingWithDetails(tr));
+  }
+
+  public async getTrainingById(trainingId: string): Promise<TrainingSession | null> {
+    return this.store.trainingSessions.get(trainingId) ?? null;
+  }
+
+  public async getTrainingDetailsById(trainingId: string): Promise<TrainingSessionWithDetails | null> {
+    const training = this.store.trainingSessions.get(trainingId);
+    return training ? this.store.getTrainingWithDetails(training) : null;
+  }
+
+  public async createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const training: TrainingSession = {
+      id,
+      school_id: input.school_id,
+      category_id: input.category_id,
+      season_id: input.season_id,
+      coach_id: input.coach_id,
+      title: input.title,
+      session_date: input.session_date,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      location: input.location,
+      focus_area: input.focus_area,
+      status: input.status,
+      notes: input.notes,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.trainingSessions.set(id, training);
+    return this.store.getTrainingWithDetails(training);
+  }
+
+  public async updateTraining(
+    trainingId: string,
+    patch: UpdateTrainingInput
+  ): Promise<TrainingSessionWithDetails | null> {
+    const training = this.store.trainingSessions.get(trainingId);
+    if (!training) return null;
+
+    if (patch.title !== undefined) training.title = patch.title;
+    if (patch.session_date !== undefined) training.session_date = patch.session_date;
+    if (patch.start_time !== undefined) training.start_time = patch.start_time;
+    if (patch.end_time !== undefined) training.end_time = patch.end_time;
+    if (patch.location !== undefined) training.location = patch.location;
+    if (patch.focus_area !== undefined) training.focus_area = patch.focus_area;
+    if (patch.status !== undefined) training.status = patch.status;
+    if (patch.notes !== undefined) training.notes = patch.notes;
+    training.updated_at = new Date().toISOString();
+
+    return this.store.getTrainingWithDetails(training);
+  }
+
+  public async getTrainingAttendance(
+    trainingId: string
+  ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
+    const training = this.store.trainingSessions.get(trainingId);
+    if (!training) return null;
+    return {
+      training: this.store.getTrainingWithDetails(training),
+      roster: this.store.getTrainingAttendanceRoster(training),
+    };
+  }
+
+  public async upsertTrainingAttendance(
+    trainingId: string,
+    input: UpsertAttendanceInput
+  ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
+    const training = this.store.trainingSessions.get(trainingId);
+    if (!training) return null;
+
+    const now = new Date().toISOString();
+    for (const entry of input.entries) {
+      let existingRecord: AttendanceRecord | undefined;
+      for (const rec of this.store.attendanceRecords.values()) {
+        if (
+          rec.training_session_id === training.id &&
+          rec.player_id === entry.player_id &&
+          rec.school_id === training.school_id
+        ) {
+          existingRecord = rec;
+          break;
+        }
+      }
+
+      if (existingRecord) {
+        existingRecord.status = entry.status;
+        existingRecord.absence_reason = entry.absence_reason;
+        existingRecord.training_rating = entry.training_rating;
+        existingRecord.notes = entry.notes;
+        existingRecord.recorded_by_user_id = input.recorded_by_user_id;
+        existingRecord.updated_at = now;
+      } else {
+        const recId = crypto.randomUUID();
+        this.store.attendanceRecords.set(recId, {
+          id: recId,
+          school_id: training.school_id,
+          training_session_id: training.id,
+          player_id: entry.player_id,
+          category_id: training.category_id,
+          season_id: training.season_id,
+          status: entry.status,
+          absence_reason: entry.absence_reason,
+          training_rating: entry.training_rating,
+          notes: entry.notes,
+          recorded_by_user_id: input.recorded_by_user_id,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+
+    if (input.mark_completed && training.status !== TrainingStatus.CANCELLED) {
+      training.status = TrainingStatus.COMPLETED;
+      training.updated_at = now;
+    }
+
+    return {
+      training: this.store.getTrainingWithDetails(training),
+      roster: this.store.getTrainingAttendanceRoster(training),
+    };
+  }
+
+  public async listPlayerEvaluations(
+    playerId: string,
+    schoolId: string
+  ): Promise<PlayerEvaluationWithDetails[]> {
+    return Array.from(this.store.playerEvaluations.values())
+      .filter((ev) => ev.player_id === playerId && ev.school_id === schoolId)
+      .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))
+      .map((ev) => this.store.getEvaluationWithDetails(ev));
+  }
+
+  public async listEvaluations(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      playerId?: string;
+    }
+  ): Promise<PlayerEvaluationWithDetails[]> {
+    return Array.from(this.store.playerEvaluations.values())
+      .filter((ev) => {
+        if (ev.school_id !== schoolId) return false;
+        if (filters.assignedCatIds) {
+          const player = this.store.players.get(ev.player_id);
+          const canSeeViaCurrentPlayer = player && filters.assignedCatIds.has(player.category_id);
+          if (!filters.assignedCatIds.has(ev.category_id) && !canSeeViaCurrentPlayer) return false;
+        }
+        if (filters.categoryId && ev.category_id !== filters.categoryId) return false;
+        if (filters.seasonId && ev.season_id !== filters.seasonId) return false;
+        if (filters.playerId && ev.player_id !== filters.playerId) return false;
+        return true;
+      })
+      .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))
+      .map((ev) => this.store.getEvaluationWithDetails(ev));
+  }
+
+  public async getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null> {
+    return this.store.playerEvaluations.get(evaluationId) ?? null;
+  }
+
+  public async createEvaluation(input: CreateEvaluationInput): Promise<PlayerEvaluationWithDetails> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const evaluation: PlayerEvaluation = {
+      id,
+      school_id: input.school_id,
+      player_id: input.player_id,
+      category_id: input.category_id,
+      season_id: input.season_id,
+      evaluator_user_id: input.evaluator_user_id,
+      evaluation_date: input.evaluation_date,
+      period_label: input.period_label,
+      technical_rating: input.technical_rating,
+      tactical_rating: input.tactical_rating,
+      physical_rating: input.physical_rating,
+      mental_rating: input.mental_rating,
+      base_rating: input.base_rating,
+      comment_adjustment: input.comment_adjustment,
+      remark_tags: input.remark_tags,
+      overall_rating: input.overall_rating,
+      strengths: input.strengths,
+      improvement_areas: input.improvement_areas,
+      notes: input.notes,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.playerEvaluations.set(id, evaluation);
+    return this.store.getEvaluationWithDetails(evaluation);
+  }
+
+  public async updateEvaluation(
+    evaluationId: string,
+    patch: UpdateEvaluationInput
+  ): Promise<PlayerEvaluationWithDetails | null> {
+    const ev = this.store.playerEvaluations.get(evaluationId);
+    if (!ev) return null;
+
+    if (patch.remark_tags !== undefined) ev.remark_tags = patch.remark_tags;
+    if (patch.evaluation_date !== undefined) ev.evaluation_date = patch.evaluation_date;
+    if (patch.period_label !== undefined) ev.period_label = patch.period_label;
+    if (patch.technical_rating !== undefined) ev.technical_rating = patch.technical_rating;
+    if (patch.tactical_rating !== undefined) ev.tactical_rating = patch.tactical_rating;
+    if (patch.physical_rating !== undefined) ev.physical_rating = patch.physical_rating;
+    if (patch.mental_rating !== undefined) ev.mental_rating = patch.mental_rating;
+    if (patch.strengths !== undefined) ev.strengths = patch.strengths;
+    if (patch.improvement_areas !== undefined) ev.improvement_areas = patch.improvement_areas;
+    if (patch.notes !== undefined) ev.notes = patch.notes;
+
+    const scores = patch.recomputeScores(
+      ev.technical_rating,
+      ev.tactical_rating,
+      ev.physical_rating,
+      ev.mental_rating,
+      ev.remark_tags
+    );
+    ev.base_rating = scores.base_rating;
+    ev.comment_adjustment = scores.comment_adjustment;
+    ev.overall_rating = scores.overall_rating;
+    ev.updated_at = new Date().toISOString();
+
+    return this.store.getEvaluationWithDetails(ev);
+  }
+
+  public async listPlayerDevelopmentPlans(
+    playerId: string,
+    schoolId: string
+  ): Promise<DevelopmentPlanWithDetails[]> {
+    return Array.from(this.store.developmentPlans.values())
+      .filter((dp) => dp.player_id === playerId && dp.school_id === schoolId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((dp) => this.store.getDevelopmentPlanWithDetails(dp));
+  }
+
+  public async listDevelopmentPlans(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      playerId?: string;
+      status?: string;
+    }
+  ): Promise<DevelopmentPlanWithDetails[]> {
+    return Array.from(this.store.developmentPlans.values())
+      .filter((dp) => {
+        if (dp.school_id !== schoolId) return false;
+        if (filters.assignedCatIds) {
+          const player = this.store.players.get(dp.player_id);
+          const canSeeViaCurrentPlayer = player && filters.assignedCatIds.has(player.category_id);
+          if (!filters.assignedCatIds.has(dp.category_id) && !canSeeViaCurrentPlayer) return false;
+        }
+        if (filters.categoryId && dp.category_id !== filters.categoryId) return false;
+        if (filters.seasonId && dp.season_id !== filters.seasonId) return false;
+        if (filters.playerId && dp.player_id !== filters.playerId) return false;
+        if (filters.status && dp.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((dp) => this.store.getDevelopmentPlanWithDetails(dp));
+  }
+
+  public async getDevelopmentPlanById(planId: string): Promise<DevelopmentPlan | null> {
+    return this.store.developmentPlans.get(planId) ?? null;
+  }
+
+  public async createDevelopmentPlan(
+    input: CreateDevelopmentPlanInput
+  ): Promise<DevelopmentPlanWithDetails> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const plan: DevelopmentPlan = {
+      id,
+      school_id: input.school_id,
+      player_id: input.player_id,
+      category_id: input.category_id,
+      season_id: input.season_id,
+      created_by_user_id: input.created_by_user_id,
+      title: input.title,
+      focus_area: input.focus_area,
+      target_date: input.target_date,
+      status: input.status,
+      progress_percent:
+        input.status === DevelopmentPlanStatus.ACHIEVED ? 100 : input.progress_percent,
+      goal_description: input.goal_description,
+      action_steps: input.action_steps,
+      coach_feedback: input.coach_feedback,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.developmentPlans.set(id, plan);
+    return this.store.getDevelopmentPlanWithDetails(plan);
+  }
+
+  public async updateDevelopmentPlan(
+    planId: string,
+    patch: UpdateDevelopmentPlanInput
+  ): Promise<DevelopmentPlanWithDetails | null> {
+    const plan = this.store.developmentPlans.get(planId);
+    if (!plan) return null;
+
+    if (patch.title !== undefined) plan.title = patch.title;
+    if (patch.focus_area !== undefined) plan.focus_area = patch.focus_area;
+    if (patch.target_date !== undefined) plan.target_date = patch.target_date;
+    if (patch.status !== undefined) plan.status = patch.status;
+    if (patch.progress_percent !== undefined) plan.progress_percent = patch.progress_percent;
+    if (plan.status === DevelopmentPlanStatus.ACHIEVED) plan.progress_percent = 100;
+    if (patch.goal_description !== undefined) plan.goal_description = patch.goal_description;
+    if (patch.action_steps !== undefined) plan.action_steps = patch.action_steps;
+    if (patch.coach_feedback !== undefined) plan.coach_feedback = patch.coach_feedback;
+    plan.updated_at = new Date().toISOString();
+
+    return this.store.getDevelopmentPlanWithDetails(plan);
+  }
+
+  public async getPlayerMatchHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerMatchHistoryItem[]> {
+    return this.store.getPlayerMatchHistory(playerId, schoolId, seasonId);
+  }
+
+  public async listMatches(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<MatchSessionWithDetails[]> {
+    return Array.from(this.store.matches.values())
+      .filter((m) => {
+        if (m.school_id !== schoolId) return false;
+        if (filters.assignedCatIds && !filters.assignedCatIds.has(m.category_id)) return false;
+        if (filters.categoryId && m.category_id !== filters.categoryId) return false;
+        if (filters.seasonId && m.season_id !== filters.seasonId) return false;
+        if (filters.status && m.status !== filters.status) return false;
+        return true;
+      })
+      .sort((a, b) => b.match_date.localeCompare(a.match_date) || b.kickoff_time.localeCompare(a.kickoff_time))
+      .map((m) => this.store.getMatchWithDetails(m));
+  }
+
+  public async getMatchById(matchId: string): Promise<MatchSession | null> {
+    return this.store.matches.get(matchId) ?? null;
+  }
+
+  public async getMatchDetailsById(matchId: string): Promise<MatchSessionWithDetails | null> {
+    const match = this.store.matches.get(matchId);
+    return match ? this.store.getMatchWithDetails(match) : null;
+  }
+
+  public async createMatch(input: CreateMatchInput): Promise<MatchSessionWithDetails> {
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const match: MatchSession = {
+      id,
+      school_id: input.school_id,
+      category_id: input.category_id,
+      season_id: input.season_id,
+      coach_id: input.coach_id,
+      opponent: input.opponent,
+      competition: input.competition,
+      match_date: input.match_date,
+      kickoff_time: input.kickoff_time,
+      location: input.location,
+      is_home: input.is_home,
+      status: input.status,
+      goals_for: input.goals_for,
+      goals_against: input.goals_against,
+      notes: input.notes,
+      is_demo: false,
+      created_at: now,
+      updated_at: now,
+    };
+    this.store.matches.set(id, match);
+    return this.store.getMatchWithDetails(match);
+  }
+
+  public async updateMatch(matchId: string, patch: UpdateMatchInput): Promise<MatchSessionWithDetails | null> {
+    const match = this.store.matches.get(matchId);
+    if (!match) return null;
+
+    if (patch.opponent !== undefined) match.opponent = patch.opponent;
+    if (patch.competition !== undefined) match.competition = patch.competition;
+    if (patch.match_date !== undefined) match.match_date = patch.match_date;
+    if (patch.kickoff_time !== undefined) match.kickoff_time = patch.kickoff_time;
+    if (patch.location !== undefined) match.location = patch.location;
+    if (patch.is_home !== undefined) match.is_home = patch.is_home;
+    if (patch.status !== undefined) match.status = patch.status;
+    if (patch.goals_for !== undefined) match.goals_for = patch.goals_for;
+    if (patch.goals_against !== undefined) match.goals_against = patch.goals_against;
+    if (patch.notes !== undefined) match.notes = patch.notes;
+    match.updated_at = new Date().toISOString();
+
+    return this.store.getMatchWithDetails(match);
+  }
+
+  public async getMatchAppearances(
+    matchId: string
+  ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null> {
+    const match = this.store.matches.get(matchId);
+    if (!match) return null;
+    return {
+      match: this.store.getMatchWithDetails(match),
+      roster: this.store.getMatchRoster(match),
+    };
+  }
+
+  public async upsertMatchAppearances(
+    matchId: string,
+    input: UpsertMatchAppearancesInput
+  ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null> {
+    const match = this.store.matches.get(matchId);
+    if (!match) return null;
+
+    const now = new Date().toISOString();
+    for (const entry of input.entries) {
+      let existingApp: MatchAppearance | undefined;
+      for (const app of this.store.matchAppearances.values()) {
+        if (
+          app.match_id === match.id &&
+          app.player_id === entry.player_id &&
+          app.school_id === match.school_id
+        ) {
+          existingApp = app;
+          break;
+        }
+      }
+
+      if (existingApp) {
+        existingApp.played = entry.played;
+        existingApp.started = entry.started;
+        existingApp.minutes_played = entry.minutes_played;
+        existingApp.goals = entry.goals;
+        existingApp.assists = entry.assists;
+        existingApp.yellow_cards = entry.yellow_cards;
+        existingApp.red_cards = entry.red_cards;
+        existingApp.notes = entry.notes;
+        existingApp.recorded_by_user_id = input.recorded_by_user_id;
+        existingApp.updated_at = now;
+      } else {
+        const appId = crypto.randomUUID();
+        this.store.matchAppearances.set(appId, {
+          id: appId,
+          school_id: match.school_id,
+          match_id: match.id,
+          player_id: entry.player_id,
+          category_id: match.category_id,
+          season_id: match.season_id,
+          played: entry.played,
+          started: entry.started,
+          minutes_played: entry.minutes_played,
+          goals: entry.goals,
+          assists: entry.assists,
+          yellow_cards: entry.yellow_cards,
+          red_cards: entry.red_cards,
+          notes: entry.notes,
+          recorded_by_user_id: input.recorded_by_user_id,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+    }
+
+    if (input.goals_for !== undefined) match.goals_for = input.goals_for;
+    if (input.goals_against !== undefined) match.goals_against = input.goals_against;
+    if (input.mark_completed && match.status !== MatchStatus.CANCELLED) {
+      match.status = MatchStatus.COMPLETED;
+    }
+    match.updated_at = now;
+
+    return {
+      match: this.store.getMatchWithDetails(match),
+      roster: this.store.getMatchRoster(match),
+    };
+  }
+
+  public async getAnalyticsOverview(
+    schoolId: string,
+    opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
+  ): Promise<AnalyticsOverview> {
+    return this.store.getAnalyticsOverview(schoolId, opts);
+  }
+
+  public async buildReportPreview(
+    schoolId: string,
+    opts: {
+      type: ReportType;
+      language: 'hr' | 'en';
+      assignedCatIds: Set<string> | null;
+      seasonId?: string;
+      categoryId?: string;
+    }
+  ): Promise<ReportPreview> {
+    return this.store.buildReportPreview(schoolId, opts);
+  }
+
+  public async getParentChildrenProfiles(
+    parentUserId: string,
+    schoolId: string
+  ): Promise<ParentChildProfile[]> {
+    const linkedPlayerIds = this.store.getLinkedPlayerIdsForParent(parentUserId, schoolId);
+    return Array.from(linkedPlayerIds)
+      .map((playerId) => this.store.players.get(playerId))
+      .filter((p): p is Player => Boolean(p && p.school_id === schoolId))
+      .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name))
+      .map((player) => this.store.getParentChildProfile(player));
+  }
+
+  public async getParentChildProfileByPlayerId(playerId: string): Promise<ParentChildProfile | null> {
+    const player = this.store.players.get(playerId);
+    return player ? this.store.getParentChildProfile(player) : null;
+  }
+}

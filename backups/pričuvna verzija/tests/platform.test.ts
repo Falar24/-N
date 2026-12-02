@@ -1,0 +1,1585 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import test from 'node:test';
+import { createApp } from '../src/server/app.ts';
+import { createSeededStore } from '../src/server/db/store.ts';
+import {
+  AbsenceReason,
+  AttendanceStatus,
+  DevelopmentFocus,
+  DevelopmentPlanStatus,
+  DominantFoot,
+  EvaluationRemarkCode,
+  MatchStatus,
+  PlayerGender,
+  PlayerPosition,
+  PlayerStatus,
+  ReportType,
+  TrainingFocus,
+  TrainingStatus,
+  UserRole,
+} from '../src/shared/types.ts';
+
+async function startTestServer() {
+  const store = createSeededStore();
+  const { app } = createApp(store);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Failed to bind test server');
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return {
+    baseUrl,
+    store,
+    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+async function api(
+  baseUrl: string,
+  path: string,
+  options: { method?: string; token?: string; body?: unknown } = {}
+) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
+}
+
+test('1. User registration/creation & login validation', async () => {
+  const ctx = await startTestServer();
+  try {
+    // Reject invalid password
+    const badLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'WrongPassword!' },
+    });
+    assert.equal(badLogin.status, 401);
+
+    // Login as School A Admin
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.ok(adminLogin.json.token);
+    assert.equal(adminLogin.json.user.role, UserRole.SCHOOL_ADMIN);
+    assert.equal(adminLogin.json.user.school_id, 'school-demo-a');
+
+    // Register a new coach user inside School A
+    const createCoach = await api(ctx.baseUrl, '/api/users', {
+      method: 'POST',
+      token: adminLogin.json.token,
+      body: {
+        first_name: 'Novi',
+        last_name: 'Trener',
+        email: 'novi.trener@demo-skola.hr',
+        password: 'NewCoachPassword2026!',
+        role: UserRole.HEAD_COACH,
+        category_assignments: [
+          { category_id: 'cat-demo-a-26-u9', assignment_role: 'HEAD_COACH' },
+          { category_id: 'cat-demo-a-26-u13', assignment_role: 'ASSISTANT_COACH' },
+        ],
+      },
+    });
+    assert.equal(createCoach.status, 201);
+    assert.equal(createCoach.json.user.assigned_categories.length, 2);
+
+    // Login with the newly registered coach
+    const newCoachLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'novi.trener@demo-skola.hr', password: 'NewCoachPassword2026!' },
+    });
+    assert.equal(newCoachLogin.status, 200);
+    assert.equal(newCoachLogin.json.user.email, 'novi.trener@demo-skola.hr');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('2. Logout invalidates active session token', async () => {
+  const ctx = await startTestServer();
+  try {
+    const login = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(login.status, 200);
+    const token = login.json.token as string;
+
+    const beforeLogout = await api(ctx.baseUrl, '/api/auth/me', { token });
+    assert.equal(beforeLogout.status, 200);
+
+    const logout = await api(ctx.baseUrl, '/api/auth/logout', { method: 'POST', token });
+    assert.equal(logout.status, 200);
+
+    const afterLogout = await api(ctx.baseUrl, '/api/auth/me', { token });
+    assert.equal(afterLogout.status, 401);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('3. RBAC enforcement across roles', async () => {
+  const ctx = await startTestServer();
+  try {
+    const assistantLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(assistantLogin.status, 200);
+    const assistantToken = assistantLogin.json.token as string;
+
+    // Assistant coach cannot create users, categories, or players
+    const createUserAttempt = await api(ctx.baseUrl, '/api/users', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        first_name: 'X',
+        last_name: 'Y',
+        email: 'x@demo-skola.hr',
+        password: 'Password123!',
+        role: UserRole.ASSISTANT_COACH,
+      },
+    });
+    assert.equal(createUserAttempt.status, 403);
+
+    const createCatAttempt = await api(ctx.baseUrl, '/api/categories', {
+      method: 'POST',
+      token: assistantToken,
+      body: { name: 'U15', age_group: 'U15', season_id: 'season-demo-a-26-27' },
+    });
+    assert.equal(createCatAttempt.status, 403);
+
+    const createPlayerAttempt = await api(ctx.baseUrl, '/api/players', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        first_name: 'Test',
+        last_name: 'Player',
+        date_of_birth: '2015-01-01',
+        category_id: 'cat-demo-a-26-u11',
+        position: PlayerPosition.MF,
+        dominant_foot: DominantFoot.RIGHT,
+        joined_date: '2026-09-01',
+        status: PlayerStatus.ACTIVE,
+      },
+    });
+    assert.equal(createPlayerAttempt.status, 403);
+
+    // School Admin cannot create a SUPERADMIN or list all platform schools
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const adminToken = adminLogin.json.token as string;
+
+    const listSchoolsAttempt = await api(ctx.baseUrl, '/api/schools', { token: adminToken });
+    assert.equal(listSchoolsAttempt.status, 403);
+
+    const elevateAttempt = await api(ctx.baseUrl, '/api/users', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        first_name: 'Fake',
+        last_name: 'Super',
+        email: 'fake.super@demo-skola.hr',
+        password: 'Password123!',
+        role: UserRole.SUPERADMIN,
+      },
+    });
+    assert.equal(elevateAttempt.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('4 & 5. Own school access succeeds while School A user is strictly blocked from School B data', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminALogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const tokenA = adminALogin.json.token as string;
+
+    // Own school A data succeeds
+    const ownSchool = await api(ctx.baseUrl, '/api/schools/current', { token: tokenA });
+    assert.equal(ownSchool.status, 200);
+    assert.equal(ownSchool.json.school.id, 'school-demo-a');
+
+    const ownPlayers = await api(ctx.baseUrl, '/api/players', { token: tokenA });
+    assert.equal(ownPlayers.status, 200);
+    assert.ok(ownPlayers.json.players.length > 0);
+    assert.ok(ownPlayers.json.players.every((p: { school_id: string }) => p.school_id === 'school-demo-a'));
+
+    // Attempting to access School B by ID or query param MUST fail with 403
+    const crossSchoolGet = await api(ctx.baseUrl, '/api/schools/school-demo-b', { token: tokenA });
+    assert.equal(crossSchoolGet.status, 403);
+
+    const crossSchoolQuery = await api(ctx.baseUrl, '/api/players?schoolId=school-demo-b', { token: tokenA });
+    assert.equal(crossSchoolQuery.status, 403);
+
+    const crossPlayerGet = await api(ctx.baseUrl, '/api/players/player-demo-b-1', { token: tokenA });
+    assert.equal(crossPlayerGet.status, 403);
+
+    const crossSchoolPatch = await api(ctx.baseUrl, '/api/schools/school-demo-b', {
+      method: 'PATCH',
+      token: tokenA,
+      body: { name: 'Hacked Name' },
+    });
+    assert.equal(crossSchoolPatch.status, 403);
+
+    const crossCategoryGet = await api(ctx.baseUrl, '/api/categories/cat-demo-b-26-u15', { token: tokenA });
+    assert.equal(crossCategoryGet.status, 403);
+
+    const crossPlayerCreate = await api(ctx.baseUrl, '/api/players', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        first_name: 'Intruder',
+        last_name: 'Test',
+        date_of_birth: '2012-01-01',
+        category_id: 'cat-demo-b-26-u15',
+        position: PlayerPosition.FW,
+        dominant_foot: DominantFoot.RIGHT,
+        joined_date: '2026-09-01',
+        status: PlayerStatus.ACTIVE,
+      },
+    });
+    assert.equal(crossPlayerCreate.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('6, 7 & 8. Create category, add player, and change player category preserving history', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const token = adminLogin.json.token as string;
+
+    // Create a dynamic category in 2027/28 season (e.g. U15)
+    const createCat = await api(ctx.baseUrl, '/api/categories', {
+      method: 'POST',
+      token,
+      body: {
+        name: 'U15 (Demo)',
+        age_group: 'U15',
+        season_id: 'season-demo-a-27-28',
+        head_coach_id: 'user-demo-head-coach-a',
+        assistant_coach_ids: ['user-demo-assistant-coach-a'],
+      },
+    });
+    assert.equal(createCat.status, 201);
+    const u15CatId = createCat.json.category.id as string;
+
+    // Add a new player to U13 (2026/27)
+    const addPlayer = await api(ctx.baseUrl, '/api/players', {
+      method: 'POST',
+      token,
+      body: {
+        first_name: 'Karlo (Test)',
+        last_name: 'Barić',
+        date_of_birth: '2013-05-10',
+        gender: PlayerGender.M,
+        category_id: 'cat-demo-a-26-u13',
+        position: PlayerPosition.MF,
+        dominant_foot: DominantFoot.LEFT,
+        joined_date: '2026-08-15',
+        status: PlayerStatus.ACTIVE,
+      },
+    });
+    assert.equal(addPlayer.status, 201);
+    const playerId = addPlayer.json.player.id as string;
+    assert.equal(addPlayer.json.player.history.length, 1);
+
+    // Transition player to U15 (2027/28) and verify history is preserved
+    const changeCat = await api(ctx.baseUrl, `/api/players/${playerId}/change-category`, {
+      method: 'POST',
+      token,
+      body: {
+        new_category_id: u15CatId,
+        effective_date: '2027-08-01',
+        notes: 'Promaknuće u U15 za sezonu 2027/28',
+      },
+    });
+    assert.equal(changeCat.status, 200);
+    assert.equal(changeCat.json.player.category_id, u15CatId);
+    assert.equal(changeCat.json.player.history.length, 2);
+    assert.equal(changeCat.json.player.history[0].category_id, 'cat-demo-a-26-u13');
+    assert.equal(changeCat.json.player.history[0].valid_to, '2027-08-01');
+    assert.equal(changeCat.json.player.history[1].category_id, u15CatId);
+    assert.equal(changeCat.json.player.history[1].valid_to, null);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('9. Deactivating a user blocks active token and future logins', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const adminToken = adminLogin.json.token as string;
+
+    const coachLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(coachLogin.status, 200);
+    const coachToken = coachLogin.json.token as string;
+
+    // Deactivate assistant coach
+    const deactivate = await api(ctx.baseUrl, '/api/users/user-demo-assistant-coach-a', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { active: false },
+    });
+    assert.equal(deactivate.status, 200);
+    assert.equal(deactivate.json.user.active, false);
+
+    // Existing token is immediately rejected
+    const activeTokenCheck = await api(ctx.baseUrl, '/api/players', { token: coachToken });
+    assert.equal(activeTokenCheck.status, 403);
+
+    // Future login attempt is rejected
+    const reloginAttempt = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(reloginAttempt.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('10. Phase 2 RBAC: Trainings creation/editing respects role and assigned categories', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, assistantLogin, adminLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const headToken = headLogin.json.token as string;
+    const assistantToken = assistantLogin.json.token as string;
+    const adminToken = adminLogin.json.token as string;
+
+    // Head coach can create training for assigned category (U11)
+    const headCreate = await api(ctx.baseUrl, '/api/trainings', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        category_id: 'cat-demo-a-26-u11',
+        title: 'U11 Završni trening tjedna',
+        session_date: '2026-12-05',
+        start_time: '18:00',
+        end_time: '19:15',
+        location: 'Teren A',
+        focus_area: TrainingFocus.TACTICAL,
+      },
+    });
+    assert.equal(headCreate.status, 201);
+    const createdTrainingId = headCreate.json.training.id as string;
+    assert.equal(headCreate.json.training.status, TrainingStatus.SCHEDULED);
+
+    // Head coach can edit their own assigned category training
+    const headPatch = await api(ctx.baseUrl, `/api/trainings/${createdTrainingId}`, {
+      method: 'PATCH',
+      token: headToken,
+      body: { location: 'Glavni teren' },
+    });
+    assert.equal(headPatch.status, 200);
+    assert.equal(headPatch.json.training.location, 'Glavni teren');
+
+    // Head coach cannot create training for unassigned category (U13)
+    const headUnassigned = await api(ctx.baseUrl, '/api/trainings', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        category_id: 'cat-demo-a-26-u13',
+        title: 'Nedozvoljeni trening',
+        session_date: '2026-12-05',
+        start_time: '18:00',
+        end_time: '19:00',
+      },
+    });
+    assert.equal(headUnassigned.status, 403);
+
+    // Assistant coach cannot create or edit trainings
+    const assistantCreate = await api(ctx.baseUrl, '/api/trainings', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        category_id: 'cat-demo-a-26-u11',
+        title: 'Pomoćni pokušaj',
+        session_date: '2026-12-06',
+        start_time: '18:00',
+        end_time: '19:00',
+      },
+    });
+    assert.equal(assistantCreate.status, 403);
+
+    // School Admin can create training for any category in their school (including U13)
+    const adminCreate = await api(ctx.baseUrl, '/api/trainings', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        category_id: 'cat-demo-a-26-u13',
+        title: 'Admin trening U13',
+        session_date: '2026-12-07',
+        start_time: '19:00',
+        end_time: '20:15',
+      },
+    });
+    assert.equal(adminCreate.status, 201);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('11. Phase 2 Attendance & absence reasons recording and normalization', async () => {
+  const ctx = await startTestServer();
+  try {
+    const assistantLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const assistantToken = assistantLogin.json.token as string;
+
+    // Assistant coach can take attendance on assigned scheduled training (U11)
+    const recordRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        mark_completed: true,
+        entries: [
+          {
+            player_id: 'player-demo-3',
+            status: AttendanceStatus.PRESENT,
+            absence_reason: AbsenceReason.ILLNESS, // should be normalized to 'none'
+            notes: 'Redovno prisutan',
+          },
+          {
+            player_id: 'player-demo-4',
+            status: AttendanceStatus.EXCUSED,
+            absence_reason: AbsenceReason.INJURY,
+            notes: 'Oporavak koljena',
+          },
+        ],
+      },
+    });
+    assert.equal(recordRes.status, 200);
+    assert.equal(recordRes.json.training.status, TrainingStatus.COMPLETED);
+    assert.equal(recordRes.json.training.attendance_summary.recorded, 2);
+    assert.equal(recordRes.json.training.attendance_summary.present, 1);
+    assert.equal(recordRes.json.training.attendance_summary.excused, 1);
+
+    const matejEntry = recordRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-3'
+    );
+    const jakovEntry = recordRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-4'
+    );
+    assert.equal(matejEntry.record.absence_reason, AbsenceReason.NONE);
+    assert.equal(jakovEntry.record.absence_reason, AbsenceReason.INJURY);
+
+    // Assistant coach cannot access unassigned category training (U9)
+    const unassignedGet = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u9-1/attendance', {
+      token: assistantToken,
+    });
+    assert.equal(unassignedGet.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('12. Phase 2 Multi-tenant isolation blocks cross-school training & attendance access', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminALogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const tokenA = adminALogin.json.token as string;
+
+    const getOtherTraining = await api(ctx.baseUrl, '/api/trainings/train-demo-b-26-u15-1', {
+      token: tokenA,
+    });
+    assert.equal(getOtherTraining.status, 403);
+
+    const getOtherRoster = await api(
+      ctx.baseUrl,
+      '/api/trainings/train-demo-b-26-u15-1/attendance',
+      { token: tokenA }
+    );
+    assert.equal(getOtherRoster.status, 403);
+
+    const postOtherAttendance = await api(
+      ctx.baseUrl,
+      '/api/trainings/train-demo-b-26-u15-1/attendance',
+      {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          entries: [{ player_id: 'player-demo-b-1', status: AttendanceStatus.PRESENT }],
+        },
+      }
+    );
+    assert.equal(postOtherAttendance.status, 403);
+
+    const createCrossSchoolTraining = await api(ctx.baseUrl, '/api/trainings', {
+      method: 'POST',
+      token: tokenA,
+      body: {
+        category_id: 'cat-demo-b-26-u15',
+        title: 'Cross-tenant training attempt',
+        session_date: '2026-12-08',
+        start_time: '18:00',
+        end_time: '19:00',
+      },
+    });
+    assert.equal(createCrossSchoolTraining.status, 403);
+
+    // Injecting School B player into School A attendance payload MUST fail with 403
+    const crossPlayerInAttendance = await api(
+      ctx.baseUrl,
+      '/api/trainings/train-demo-a-26-u11-2/attendance',
+      {
+        method: 'POST',
+        token: tokenA,
+        body: {
+          entries: [{ player_id: 'player-demo-b-1', status: AttendanceStatus.PRESENT }],
+        },
+      }
+    );
+    assert.equal(crossPlayerInAttendance.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('13. Phase 2 Player attendance history preserved across category/season transitions & dashboard stats', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const token = adminLogin.json.token as string;
+
+    // Dashboard exposes training counts & attendance rate
+    const dash = await api(ctx.baseUrl, '/api/dashboard', { token });
+    assert.equal(dash.status, 200);
+    assert.ok((dash.json.training_count ?? 0) >= 4);
+    assert.ok((dash.json.completed_training_count ?? 0) >= 3);
+    assert.equal(typeof dash.json.attendance_rate, 'number');
+
+    // Matej Horvat (player-demo-3) already has 2025/26 U9 and 2026/27 U11 attendance
+    const beforeHistory = await api(ctx.baseUrl, '/api/players/player-demo-3/attendance', { token });
+    assert.equal(beforeHistory.status, 200);
+    assert.equal(beforeHistory.json.history.length, 2);
+    assert.ok(
+      beforeHistory.json.history.some(
+        (h: { season_name: string; category_id: string }) =>
+          h.season_name === '2025/26' && h.category_id === 'cat-demo-a-25-u9'
+      )
+    );
+
+    // Transition Matej Horvat to U13 (2026/27) and confirm historical attendance stays intact
+    const moveRes = await api(ctx.baseUrl, '/api/players/player-demo-3/change-category', {
+      method: 'POST',
+      token,
+      body: {
+        new_category_id: 'cat-demo-a-26-u13',
+        effective_date: '2026-12-10',
+        notes: 'Prijelaz u U13 za napredak',
+      },
+    });
+    assert.equal(moveRes.status, 200);
+
+    const afterHistory = await api(ctx.baseUrl, '/api/players/player-demo-3/attendance', { token });
+    assert.equal(afterHistory.status, 200);
+    assert.equal(afterHistory.json.history.length, 2);
+    assert.ok(
+      afterHistory.json.history.some(
+        (h: { season_name: string; category_id: string }) =>
+          h.season_name === '2025/26' && h.category_id === 'cat-demo-a-25-u9'
+      )
+    );
+    assert.ok(
+      afterHistory.json.history.some(
+        (h: { season_name: string; category_id: string }) =>
+          h.season_name === '2026/27' && h.category_id === 'cat-demo-a-26-u11'
+      )
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('14. Phase 3 RBAC: Performance evaluations scoring and coach ownership checks', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, assistantLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const headToken = headLogin.json.token as string;
+    const assistantToken = assistantLogin.json.token as string;
+
+    // Head coach creates evaluation for assigned category player (player-demo-3 in U11)
+    const headEval = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-01',
+        period_label: 'Zimski kontrolni ciklus',
+        technical_rating: 5,
+        tactical_rating: 4,
+        physical_rating: 4,
+        mental_rating: 5,
+        strengths: 'Kontrola lopte pod pritiskom',
+        improvement_areas: 'Brzina oslobađanja lopte',
+      },
+    });
+    assert.equal(headEval.status, 201);
+    assert.equal(headEval.json.evaluation.overall_rating, 4.5);
+
+    // Assistant coach creates evaluation on assigned category U13 player (player-demo-5)
+    const assistantEval = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        player_id: 'player-demo-5',
+        evaluation_date: '2026-12-01',
+        period_label: 'Zimska procjena',
+        technical_rating: 4,
+        tactical_rating: 4,
+        physical_rating: 4,
+        mental_rating: 4,
+      },
+    });
+    assert.equal(assistantEval.status, 201);
+
+    // Assistant coach can edit their own evaluation
+    const assistantPatchOwn = await api(ctx.baseUrl, `/api/evaluations/${assistantEval.json.evaluation.id}`, {
+      method: 'PATCH',
+      token: assistantToken,
+      body: { tactical_rating: 5 },
+    });
+    assert.equal(assistantPatchOwn.status, 200);
+    assert.equal(assistantPatchOwn.json.evaluation.overall_rating, 4.3);
+
+    // Assistant coach CANNOT edit Head Coach's evaluation (eval-demo-2)
+    const assistantPatchOther = await api(ctx.baseUrl, '/api/evaluations/eval-demo-2', {
+      method: 'PATCH',
+      token: assistantToken,
+      body: { technical_rating: 1 },
+    });
+    assert.equal(assistantPatchOther.status, 403);
+
+    // Head coach CANNOT evaluate unassigned U13 player (player-demo-5)
+    const headUnassigned = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-5',
+        evaluation_date: '2026-12-01',
+        period_label: 'Nedozvoljeno',
+        technical_rating: 3,
+        tactical_rating: 3,
+        physical_rating: 3,
+        mental_rating: 3,
+      },
+    });
+    assert.equal(headUnassigned.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('15. Phase 3 RBAC: Development plans creation, completion, and assistant restriction', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, assistantLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const headToken = headLogin.json.token as string;
+    const assistantToken = assistantLogin.json.token as string;
+
+    // Head coach creates development plan for player-demo-3 (U11)
+    const createPlan = await api(ctx.baseUrl, '/api/development-plans', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        title: 'Razvoj slabije lijeve noge',
+        focus_area: DevelopmentFocus.TECHNICAL,
+        target_date: '2027-02-28',
+        progress_percent: 30,
+        goal_description: 'Povećati točnost dodavanja slabijom nogom.',
+      },
+    });
+    assert.equal(createPlan.status, 201);
+    const planId = createPlan.json.plan.id as string;
+    assert.equal(createPlan.json.plan.status, DevelopmentPlanStatus.ACTIVE);
+
+    // Marking plan ACHIEVED normalizes progress_percent to 100
+    const completePlan = await api(ctx.baseUrl, `/api/development-plans/${planId}`, {
+      method: 'PATCH',
+      token: headToken,
+      body: { status: DevelopmentPlanStatus.ACHIEVED, progress_percent: 85 },
+    });
+    assert.equal(completePlan.status, 200);
+    assert.equal(completePlan.json.plan.status, DevelopmentPlanStatus.ACHIEVED);
+    assert.equal(completePlan.json.plan.progress_percent, 100);
+
+    // Assistant coach can view plans in assigned category, but CANNOT create or update plans
+    const listPlans = await api(ctx.baseUrl, '/api/development-plans', { token: assistantToken });
+    assert.equal(listPlans.status, 200);
+
+    const assistantCreatePlan = await api(ctx.baseUrl, '/api/development-plans', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        player_id: 'player-demo-3',
+        title: 'Nedozvoljeni plan',
+        focus_area: DevelopmentFocus.TACTICAL,
+        target_date: '2027-02-28',
+      },
+    });
+    assert.equal(assistantCreatePlan.status, 403);
+
+    const assistantPatchPlan = await api(ctx.baseUrl, `/api/development-plans/${planId}`, {
+      method: 'PATCH',
+      token: assistantToken,
+      body: { progress_percent: 50 },
+    });
+    assert.equal(assistantPatchPlan.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('16. Phase 3 RBAC: Matches & match appearances recording', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, assistantLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'pomocni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const headToken = headLogin.json.token as string;
+    const assistantToken = assistantLogin.json.token as string;
+
+    // Head coach creates a match for U11
+    const createMatch = await api(ctx.baseUrl, '/api/matches', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        category_id: 'cat-demo-a-26-u11',
+        opponent: 'NK Sesvete U11 (Test)',
+        competition: 'Zimski kup',
+        match_date: '2026-12-14',
+        kickoff_time: '10:30',
+        location: 'Teren 1',
+        is_home: true,
+      },
+    });
+    assert.equal(createMatch.status, 201);
+    const matchId = createMatch.json.match.id as string;
+
+    // Assistant coach CANNOT create or edit match fixtures directly
+    const assistantCreateMatch = await api(ctx.baseUrl, '/api/matches', {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        category_id: 'cat-demo-a-26-u11',
+        opponent: 'NK X',
+        match_date: '2026-12-15',
+      },
+    });
+    assert.equal(assistantCreateMatch.status, 403);
+
+    const assistantPatchMatch = await api(ctx.baseUrl, `/api/matches/${matchId}`, {
+      method: 'PATCH',
+      token: assistantToken,
+      body: { opponent: 'Promijenjeno' },
+    });
+    assert.equal(assistantPatchMatch.status, 403);
+
+    // Assistant coach CAN record appearances and score for assigned category match
+    const recordAppearances = await api(ctx.baseUrl, `/api/matches/${matchId}/appearances`, {
+      method: 'POST',
+      token: assistantToken,
+      body: {
+        goals_for: 2,
+        goals_against: 1,
+        mark_completed: true,
+        entries: [
+          {
+            player_id: 'player-demo-3',
+            played: true,
+            started: true,
+            minutes_played: 60,
+            goals: 2,
+            assists: 0,
+            yellow_cards: 0,
+            red_cards: 0,
+          },
+          {
+            player_id: 'player-demo-4',
+            played: false,
+            started: false,
+            minutes_played: 0,
+            goals: 0,
+            assists: 0,
+            yellow_cards: 0,
+            red_cards: 0,
+          },
+        ],
+      },
+    });
+    assert.equal(recordAppearances.status, 200);
+    assert.equal(recordAppearances.json.match.status, MatchStatus.COMPLETED);
+    assert.equal(recordAppearances.json.match.goals_for, 2);
+    assert.equal(recordAppearances.json.match.goals_against, 1);
+    assert.equal(recordAppearances.json.match.stats_summary.appearances_recorded, 2);
+    assert.equal(recordAppearances.json.match.stats_summary.players_played, 1);
+    assert.equal(recordAppearances.json.match.stats_summary.total_goals, 2);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('17. Phase 3 Multi-tenant isolation blocks cross-school evaluations, plans, and matches', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminALogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const tokenA = adminALogin.json.token as string;
+
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/evaluations/eval-demo-b-1', {
+          method: 'PATCH',
+          token: tokenA,
+          body: { technical_rating: 5 },
+        })
+      ).status,
+      403
+    );
+
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/evaluations', {
+          method: 'POST',
+          token: tokenA,
+          body: {
+            player_id: 'player-demo-b-1',
+            evaluation_date: '2026-12-01',
+            period_label: 'Cross school',
+            technical_rating: 3,
+            tactical_rating: 3,
+            physical_rating: 3,
+            mental_rating: 3,
+          },
+        })
+      ).status,
+      403
+    );
+
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/development-plans/plan-demo-b-1', {
+          method: 'PATCH',
+          token: tokenA,
+          body: { progress_percent: 90 },
+        })
+      ).status,
+      403
+    );
+
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/development-plans', {
+          method: 'POST',
+          token: tokenA,
+          body: {
+            player_id: 'player-demo-b-1',
+            title: 'Cross school plan',
+            focus_area: DevelopmentFocus.TECHNICAL,
+            target_date: '2027-01-01',
+          },
+        })
+      ).status,
+      403
+    );
+
+    assert.equal((await api(ctx.baseUrl, '/api/matches/match-demo-b-26-u15-1', { token: tokenA })).status, 403);
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/matches/match-demo-b-26-u15-1/appearances', { token: tokenA })).status,
+      403
+    );
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/matches/match-demo-a-26-u11-2/appearances', {
+          method: 'POST',
+          token: tokenA,
+          body: {
+            entries: [
+              {
+                player_id: 'player-demo-b-1',
+                played: true,
+                started: true,
+                minutes_played: 30,
+                goals: 1,
+                assists: 0,
+              },
+            ],
+          },
+        })
+      ).status,
+      403
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('18. Phase 3 Cross-season player history & dashboard summary integration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const token = adminLogin.json.token as string;
+
+    // Dashboard returns Phase 3 summary metrics for the active season (2026/27)
+    const dash = await api(ctx.baseUrl, '/api/dashboard', { token });
+    assert.equal(dash.status, 200);
+    assert.ok((dash.json.match_count ?? 0) >= 2);
+    assert.ok((dash.json.completed_match_count ?? 0) >= 1);
+    assert.ok((dash.json.evaluation_count ?? 0) >= 3);
+    assert.ok((dash.json.active_development_plans_count ?? 0) >= 2);
+
+    // Transition player-demo-3 to U13 (2026/27) and confirm historical 2025/26 U9 evaluation, plan, and match remain intact
+    const moveRes = await api(ctx.baseUrl, '/api/players/player-demo-3/change-category', {
+      method: 'POST',
+      token,
+      body: {
+        new_category_id: 'cat-demo-a-26-u13',
+        effective_date: '2026-12-15',
+        notes: 'Sezonski napredak',
+      },
+    });
+    assert.equal(moveRes.status, 200);
+
+    const [evalHist, planHist, matchHist] = await Promise.all([
+      api(ctx.baseUrl, '/api/players/player-demo-3/evaluations', { token }),
+      api(ctx.baseUrl, '/api/players/player-demo-3/development-plans', { token }),
+      api(ctx.baseUrl, '/api/players/player-demo-3/matches', { token }),
+    ]);
+
+    assert.equal(evalHist.status, 200);
+    assert.ok(
+      evalHist.json.evaluations.some(
+        (e: { id: string; season_name: string; category_id: string }) =>
+          e.id === 'eval-demo-1' && e.season_name === '2025/26' && e.category_id === 'cat-demo-a-25-u9'
+      )
+    );
+
+    assert.equal(planHist.status, 200);
+    assert.ok(planHist.json.plans.some((p: { id: string }) => p.id === 'plan-demo-1'));
+
+    assert.equal(matchHist.status, 200);
+    assert.ok(
+      matchHist.json.history.some(
+        (m: { id: string; season_name: string; category_id: string }) =>
+          m.id === 'mapp-demo-1' && m.season_name === '2025/26' && m.category_id === 'cat-demo-a-25-u9'
+      )
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('19. Phase 4 Parent Portal RBAC, child ownership, and admin linking', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [parentLogin, adminLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'roditelj@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    assert.equal(parentLogin.status, 200);
+    assert.equal(parentLogin.json.user.role, UserRole.PARENT);
+    const parentToken = parentLogin.json.token as string;
+    const adminToken = adminLogin.json.token as string;
+
+    // Parent dashboard exposes linked_children_count
+    const dash = await api(ctx.baseUrl, '/api/dashboard', { token: parentToken });
+    assert.equal(dash.status, 200);
+    assert.equal(dash.json.linked_children_count, 1);
+
+    // Parent sees ONLY linked child (player-demo-3) and internal coach notes are omitted
+    const childrenRes = await api(ctx.baseUrl, '/api/parent/children', { token: parentToken });
+    assert.equal(childrenRes.status, 200);
+    assert.equal(childrenRes.json.children.length, 1);
+    assert.equal(childrenRes.json.children[0].player.id, 'player-demo-3');
+    assert.equal('notes' in childrenRes.json.children[0].player, false);
+    assert.ok(childrenRes.json.children[0].attendance.history.length >= 2);
+    assert.ok(childrenRes.json.children[0].evaluations.length >= 2);
+    assert.ok(childrenRes.json.children[0].development_plans.length >= 1);
+    assert.ok(childrenRes.json.children[0].matches.history.length >= 2);
+
+    // Parent can fetch linked child detail endpoints (with internal player.notes scrubbed)
+    const linkedDetail = await api(ctx.baseUrl, '/api/players/player-demo-3', { token: parentToken });
+    assert.equal(linkedDetail.status, 200);
+    assert.equal(linkedDetail.json.player.notes, '');
+
+    // Parent CANNOT access unlinked child even in the same school (player-demo-1)
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/parent/children/player-demo-1', { token: parentToken })).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/players/player-demo-1', { token: parentToken })).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/players/player-demo-1/attendance', { token: parentToken })).status,
+      403
+    );
+
+    // Parent CANNOT access academy-wide lists, analytics, reports, or mutations
+    assert.equal((await api(ctx.baseUrl, '/api/players', { token: parentToken })).status, 403);
+    assert.equal((await api(ctx.baseUrl, '/api/analytics', { token: parentToken })).status, 403);
+    assert.equal((await api(ctx.baseUrl, '/api/reports/preview', { token: parentToken })).status, 403);
+    assert.equal(
+      (
+        await api(ctx.baseUrl, '/api/players/player-demo-3', {
+          method: 'PATCH',
+          token: parentToken,
+          body: { first_name: 'Hacked' },
+        })
+      ).status,
+      403
+    );
+
+    // School Admin cannot link a cross-school player to School A parent
+    const crossLinkAttempt = await api(ctx.baseUrl, '/api/users/user-demo-parent-a', {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        linked_player_ids: ['player-demo-3', 'player-demo-b-1'],
+      },
+    });
+    assert.equal(crossLinkAttempt.status, 403);
+
+    // School Admin can link a second same-school child (player-demo-4)
+    const validLinkUpdate = await api(ctx.baseUrl, '/api/users/user-demo-parent-a', {
+      method: 'PATCH',
+      token: adminToken,
+      body: {
+        linked_player_ids: ['player-demo-3', 'player-demo-4'],
+      },
+    });
+    assert.equal(validLinkUpdate.status, 200);
+    assert.equal(validLinkUpdate.json.user.linked_players.length, 2);
+
+    const updatedChildren = await api(ctx.baseUrl, '/api/parent/children', { token: parentToken });
+    assert.equal(updatedChildren.status, 200);
+    assert.equal(updatedChildren.json.children.length, 2);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('20. Phase 4 Parent cross-tenant isolation between School A and School B', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [parentALogin, parentBLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'roditelj@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'roditelj@demo-jug.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const tokenA = parentALogin.json.token as string;
+    const tokenB = parentBLogin.json.token as string;
+
+    // School A parent blocked from School B child
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/parent/children/player-demo-b-1', { token: tokenA })).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/players/player-demo-b-1', { token: tokenA })).status,
+      403
+    );
+
+    // School B parent sees only School B child and is blocked from School A child
+    const childrenB = await api(ctx.baseUrl, '/api/parent/children', { token: tokenB });
+    assert.equal(childrenB.status, 200);
+    assert.equal(childrenB.json.children.length, 1);
+    assert.equal(childrenB.json.children[0].player.id, 'player-demo-b-1');
+
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/parent/children/player-demo-3', { token: tokenB })).status,
+      403
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('21. Phase 4 Analytics aggregation, coach category scoping, and tenant isolation', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [adminLogin, headLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+
+    const adminToken = adminLogin.json.token as string;
+    const headToken = headLogin.json.token as string;
+
+    // Admin sees all School A categories including U13
+    const adminAnalytics = await api(ctx.baseUrl, '/api/analytics', { token: adminToken });
+    assert.equal(adminAnalytics.status, 200);
+    assert.ok(adminAnalytics.json.analytics.summary.active_players >= 4);
+    assert.ok(adminAnalytics.json.analytics.summary.evaluation_count >= 3);
+    assert.ok(
+      adminAnalytics.json.analytics.category_breakdown.some(
+        (c: { category_id: string }) => c.category_id === 'cat-demo-a-26-u13'
+      )
+    );
+
+    // Head coach Ivan sees ONLY assigned categories (U9, U11) and NOT U13
+    const coachAnalytics = await api(ctx.baseUrl, '/api/analytics', { token: headToken });
+    assert.equal(coachAnalytics.status, 200);
+    assert.ok(
+      coachAnalytics.json.analytics.category_breakdown.every(
+        (c: { category_id: string }) => c.category_id !== 'cat-demo-a-26-u13'
+      )
+    );
+
+    // Coach cannot filter analytics by unassigned category (U13)
+    const unassignedFilter = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u13', {
+      token: headToken,
+    });
+    assert.equal(unassignedFilter.status, 403);
+
+    // Cross-school analytics access blocked
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/analytics?schoolId=school-demo-b', { token: adminToken })).status,
+      403
+    );
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-b-26-u15', { token: adminToken })).status,
+      403
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('22. Phase 4 Reports preview, CSV formula-injection neutralization, and cross-school protection', async () => {
+  const ctx = await startTestServer();
+  try {
+    const adminLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'admin@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    const token = adminLogin.json.token as string;
+
+    // Create a player with formula-like prefix to verify CSV formula neutralization
+    const formulaPlayer = await api(ctx.baseUrl, '/api/players', {
+      method: 'POST',
+      token,
+      body: {
+        first_name: '=CMD("calc")',
+        last_name: 'Sigurnost',
+        date_of_birth: '2015-04-04',
+        gender: PlayerGender.M,
+        category_id: 'cat-demo-a-26-u11',
+        position: PlayerPosition.MF,
+        dominant_foot: DominantFoot.RIGHT,
+        joined_date: '2026-09-01',
+        status: PlayerStatus.ACTIVE,
+      },
+    });
+    assert.equal(formulaPlayer.status, 201);
+
+    // All 4 report types render previews cleanly
+    for (const type of [
+      ReportType.ATTENDANCE,
+      ReportType.PERFORMANCE,
+      ReportType.MATCHES,
+      ReportType.ROSTER,
+    ]) {
+      const preview = await api(ctx.baseUrl, `/api/reports/preview?type=${type}&lang=hr`, { token });
+      assert.equal(preview.status, 200);
+      assert.ok(preview.json.report.columns.length >= 5);
+      assert.ok(preview.json.report.rows.length >= 1);
+    }
+
+    // CSV download includes UTF-8 BOM and prefixes formula values with single quote
+    const csvRes = await fetch(`${ctx.baseUrl}/api/reports/csv?type=roster&lang=hr`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(csvRes.status, 200);
+    const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
+    assert.deepEqual(Array.from(csvBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const csvText = new TextDecoder('utf-8').decode(csvBytes);
+    assert.ok(csvText.includes("'=CMD("));
+
+    // Cross-school report requests return 403
+    assert.equal(
+      (await api(ctx.baseUrl, '/api/reports/preview?type=roster&schoolId=school-demo-b', { token })).status,
+      403
+    );
+    const crossCsv = await fetch(
+      `${ctx.baseUrl}/api/reports/csv?type=roster&categoryId=cat-demo-b-26-u15`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    assert.equal(crossCsv.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('23. Structured evaluation praises & warnings weighting, clamping, validation, analytics & report integration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const headLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(headLogin.status, 200);
+    const headToken = headLogin.json.token as string;
+
+    // 1. Positive remarks (+0.4) & server ignores forged overall_rating/comment_adjustment
+    const posEval = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-16',
+        period_label: 'Pohvale test',
+        technical_rating: 5,
+        tactical_rating: 4,
+        physical_rating: 4,
+        mental_rating: 4,
+        remark_tags: [
+          EvaluationRemarkCode.WORK_ETHIC,
+          EvaluationRemarkCode.TEAM_PLAY,
+          EvaluationRemarkCode.WORK_ETHIC, // duplicate should be deduplicated
+        ],
+        overall_rating: 1.0,
+        base_rating: 1.0,
+        comment_adjustment: -4.0,
+      },
+    });
+    assert.equal(posEval.status, 201);
+    assert.equal(posEval.json.evaluation.base_rating, 4.3);
+    assert.equal(posEval.json.evaluation.comment_adjustment, 0.4);
+    assert.equal(posEval.json.evaluation.overall_rating, 4.7);
+    assert.deepEqual(posEval.json.evaluation.remark_tags, [
+      EvaluationRemarkCode.WORK_ETHIC,
+      EvaluationRemarkCode.TEAM_PLAY,
+    ]);
+    const evalId = posEval.json.evaluation.id as string;
+
+    // 2. PATCH updates remark_tags to negative warnings (-0.4) -> 4.3 - 0.4 = 3.9
+    const patchNeg = await api(ctx.baseUrl, `/api/evaluations/${evalId}`, {
+      method: 'PATCH',
+      token: headToken,
+      body: {
+        remark_tags: [
+          EvaluationRemarkCode.LACK_OF_FOCUS,
+          EvaluationRemarkCode.ATTITUDE_DISCIPLINE,
+        ],
+      },
+    });
+    assert.equal(patchNeg.status, 200);
+    assert.equal(patchNeg.json.evaluation.base_rating, 4.3);
+    assert.equal(patchNeg.json.evaluation.comment_adjustment, -0.4);
+    assert.equal(patchNeg.json.evaluation.overall_rating, 3.9);
+
+    // 3. Clamping lower bound (1.0) and upper bound (5.0)
+    const minClamp = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-17',
+        period_label: 'Donja granica',
+        technical_rating: 1,
+        tactical_rating: 1,
+        physical_rating: 1,
+        mental_rating: 1,
+        remark_tags: [EvaluationRemarkCode.EFFORT_DROP],
+      },
+    });
+    assert.equal(minClamp.status, 201);
+    assert.equal(minClamp.json.evaluation.base_rating, 1.0);
+    assert.equal(minClamp.json.evaluation.comment_adjustment, -0.2);
+    assert.equal(minClamp.json.evaluation.overall_rating, 1.0);
+
+    const maxClamp = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-18',
+        period_label: 'Gornja granica',
+        technical_rating: 5,
+        tactical_rating: 5,
+        physical_rating: 5,
+        mental_rating: 5,
+        remark_tags: [EvaluationRemarkCode.GAME_IMPACT],
+      },
+    });
+    assert.equal(maxClamp.status, 201);
+    assert.equal(maxClamp.json.evaluation.base_rating, 5.0);
+    assert.equal(maxClamp.json.evaluation.comment_adjustment, 0.2);
+    assert.equal(maxClamp.json.evaluation.overall_rating, 5.0);
+
+    // 4. Invalid remark_tags returns 400
+    const badRemark = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-19',
+        period_label: 'Neispravan kod',
+        technical_rating: 3,
+        tactical_rating: 3,
+        physical_rating: 3,
+        mental_rating: 3,
+        remark_tags: ['INVALID_REMARK'],
+      },
+    });
+    assert.equal(badRemark.status, 400);
+
+    // 5. Analytics aggregates remarks_summary & category counts accurately
+    const analyticsRes = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u11', {
+      token: headToken,
+    });
+    assert.equal(analyticsRes.status, 200);
+    const analytics = analyticsRes.json.analytics;
+    assert.ok(analytics.remarks_summary.total_positive >= 1);
+    assert.ok(analytics.remarks_summary.total_negative >= 3);
+    assert.ok(analytics.remarks_summary.by_code[EvaluationRemarkCode.GAME_IMPACT] >= 1);
+    assert.ok(analytics.remarks_summary.by_code[EvaluationRemarkCode.EFFORT_DROP] >= 1);
+    assert.equal(typeof analytics.remarks_summary.net_adjustment_avg, 'number');
+    assert.ok(analytics.category_breakdown[0].positive_remarks_count >= 1);
+    assert.ok(analytics.category_breakdown[0].negative_remarks_count >= 3);
+
+    // 6. Performance report includes Base, Adjustment, Praises, and Warnings columns
+    const perfReportHr = await api(
+      ctx.baseUrl,
+      '/api/reports/preview?type=performance&categoryId=cat-demo-a-26-u11&lang=hr',
+      { token: headToken }
+    );
+    assert.equal(perfReportHr.status, 200);
+    assert.ok(perfReportHr.json.report.columns.includes('Osnovna'));
+    assert.ok(perfReportHr.json.report.columns.includes('Korekcija'));
+    assert.ok(perfReportHr.json.report.columns.includes('Pohvale'));
+    assert.ok(perfReportHr.json.report.columns.includes('Opomene'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('24. Training attendance performance ratings (1-5), comments, normalization, analytics, parent & report integration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, parentLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'roditelj@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+    assert.equal(headLogin.status, 200);
+    assert.equal(parentLogin.status, 200);
+    const headToken = headLogin.json.token as string;
+    const parentToken = parentLogin.json.token as string;
+
+    // 1. Invalid training_rating rejected with 400
+    for (const invalidRating of [0, 6, 3.5, 'odlican']) {
+      const badRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
+        method: 'POST',
+        token: headToken,
+        body: {
+          entries: [
+            {
+              player_id: 'player-demo-3',
+              status: AttendanceStatus.PRESENT,
+              training_rating: invalidRating,
+              notes: 'Test neispravne ocjene',
+            },
+          ],
+        },
+      });
+      assert.equal(badRes.status, 400);
+    }
+
+    // 2. Record PRESENT with rating 4 + comment, and ABSENT with forged rating 5 (must normalize to null)
+    const saveRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        mark_completed: true,
+        entries: [
+          {
+            player_id: 'player-demo-3',
+            status: AttendanceStatus.PRESENT,
+            training_rating: 4,
+            notes: 'Vrlo aktivan u igri na skraćenom prostoru',
+          },
+          {
+            player_id: 'player-demo-4',
+            status: AttendanceStatus.ABSENT,
+            absence_reason: AbsenceReason.FAMILY,
+            training_rating: 5, // must normalize to null because player was absent
+            notes: 'Obiteljske obveze',
+          },
+        ],
+      },
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.training.attendance_summary.rated_count, 1);
+    assert.equal(saveRes.json.training.attendance_summary.avg_training_rating, 4);
+
+    const matejRoster = saveRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-3'
+    );
+    const jakovRoster = saveRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-4'
+    );
+    assert.equal(matejRoster.record.training_rating, 4);
+    assert.equal(matejRoster.record.notes, 'Vrlo aktivan u igri na skraćenom prostoru');
+    assert.equal(jakovRoster.record.training_rating, null);
+    assert.equal(jakovRoster.record.notes, 'Obiteljske obveze');
+
+    // 3. Player attendance history & summary include rating + comment + avg_training_rating
+    const playerHist = await api(ctx.baseUrl, '/api/players/player-demo-3/attendance', {
+      token: headToken,
+    });
+    assert.equal(playerHist.status, 200);
+    assert.equal(typeof playerHist.json.summary.avg_training_rating, 'number');
+    assert.ok(
+      playerHist.json.history.some(
+        (h: { training_session_id: string; training_rating: number | null; notes: string }) =>
+          h.training_session_id === 'train-demo-a-26-u11-2' &&
+          h.training_rating === 4 &&
+          h.notes === 'Vrlo aktivan u igri na skraćenom prostoru'
+      )
+    );
+
+    // 4. Parent Portal exposes child's training_rating, comment, and avg_training_rating
+    const parentRes = await api(ctx.baseUrl, '/api/parent/children', { token: parentToken });
+    assert.equal(parentRes.status, 200);
+    const matejParent = parentRes.json.children[0];
+    assert.equal(typeof matejParent.attendance.summary.avg_training_rating, 'number');
+    assert.ok(
+      matejParent.attendance.history.some(
+        (h: { training_session_id: string; training_rating: number | null; notes: string }) =>
+          h.training_session_id === 'train-demo-a-26-u11-2' &&
+          h.training_rating === 4 &&
+          h.notes === 'Vrlo aktivan u igri na skraćenom prostoru'
+      )
+    );
+
+    // 5. Analytics & Attendance Report include average training rating
+    const analyticsRes = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u11', {
+      token: headToken,
+    });
+    assert.equal(analyticsRes.status, 200);
+    assert.equal(analyticsRes.json.analytics.attendance_breakdown.avg_training_rating, 4.5);
+    assert.equal(analyticsRes.json.analytics.attendance_breakdown.rated_records, 2);
+    assert.equal(analyticsRes.json.analytics.category_breakdown[0].avg_training_rating, 4.5);
+
+    const attReportHr = await api(
+      ctx.baseUrl,
+      '/api/reports/preview?type=attendance&categoryId=cat-demo-a-26-u11&lang=hr',
+      { token: headToken }
+    );
+    assert.equal(attReportHr.status, 200);
+    assert.ok(attReportHr.json.report.columns.includes('Pros. ocjena treninga'));
+  } finally {
+    await ctx.close();
+  }
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Football Academy Manager",
+  "description": "Multi-tenant platforma za upravljanje nogometnim školama, trenerima, kategorijama, sezonama i igračima.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

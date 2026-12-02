@@ -1,5 +1,5 @@
--- PostgreSQL-compatible reference DDL for Football Academy Manager (Phase 1)
--- Used as the structural blueprint behind the in-memory relational repository layer.
+-- PostgreSQL-compatible reference DDL for Football Academy Manager
+-- Canonical production migrations (including RLS policies) live in /supabase/migrations/.
 
 CREATE TABLE schools (
   id UUID PRIMARY KEY,
@@ -19,11 +19,12 @@ CREATE TABLE schools (
 
 CREATE TABLE users (
   id UUID PRIMARY KEY,
+  auth_user_id UUID UNIQUE,
   school_id UUID NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
   first_name TEXT NOT NULL,
   last_name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
+  password_hash TEXT NOT NULL DEFAULT '',
   role TEXT NOT NULL CHECK (role IN ('SUPERADMIN', 'SCHOOL_ADMIN', 'HEAD_COACH', 'ASSISTANT_COACH', 'PARENT')),
   active BOOLEAN NOT NULL DEFAULT TRUE,
   is_demo BOOLEAN NOT NULL DEFAULT FALSE,

@@ -1,0 +1,508 @@
+import type {
+  AbsenceReason,
+  AnalyticsOverview,
+  AttendanceRosterItem,
+  AttendanceStatus,
+  Category,
+  CategoryWithDetails,
+  CoachAssignmentRole,
+  DashboardSummary,
+  DevelopmentFocus,
+  DevelopmentPlan,
+  DevelopmentPlanStatus,
+  DevelopmentPlanWithDetails,
+  DominantFoot,
+  EvaluationRemarkCode,
+  MatchRosterItem,
+  MatchSession,
+  MatchSessionWithDetails,
+  MatchStatus,
+  ParentChildProfile,
+  Player,
+  PlayerAttendanceHistoryItem,
+  PlayerEvaluation,
+  PlayerEvaluationWithDetails,
+  PlayerGender,
+  PlayerMatchHistoryItem,
+  PlayerPosition,
+  PlayerStatus,
+  PlayerWithDetails,
+  PublicUser,
+  ReportPreview,
+  ReportType,
+  School,
+  Season,
+  TrainingFocus,
+  TrainingSession,
+  TrainingSessionWithDetails,
+  TrainingStatus,
+  User,
+  UserRole,
+} from '../../shared/types.ts';
+
+export class RepositoryError extends Error {
+  public readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface SchoolWithCounts extends School {
+  user_count: number;
+  player_count: number;
+  category_count: number;
+}
+
+export interface CreateSchoolInput {
+  name: string;
+  short_name: string;
+  address: string;
+  city: string;
+  country: string;
+  contact_email: string;
+  phone: string;
+  initial_admin?: {
+    first_name: string;
+    last_name: string;
+    email: string;
+    password_hash: string;
+  };
+}
+
+export interface UpdateSchoolInput {
+  name?: string;
+  short_name?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  contact_email?: string;
+  phone?: string;
+}
+
+export interface CreateUserInput {
+  school_id: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  password_hash: string;
+  role: UserRole;
+  active: boolean;
+  category_assignments?: Array<{ category_id: string; assignment_role: CoachAssignmentRole }>;
+  linked_player_ids?: string[];
+}
+
+export interface UpdateUserInput {
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  role?: UserRole;
+  active?: boolean;
+  password_hash?: string;
+  category_assignments?: Array<{ category_id: string; assignment_role: CoachAssignmentRole }>;
+  linked_player_ids?: string[];
+}
+
+export interface CreateSeasonInput {
+  school_id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  is_current: boolean;
+}
+
+export interface UpdateSeasonInput {
+  name?: string;
+  active?: boolean;
+  is_current?: boolean;
+}
+
+export interface CreateCategoryInput {
+  school_id: string;
+  season_id: string;
+  name: string;
+  age_group: string;
+  active: boolean;
+  head_coach_id: string | null;
+  assistant_coach_ids: string[];
+}
+
+export interface UpdateCategoryInput {
+  name?: string;
+  age_group?: string;
+  season_id?: string;
+  active?: boolean;
+  head_coach_id?: string | null;
+  assistant_coach_ids?: string[];
+}
+
+export interface CreatePlayerInput {
+  school_id: string;
+  category_id: string;
+  season_id: string;
+  category_name: string;
+  first_name: string;
+  last_name: string;
+  date_of_birth: string;
+  gender: PlayerGender;
+  position: PlayerPosition;
+  dominant_foot: DominantFoot;
+  joined_date: string;
+  status: PlayerStatus;
+  notes: string;
+}
+
+export interface UpdatePlayerInput {
+  first_name?: string;
+  last_name?: string;
+  date_of_birth?: string;
+  gender?: PlayerGender;
+  position?: PlayerPosition;
+  dominant_foot?: DominantFoot;
+  joined_date?: string;
+  status?: PlayerStatus;
+  notes?: string;
+}
+
+export interface ChangePlayerCategoryInput {
+  new_category_id: string;
+  effective_date: string;
+  notes?: string;
+}
+
+export interface CreateTrainingInput {
+  school_id: string;
+  category_id: string;
+  season_id: string;
+  coach_id: string;
+  title: string;
+  session_date: string;
+  start_time: string;
+  end_time: string;
+  location: string;
+  focus_area: TrainingFocus;
+  status: TrainingStatus;
+  notes: string;
+}
+
+export interface UpdateTrainingInput {
+  title?: string;
+  session_date?: string;
+  start_time?: string;
+  end_time?: string;
+  location?: string;
+  focus_area?: TrainingFocus;
+  status?: TrainingStatus;
+  notes?: string;
+}
+
+export interface UpsertAttendanceEntry {
+  player_id: string;
+  status: AttendanceStatus;
+  absence_reason: AbsenceReason;
+  training_rating: number | null;
+  notes: string;
+}
+
+export interface UpsertAttendanceInput {
+  recorded_by_user_id: string;
+  entries: UpsertAttendanceEntry[];
+  mark_completed: boolean;
+}
+
+export interface CreateEvaluationInput {
+  school_id: string;
+  player_id: string;
+  category_id: string;
+  season_id: string;
+  evaluator_user_id: string;
+  evaluation_date: string;
+  period_label: string;
+  technical_rating: number;
+  tactical_rating: number;
+  physical_rating: number;
+  mental_rating: number;
+  base_rating: number;
+  comment_adjustment: number;
+  remark_tags: EvaluationRemarkCode[];
+  overall_rating: number;
+  strengths: string;
+  improvement_areas: string;
+  notes: string;
+}
+
+export interface UpdateEvaluationInput {
+  evaluation_date?: string;
+  period_label?: string;
+  technical_rating?: number;
+  tactical_rating?: number;
+  physical_rating?: number;
+  mental_rating?: number;
+  remark_tags?: EvaluationRemarkCode[];
+  strengths?: string;
+  improvement_areas?: string;
+  notes?: string;
+  recomputeScores: (
+    technical: number,
+    tactical: number,
+    physical: number,
+    mental: number,
+    remarkTags: EvaluationRemarkCode[]
+  ) => { base_rating: number; comment_adjustment: number; overall_rating: number };
+}
+
+export interface CreateDevelopmentPlanInput {
+  school_id: string;
+  player_id: string;
+  category_id: string;
+  season_id: string;
+  created_by_user_id: string;
+  title: string;
+  focus_area: DevelopmentFocus;
+  target_date: string;
+  status: DevelopmentPlanStatus;
+  progress_percent: number;
+  goal_description: string;
+  action_steps: string;
+  coach_feedback: string;
+}
+
+export interface UpdateDevelopmentPlanInput {
+  title?: string;
+  focus_area?: DevelopmentFocus;
+  target_date?: string;
+  status?: DevelopmentPlanStatus;
+  progress_percent?: number;
+  goal_description?: string;
+  action_steps?: string;
+  coach_feedback?: string;
+}
+
+export interface CreateMatchInput {
+  school_id: string;
+  category_id: string;
+  season_id: string;
+  coach_id: string;
+  opponent: string;
+  competition: string;
+  match_date: string;
+  kickoff_time: string;
+  location: string;
+  is_home: boolean;
+  status: MatchStatus;
+  goals_for: number | null;
+  goals_against: number | null;
+  notes: string;
+}
+
+export interface UpdateMatchInput {
+  opponent?: string;
+  competition?: string;
+  match_date?: string;
+  kickoff_time?: string;
+  location?: string;
+  is_home?: boolean;
+  status?: MatchStatus;
+  goals_for?: number | null;
+  goals_against?: number | null;
+  notes?: string;
+}
+
+export interface UpsertMatchAppearanceEntry {
+  player_id: string;
+  played: boolean;
+  started: boolean;
+  minutes_played: number;
+  goals: number;
+  assists: number;
+  yellow_cards: number;
+  red_cards: number;
+  notes: string;
+}
+
+export interface UpsertMatchAppearancesInput {
+  recorded_by_user_id: string;
+  entries: UpsertMatchAppearanceEntry[];
+  goals_for?: number;
+  goals_against?: number;
+  mark_completed: boolean;
+}
+
+export interface AcademyRepository {
+  // Health / readiness
+  ping(): Promise<boolean>;
+
+  // Auth & security helpers
+  isTokenRevoked(jti: string): Promise<boolean>;
+  revokeToken(jti: string): Promise<void>;
+  findUserById(userId: string): Promise<User | null>;
+  findUserByEmail(email: string): Promise<User | null>;
+  toPublicUser(user: User, includeAssignments?: boolean): Promise<PublicUser>;
+  getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>>;
+  getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>>;
+
+  // Dashboard
+  getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary>;
+
+  // Schools
+  hasSchool(schoolId: string): Promise<boolean>;
+  getSchoolById(schoolId: string): Promise<School | null>;
+  listSchoolsWithCounts(): Promise<SchoolWithCounts[]>;
+  createSchoolWithDefaults(
+    input: CreateSchoolInput
+  ): Promise<{ school: School; initial_admin: PublicUser | null }>;
+  updateSchoolStatus(schoolId: string, active: boolean): Promise<School | null>;
+  updateSchoolProfile(schoolId: string, patch: UpdateSchoolInput): Promise<School | null>;
+  updateSchoolLogo(schoolId: string, logo: string | null): Promise<School | null>;
+
+  // Users
+  listUsers(schoolId?: string): Promise<PublicUser[]>;
+  createUser(input: CreateUserInput): Promise<PublicUser>;
+  updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null>;
+
+  // Seasons
+  listSeasons(schoolId: string): Promise<Season[]>;
+  getSeasonById(seasonId: string): Promise<Season | null>;
+  findSeasonByName(schoolId: string, name: string): Promise<Season | null>;
+  createSeason(input: CreateSeasonInput): Promise<Season>;
+  updateSeason(seasonId: string, patch: UpdateSeasonInput): Promise<Season | null>;
+
+  // Categories
+  listCategories(
+    schoolId: string,
+    filters: { seasonId?: string; assignedCatIds: Set<string> | null }
+  ): Promise<CategoryWithDetails[]>;
+  getCategoryById(categoryId: string): Promise<Category | null>;
+  getCategoryDetailsById(categoryId: string): Promise<CategoryWithDetails | null>;
+  createCategory(input: CreateCategoryInput): Promise<CategoryWithDetails>;
+  updateCategory(categoryId: string, patch: UpdateCategoryInput): Promise<CategoryWithDetails | null>;
+
+  // Players
+  listPlayers(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<PlayerWithDetails[]>;
+  getPlayerById(playerId: string): Promise<Player | null>;
+  getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null>;
+  createPlayer(input: CreatePlayerInput): Promise<PlayerWithDetails>;
+  updatePlayer(playerId: string, patch: UpdatePlayerInput): Promise<PlayerWithDetails | null>;
+  changePlayerCategory(
+    playerId: string,
+    input: ChangePlayerCategoryInput
+  ): Promise<PlayerWithDetails | null>;
+
+  // Trainings & Attendance
+  getPlayerAttendanceHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerAttendanceHistoryItem[]>;
+  listTrainings(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<TrainingSessionWithDetails[]>;
+  getTrainingById(trainingId: string): Promise<TrainingSession | null>;
+  getTrainingDetailsById(trainingId: string): Promise<TrainingSessionWithDetails | null>;
+  createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails>;
+  updateTraining(trainingId: string, patch: UpdateTrainingInput): Promise<TrainingSessionWithDetails | null>;
+  getTrainingAttendance(
+    trainingId: string
+  ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null>;
+  upsertTrainingAttendance(
+    trainingId: string,
+    input: UpsertAttendanceInput
+  ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null>;
+
+  // Evaluations
+  listPlayerEvaluations(playerId: string, schoolId: string): Promise<PlayerEvaluationWithDetails[]>;
+  listEvaluations(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      playerId?: string;
+    }
+  ): Promise<PlayerEvaluationWithDetails[]>;
+  getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null>;
+  createEvaluation(input: CreateEvaluationInput): Promise<PlayerEvaluationWithDetails>;
+  updateEvaluation(
+    evaluationId: string,
+    patch: UpdateEvaluationInput
+  ): Promise<PlayerEvaluationWithDetails | null>;
+
+  // Development Plans
+  listPlayerDevelopmentPlans(playerId: string, schoolId: string): Promise<DevelopmentPlanWithDetails[]>;
+  listDevelopmentPlans(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      playerId?: string;
+      status?: string;
+    }
+  ): Promise<DevelopmentPlanWithDetails[]>;
+  getDevelopmentPlanById(planId: string): Promise<DevelopmentPlan | null>;
+  createDevelopmentPlan(input: CreateDevelopmentPlanInput): Promise<DevelopmentPlanWithDetails>;
+  updateDevelopmentPlan(
+    planId: string,
+    patch: UpdateDevelopmentPlanInput
+  ): Promise<DevelopmentPlanWithDetails | null>;
+
+  // Matches & Appearances
+  getPlayerMatchHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerMatchHistoryItem[]>;
+  listMatches(
+    schoolId: string,
+    filters: {
+      assignedCatIds: Set<string> | null;
+      categoryId?: string;
+      seasonId?: string;
+      status?: string;
+    }
+  ): Promise<MatchSessionWithDetails[]>;
+  getMatchById(matchId: string): Promise<MatchSession | null>;
+  getMatchDetailsById(matchId: string): Promise<MatchSessionWithDetails | null>;
+  createMatch(input: CreateMatchInput): Promise<MatchSessionWithDetails>;
+  updateMatch(matchId: string, patch: UpdateMatchInput): Promise<MatchSessionWithDetails | null>;
+  getMatchAppearances(
+    matchId: string
+  ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null>;
+  upsertMatchAppearances(
+    matchId: string,
+    input: UpsertMatchAppearancesInput
+  ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null>;
+
+  // Analytics, Reports & Parent Portal
+  getAnalyticsOverview(
+    schoolId: string,
+    opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
+  ): Promise<AnalyticsOverview>;
+  buildReportPreview(
+    schoolId: string,
+    opts: {
+      type: ReportType;
+      language: 'hr' | 'en';
+      assignedCatIds: Set<string> | null;
+      seasonId?: string;
+      categoryId?: string;
+    }
+  ): Promise<ReportPreview>;
+  getParentChildrenProfiles(parentUserId: string, schoolId: string): Promise<ParentChildProfile[]>;
+  getParentChildProfileByPlayerId(playerId: string): Promise<ParentChildProfile | null>;
+}
