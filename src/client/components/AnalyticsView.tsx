@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, BarChart3, ClipboardCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import {
   AbsenceReason,
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkCode,
+  EvaluationRemarkSentiment,
   type AnalyticsOverview,
   type CategoryWithDetails,
   type Season,
@@ -103,6 +106,8 @@ export function AnalyticsView() {
     : [];
 
   const totalAtt = analytics?.attendance_breakdown.total_records ?? 0;
+  const allRemarkCodes = Object.values(EvaluationRemarkCode) as EvaluationRemarkCode[];
+  const netAdj = analytics?.remarks_summary.net_adjustment_avg ?? null;
 
   return (
     <div className="space-y-6">
@@ -257,7 +262,15 @@ export function AnalyticsView() {
                   <TrendingUp className="w-4 h-4 text-[#0B1D39]" />
                   <span>{t.analytics.attendanceBreakdownTitle}</span>
                 </h3>
-                <span className="text-xs font-mono tabular-nums text-slate-500">n={totalAtt}</span>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  n={totalAtt}
+                  {analytics.attendance_breakdown.avg_training_rating !== null && (
+                    <span className="ml-2 font-semibold text-[#16A34A]">
+                      · {t.attendance.avgTrainingRating}:{' '}
+                      {analytics.attendance_breakdown.avg_training_rating.toFixed(1)}/5
+                    </span>
+                  )}
+                </span>
               </div>
 
               {totalAtt > 0 && (
@@ -331,6 +344,53 @@ export function AnalyticsView() {
             </div>
           </div>
 
+          {/* Coach Praises & Warnings Summary */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">{t.analytics.remarksTitle}</h3>
+              <div className="flex flex-wrap items-center gap-4 text-xs font-mono tabular-nums">
+                <span className="text-[#16A34A] font-semibold">
+                  {t.analytics.positiveRemarks}: {analytics.remarks_summary.total_positive}
+                </span>
+                <span className="text-red-600 font-semibold">
+                  {t.analytics.negativeRemarks}: {analytics.remarks_summary.total_negative}
+                </span>
+                <span className="text-slate-700 font-semibold">
+                  {t.analytics.netAdjustment}:{' '}
+                  {netAdj !== null ? `${netAdj > 0 ? '+' : ''}${netAdj.toFixed(2)}` : '—'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              {allRemarkCodes.map((code) => {
+                const meta = EVALUATION_REMARK_CATALOG[code];
+                const isPositive = meta.sentiment === EvaluationRemarkSentiment.POSITIVE;
+                const count = analytics.remarks_summary.by_code[code] ?? 0;
+                return (
+                  <div
+                    key={code}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-slate-800 font-medium truncate">{t.performance.remarks[code]}</p>
+                      <p
+                        className={`text-[11px] font-mono tabular-nums font-semibold ${
+                          isPositive ? 'text-[#16A34A]' : 'text-red-600'
+                        }`}
+                      >
+                        {isPositive ? '+0.2' : '-0.2'}
+                      </p>
+                    </div>
+                    <span className="font-mono tabular-nums font-bold text-sm text-slate-900 shrink-0">
+                      {count}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Category Comparison Table */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200">
@@ -349,10 +409,12 @@ export function AnalyticsView() {
                         <th className="py-3 px-4 text-right">{t.analytics.playersCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.trainingsCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.attendanceCol}</th>
+                        <th className="py-3 px-4 text-right">{t.analytics.trainingRatingCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.matchesCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.recordCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.goalsCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.ratingCol}</th>
+                        <th className="py-3 px-4 text-right">{t.analytics.remarksCol}</th>
                         <th className="py-3 px-4 text-right">{t.analytics.plansCol}</th>
                       </tr>
                     </thead>
@@ -374,6 +436,9 @@ export function AnalyticsView() {
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#16A34A]">
                             {cat.attendance_rate !== null ? `${cat.attendance_rate}%` : '—'}
                           </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#0B1D39]">
+                            {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(1)}/5` : '—'}
+                          </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                             {cat.completed_match_count}/{cat.match_count}
                           </td>
@@ -385,6 +450,15 @@ export function AnalyticsView() {
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                             {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating}/5` : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            <span className="text-[#16A34A] font-semibold">
+                              +{cat.positive_remarks_count}
+                            </span>{' '}
+                            /{' '}
+                            <span className="text-red-600 font-semibold">
+                              -{cat.negative_remarks_count}
+                            </span>
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                             {cat.active_plans_count}/{cat.achieved_plans_count}
@@ -412,8 +486,15 @@ export function AnalyticsView() {
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 font-mono tabular-nums">
                         <span>{t.analytics.playersCol}: {cat.player_count}</span>
+                        <span>
+                          {t.analytics.trainingRatingCol}:{' '}
+                          {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(1)}/5` : '—'}
+                        </span>
                         <span>{t.analytics.recordCol}: {cat.wins}-{cat.draws}-{cat.losses}</span>
                         <span>{t.analytics.ratingCol}: {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating}/5` : '—'}</span>
+                        <span>
+                          {t.analytics.remarksCol}: +{cat.positive_remarks_count} / -{cat.negative_remarks_count}
+                        </span>
                         <span>{t.analytics.plansCol}: {cat.active_plans_count}/{cat.achieved_plans_count}</span>
                       </div>
                     </div>

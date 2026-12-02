@@ -14,6 +14,7 @@ import { apiRequest } from '../lib/api.ts';
 interface DraftAttendanceEntry {
   status: AttendanceStatus | null;
   absence_reason: AbsenceReason;
+  training_rating: number | null;
   notes: string;
 }
 
@@ -93,6 +94,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
           initialDrafts[item.player_id] = {
             status: item.record?.status ?? null,
             absence_reason: item.record?.absence_reason ?? AbsenceReason.NONE,
+            training_rating: item.record?.training_rating ?? null,
             notes: item.record?.notes ?? '',
           };
         }
@@ -122,6 +124,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
       const current = prev[playerId] ?? {
         status: null,
         absence_reason: AbsenceReason.NONE,
+        training_rating: null,
         notes: '',
       };
       const nextStatus = patch.status !== undefined ? patch.status : current.status;
@@ -135,11 +138,18 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
         nextReason = AbsenceReason.OTHER;
       }
 
+      const nextRating = isAbsentOrExcused
+        ? null
+        : patch.training_rating !== undefined
+          ? patch.training_rating
+          : current.training_rating;
+
       return {
         ...prev,
         [playerId]: {
           status: nextStatus,
           absence_reason: nextReason,
+          training_rating: nextRating,
           notes: patch.notes !== undefined ? patch.notes : current.notes,
         },
       };
@@ -155,6 +165,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
         next[item.player_id] = {
           status: AttendanceStatus.PRESENT,
           absence_reason: AbsenceReason.NONE,
+          training_rating: existing?.training_rating ?? null,
           notes: existing?.notes ?? '',
         };
       }
@@ -168,6 +179,8 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
     let late = 0;
     let excused = 0;
     let absent = 0;
+    let rated = 0;
+    let ratingSum = 0;
     for (const item of roster) {
       const d = drafts[item.player_id];
       if (!d?.status) continue;
@@ -176,8 +189,21 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
       else if (d.status === AttendanceStatus.LATE) late += 1;
       else if (d.status === AttendanceStatus.EXCUSED) excused += 1;
       else if (d.status === AttendanceStatus.ABSENT) absent += 1;
+      if (d.training_rating !== null) {
+        rated += 1;
+        ratingSum += d.training_rating;
+      }
     }
-    return { total: roster.length, recorded, present, late, excused, absent };
+    return {
+      total: roster.length,
+      recorded,
+      present,
+      late,
+      excused,
+      absent,
+      rated,
+      avgRating: rated > 0 ? Number((ratingSum / rated).toFixed(1)) : null,
+    };
   }, [roster, drafts]);
 
   const handleSave = async (markCompleted: boolean) => {
@@ -190,6 +216,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
           player_id: item.player_id,
           status: d.status,
           absence_reason: d.absence_reason,
+          training_rating: d.training_rating,
           notes: d.notes,
         };
       })
@@ -225,6 +252,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
         refreshedDrafts[item.player_id] = {
           status: item.record?.status ?? null,
           absence_reason: item.record?.absence_reason ?? AbsenceReason.NONE,
+          training_rating: item.record?.training_rating ?? null,
           notes: item.record?.notes ?? '',
         };
       }
@@ -337,6 +365,11 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
                 <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
                   <Users className="w-3.5 h-3.5 text-slate-400" />
                   {draftStats.recorded}/{draftStats.total}
+                  {draftStats.avgRating !== null && (
+                    <span className="ml-2 text-[#16A34A]">
+                      · {t.attendance.avgTrainingRating}: {draftStats.avgRating.toFixed(1)}/5
+                    </span>
+                  )}
                 </span>
                 <span className="block text-[11px] text-slate-500 mt-0.5">
                   {t.attendance.statuses.present}: {draftStats.present} · {t.attendance.statuses.late}:{' '}
@@ -368,13 +401,17 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
                 const draft = drafts[item.player_id] ?? {
                   status: null,
                   absence_reason: AbsenceReason.NONE,
+                  training_rating: null,
                   notes: '',
                 };
+                const isParticipated =
+                  draft.status === AttendanceStatus.PRESENT ||
+                  draft.status === AttendanceStatus.LATE;
                 const needsReason =
                   draft.status === AttendanceStatus.ABSENT ||
                   draft.status === AttendanceStatus.EXCUSED;
-                const showNoteInput =
-                  needsReason || draft.status === AttendanceStatus.LATE || Boolean(draft.notes);
+                const showDetailsRow =
+                  draft.status !== null || Boolean(draft.notes) || draft.training_rating !== null;
 
                 return (
                   <div key={item.player_id} className="p-4 sm:p-5 space-y-3">
@@ -414,8 +451,51 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
                       </div>
                     </div>
 
-                    {(needsReason || showNoteInput) && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {showDetailsRow && (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+                        {isParticipated && (
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                {t.attendance.trainingRating}
+                              </label>
+                              <span className="text-[11px] font-medium text-slate-500">
+                                {draft.training_rating
+                                  ? `${draft.training_rating}/5 · ${
+                                      t.attendance.ratingScale[
+                                        draft.training_rating as 1 | 2 | 3 | 4 | 5
+                                      ]
+                                    }`
+                                  : t.attendance.notRated}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-5 gap-1.5">
+                              {[1, 2, 3, 4, 5].map((score) => {
+                                const isSelected = draft.training_rating === score;
+                                return (
+                                  <button
+                                    key={score}
+                                    type="button"
+                                    disabled={!canRecord}
+                                    onClick={() =>
+                                      updatePlayerDraft(item.player_id, {
+                                        training_rating: isSelected ? null : score,
+                                      })
+                                    }
+                                    className={`min-h-[44px] rounded-lg text-sm font-bold font-mono tabular-nums transition-colors cursor-pointer disabled:opacity-60 ${
+                                      isSelected
+                                        ? 'bg-[#0B1D39] text-white border border-[#0B1D39]'
+                                        : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {score}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
                         {needsReason && (
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
@@ -441,9 +521,10 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
                             </select>
                           </div>
                         )}
-                        <div className={needsReason ? '' : 'sm:col-span-2'}>
+
+                        <div className={!isParticipated && !needsReason ? 'lg:col-span-2' : ''}>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                            {t.trainings.notes}
+                            {t.attendance.commentLabel}
                           </label>
                           <input
                             disabled={!canRecord}
@@ -451,7 +532,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
                             onChange={(e) =>
                               updatePlayerDraft(item.player_id, { notes: e.target.value })
                             }
-                            placeholder={t.attendance.notePlaceholder}
+                            placeholder={t.attendance.commentPlaceholder}
                             className="w-full min-h-[44px] px-3 py-2 text-xs border border-slate-300 rounded-lg"
                           />
                         </div>

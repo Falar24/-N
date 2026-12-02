@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Edit2, Plus, X } from 'lucide-react';
 import {
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkCode,
+  EvaluationRemarkSentiment,
   UserRole,
   type CategoryWithDetails,
   type PlayerEvaluationWithDetails,
@@ -42,10 +45,59 @@ export function PerformanceView() {
     tactical_rating: 4,
     physical_rating: 4,
     mental_rating: 4,
+    remark_tags: [] as EvaluationRemarkCode[],
     strengths: '',
     improvement_areas: '',
     notes: '',
   });
+
+  const praiseCodes = useMemo(
+    () =>
+      (Object.values(EvaluationRemarkCode) as EvaluationRemarkCode[]).filter(
+        (code) => EVALUATION_REMARK_CATALOG[code].sentiment === EvaluationRemarkSentiment.POSITIVE
+      ),
+    []
+  );
+
+  const warningCodes = useMemo(
+    () =>
+      (Object.values(EvaluationRemarkCode) as EvaluationRemarkCode[]).filter(
+        (code) => EVALUATION_REMARK_CATALOG[code].sentiment === EvaluationRemarkSentiment.NEGATIVE
+      ),
+    []
+  );
+
+  const basePreview = Number(
+    (
+      (form.technical_rating +
+        form.tactical_rating +
+        form.physical_rating +
+        form.mental_rating) /
+      4
+    ).toFixed(1)
+  );
+  const adjustmentPreview = Number(
+    form.remark_tags
+      .reduce((sum, code) => sum + EVALUATION_REMARK_CATALOG[code].weight, 0)
+      .toFixed(1)
+  );
+  const overallPreview = Number(
+    Math.min(5, Math.max(1, basePreview + adjustmentPreview)).toFixed(1)
+  );
+
+  const formatDelta = (delta: number) => `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`;
+
+  const toggleRemarkTag = (code: EvaluationRemarkCode) => {
+    setForm((prev) => {
+      const exists = prev.remark_tags.includes(code);
+      return {
+        ...prev,
+        remark_tags: exists
+          ? prev.remark_tags.filter((item) => item !== code)
+          : [...prev.remark_tags, code],
+      };
+    });
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -118,6 +170,7 @@ export function PerformanceView() {
       tactical_rating: 4,
       physical_rating: 4,
       mental_rating: 4,
+      remark_tags: [],
       strengths: '',
       improvement_areas: '',
       notes: '',
@@ -136,6 +189,7 @@ export function PerformanceView() {
       tactical_rating: ev.tactical_rating,
       physical_rating: ev.physical_rating,
       mental_rating: ev.mental_rating,
+      remark_tags: ev.remark_tags ?? [],
       strengths: ev.strengths,
       improvement_areas: ev.improvement_areas,
       notes: ev.notes,
@@ -159,6 +213,7 @@ export function PerformanceView() {
             tactical_rating: form.tactical_rating,
             physical_rating: form.physical_rating,
             mental_rating: form.mental_rating,
+            remark_tags: form.remark_tags,
             strengths: form.strengths,
             improvement_areas: form.improvement_areas,
             notes: form.notes,
@@ -329,6 +384,30 @@ export function PerformanceView() {
                   </span>
                 </div>
 
+                {(ev.remark_tags ?? []).length > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs pt-0.5">
+                    {(ev.remark_tags ?? []).map((code, idx) => {
+                      const meta = EVALUATION_REMARK_CATALOG[code];
+                      const isPositive = meta?.sentiment === EvaluationRemarkSentiment.POSITIVE;
+                      return (
+                        <React.Fragment key={code}>
+                          {idx > 0 && <span className="text-slate-300">·</span>}
+                          <span
+                            className={`font-medium ${
+                              isPositive ? 'text-[#16A34A]' : 'text-red-600'
+                            }`}
+                          >
+                            <span className="font-mono tabular-nums font-bold">
+                              {isPositive ? '+0.2' : '-0.2'}
+                            </span>{' '}
+                            {t.performance.remarks[code]}
+                          </span>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {(ev.strengths || ev.improvement_areas || ev.notes) && (
                   <div className="text-xs text-slate-600 space-y-1 pt-1">
                     {ev.strengths && (
@@ -366,6 +445,18 @@ export function PerformanceView() {
                   <p className="text-[11px] font-medium text-slate-500">{t.performance.overall}</p>
                   <p className="text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
                     {ev.overall_rating.toFixed(1)}
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                    {ev.comment_adjustment !== 0 && (
+                      <span
+                        className={`ml-1.5 font-semibold ${
+                          ev.comment_adjustment > 0 ? 'text-[#16A34A]' : 'text-red-600'
+                        }`}
+                      >
+                        ({formatDelta(ev.comment_adjustment)})
+                      </span>
+                    )}
                   </p>
                 </div>
 
@@ -469,6 +560,97 @@ export function PerformanceView() {
                 {renderRatingSelector(t.performance.mental, form.mental_rating, (v) =>
                   setForm({ ...form, mental_rating: v })
                 )}
+              </div>
+
+              {/* Structured Coach Praises & Warnings */}
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <div>
+                  <p className="text-xs font-semibold text-[#16A34A] mb-1.5">
+                    {t.performance.praisesTitle}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {praiseCodes.map((code) => {
+                      const active = form.remark_tags.includes(code);
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => toggleRemarkTag(code)}
+                          className={`min-h-[44px] px-3 py-2 rounded-lg text-left text-xs font-medium border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                            active
+                              ? 'bg-emerald-50 border-[#16A34A] text-slate-900'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{t.performance.remarks[code]}</span>
+                          <span className="font-mono tabular-nums font-bold text-[#16A34A] shrink-0">
+                            +0.2
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold text-red-600 mb-1.5">
+                    {t.performance.warningsTitle}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {warningCodes.map((code) => {
+                      const active = form.remark_tags.includes(code);
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => toggleRemarkTag(code)}
+                          className={`min-h-[44px] px-3 py-2 rounded-lg text-left text-xs font-medium border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                            active
+                              ? 'bg-red-50 border-red-500 text-slate-900'
+                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{t.performance.remarks[code]}</span>
+                          <span className="font-mono tabular-nums font-bold text-red-600 shrink-0">
+                            -0.2
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500">{t.performance.remarksHint}</p>
+
+                {/* Live Score Breakdown Preview */}
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 grid grid-cols-3 gap-3 text-center">
+                  <div>
+                    <p className="text-[11px] text-slate-500">{t.performance.baseScore}</p>
+                    <p className="text-base font-bold font-mono tabular-nums text-slate-900">
+                      {basePreview.toFixed(1)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">{t.performance.commentImpact}</p>
+                    <p
+                      className={`text-base font-bold font-mono tabular-nums ${
+                        adjustmentPreview > 0
+                          ? 'text-[#16A34A]'
+                          : adjustmentPreview < 0
+                            ? 'text-red-600'
+                            : 'text-slate-600'
+                      }`}
+                    >
+                      {adjustmentPreview === 0 ? '0.0' : formatDelta(adjustmentPreview)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">{t.performance.overall}</p>
+                    <p className="text-base font-bold font-mono tabular-nums text-[#0B1D39]">
+                      {overallPreview.toFixed(1)} / 5.0
+                    </p>
+                  </div>
+                </div>
               </div>
 
               <div>

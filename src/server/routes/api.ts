@@ -7,6 +7,8 @@ import {
   DevelopmentFocus,
   DevelopmentPlanStatus,
   DominantFoot,
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkCode,
   MatchStatus,
   PlayerGender,
   PlayerPosition,
@@ -49,6 +51,39 @@ const VALID_DEV_FOCUSES = new Set<string>(Object.values(DevelopmentFocus));
 const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus));
 const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
 const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
+const VALID_REMARK_CODES = new Set<string>(Object.values(EvaluationRemarkCode));
+
+function parseRemarkTags(raw: unknown): EvaluationRemarkCode[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  const unique: EvaluationRemarkCode[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !VALID_REMARK_CODES.has(item)) {
+      return null;
+    }
+    const code = item as EvaluationRemarkCode;
+    if (!unique.includes(code)) unique.push(code);
+  }
+  return unique;
+}
+
+function computeEvaluationScores(
+  technical: number,
+  tactical: number,
+  physical: number,
+  mental: number,
+  remarkTags: EvaluationRemarkCode[]
+): { base_rating: number; comment_adjustment: number; overall_rating: number } {
+  const base_rating = Number(((technical + tactical + physical + mental) / 4).toFixed(1));
+  const rawAdj = remarkTags.reduce((sum, code) => sum + EVALUATION_REMARK_CATALOG[code].weight, 0);
+  const comment_adjustment = Number(rawAdj.toFixed(1));
+  const clampedOverall = Math.min(5, Math.max(1, base_rating + comment_adjustment));
+  return {
+    base_rating,
+    comment_adjustment,
+    overall_rating: Number(clampedOverall.toFixed(1)),
+  };
+}
 
 function sanitizeCsvCell(value: string | number): string {
   const raw = String(value ?? '');
@@ -1230,10 +1265,15 @@ export function createApiRouter(store: AcademyDataStore): Router {
     const absent = history.filter((h) => h.status === AttendanceStatus.ABSENT).length;
     const excused = history.filter((h) => h.status === AttendanceStatus.EXCUSED).length;
     const rate = total > 0 ? Math.round(((present + late) / total) * 100) : null;
+    const rated = history.filter((h) => h.training_rating !== null);
+    const avg_training_rating =
+      rated.length > 0
+        ? Number((rated.reduce((s, h) => s + (h.training_rating ?? 0), 0) / rated.length).toFixed(1))
+        : null;
 
     return res.json({
       history,
-      summary: { total, present, late, absent, excused, rate },
+      summary: { total, present, late, absent, excused, rate, avg_training_rating },
     });
   });
 
@@ -1442,6 +1482,16 @@ export function createApiRouter(store: AcademyDataStore): Router {
         if (entry.absence_reason !== undefined && !VALID_ABSENCE_REASONS.has(entry.absence_reason)) {
           return res.status(400).json({ error: 'Invalid absence_reason value' });
         }
+        if (entry.training_rating !== undefined && entry.training_rating !== null) {
+          if (
+            typeof entry.training_rating !== 'number' ||
+            !Number.isInteger(entry.training_rating) ||
+            entry.training_rating < 1 ||
+            entry.training_rating > 5
+          ) {
+            return res.status(400).json({ error: 'training_rating must be an integer between 1 and 5' });
+          }
+        }
       }
 
       const now = new Date().toISOString();
@@ -1453,6 +1503,11 @@ export function createApiRouter(store: AcademyDataStore): Router {
         const absenceReason: AbsenceReason = isAbsentOrExcused
           ? ((entry.absence_reason as AbsenceReason) ?? AbsenceReason.OTHER)
           : AbsenceReason.NONE;
+        const trainingRating: number | null = isAbsentOrExcused
+          ? null
+          : typeof entry.training_rating === 'number'
+            ? entry.training_rating
+            : null;
         const notes = typeof entry.notes === 'string' ? entry.notes.trim() : '';
 
         let existingRecord: AttendanceRecord | undefined;
@@ -1470,6 +1525,7 @@ export function createApiRouter(store: AcademyDataStore): Router {
         if (existingRecord) {
           existingRecord.status = status;
           existingRecord.absence_reason = absenceReason;
+          existingRecord.training_rating = trainingRating;
           existingRecord.notes = notes;
           existingRecord.recorded_by_user_id = callerId;
           existingRecord.updated_at = now;
@@ -1484,6 +1540,7 @@ export function createApiRouter(store: AcademyDataStore): Router {
             season_id: training.season_id,
             status,
             absence_reason: absenceReason,
+            training_rating: trainingRating,
             notes,
             recorded_by_user_id: callerId,
             created_at: now,
@@ -1640,6 +1697,7 @@ export function createApiRouter(store: AcademyDataStore): Router {
         tactical_rating,
         physical_rating,
         mental_rating,
+        remark_tags,
         strengths,
         improvement_areas,
         notes,
@@ -1664,6 +1722,11 @@ export function createApiRouter(store: AcademyDataStore): Router {
         });
       }
 
+      const parsedRemarkTags = parseRemarkTags(remark_tags);
+      if (parsedRemarkTags === null) {
+        return res.status(400).json({ error: 'remark_tags must be an array of valid remark codes' });
+      }
+
       const player = store.players.get(player_id);
       if (!player) {
         return res.status(404).json({ error: 'Player not found' });
@@ -1678,8 +1741,12 @@ export function createApiRouter(store: AcademyDataStore): Router {
         return res.status(404).json({ error: 'Player category not found' });
       }
 
-      const overall = Number(
-        ((technical_rating + tactical_rating + physical_rating + mental_rating) / 4).toFixed(1)
+      const scores = computeEvaluationScores(
+        technical_rating,
+        tactical_rating,
+        physical_rating,
+        mental_rating,
+        parsedRemarkTags
       );
       const now = new Date().toISOString();
       const id = crypto.randomUUID();
@@ -1696,7 +1763,10 @@ export function createApiRouter(store: AcademyDataStore): Router {
         tactical_rating,
         physical_rating,
         mental_rating,
-        overall_rating: overall,
+        base_rating: scores.base_rating,
+        comment_adjustment: scores.comment_adjustment,
+        remark_tags: parsedRemarkTags,
+        overall_rating: scores.overall_rating,
         strengths: typeof strengths === 'string' ? strengths.trim() : '',
         improvement_areas: typeof improvement_areas === 'string' ? improvement_areas.trim() : '',
         notes: typeof notes === 'string' ? notes.trim() : '',
@@ -1741,10 +1811,19 @@ export function createApiRouter(store: AcademyDataStore): Router {
         tactical_rating,
         physical_rating,
         mental_rating,
+        remark_tags,
         strengths,
         improvement_areas,
         notes,
       } = req.body ?? {};
+
+      if (remark_tags !== undefined) {
+        const parsedTags = parseRemarkTags(remark_tags);
+        if (parsedTags === null) {
+          return res.status(400).json({ error: 'remark_tags must be an array of valid remark codes' });
+        }
+        ev.remark_tags = parsedTags;
+      }
 
       if (isValidDateString(evaluation_date)) ev.evaluation_date = evaluation_date;
       if (isNonEmptyString(period_label)) ev.period_label = period_label.trim();
@@ -1756,12 +1835,16 @@ export function createApiRouter(store: AcademyDataStore): Router {
       if (typeof improvement_areas === 'string') ev.improvement_areas = improvement_areas.trim();
       if (typeof notes === 'string') ev.notes = notes.trim();
 
-      ev.overall_rating = Number(
-        (
-          (ev.technical_rating + ev.tactical_rating + ev.physical_rating + ev.mental_rating) /
-          4
-        ).toFixed(1)
+      const scores = computeEvaluationScores(
+        ev.technical_rating,
+        ev.tactical_rating,
+        ev.physical_rating,
+        ev.mental_rating,
+        ev.remark_tags
       );
+      ev.base_rating = scores.base_rating;
+      ev.comment_adjustment = scores.comment_adjustment;
+      ev.overall_rating = scores.overall_rating;
       ev.updated_at = new Date().toISOString();
 
       return res.json({ evaluation: store.getEvaluationWithDetails(ev) });

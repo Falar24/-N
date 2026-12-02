@@ -6,6 +6,9 @@ import {
   DevelopmentFocus,
   DevelopmentPlanStatus,
   DominantFoot,
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkCode,
+  EvaluationRemarkSentiment,
   MatchStatus,
   PlayerGender,
   PlayerPosition,
@@ -274,6 +277,8 @@ export class AcademyDataStore {
     let late = 0;
     let absent = 0;
     let excused = 0;
+    let ratedCount = 0;
+    let ratingSum = 0;
 
     for (const item of roster) {
       if (!item.record) continue;
@@ -282,6 +287,10 @@ export class AcademyDataStore {
       else if (item.record.status === AttendanceStatus.LATE) late += 1;
       else if (item.record.status === AttendanceStatus.ABSENT) absent += 1;
       else if (item.record.status === AttendanceStatus.EXCUSED) excused += 1;
+      if (item.record.training_rating !== null) {
+        ratedCount += 1;
+        ratingSum += item.record.training_rating;
+      }
     }
 
     return {
@@ -297,6 +306,8 @@ export class AcademyDataStore {
         late,
         absent,
         excused,
+        rated_count: ratedCount,
+        avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(1)) : null,
       },
     };
   }
@@ -356,6 +367,7 @@ export class AcademyDataStore {
         season_name: season?.name ?? '',
         status: rec.status,
         absence_reason: rec.absence_reason,
+        training_rating: rec.training_rating,
         notes: rec.notes,
       });
     }
@@ -564,6 +576,16 @@ export class AcademyDataStore {
     const attAbsent = attendanceHistory.filter((h) => h.status === AttendanceStatus.ABSENT).length;
     const attExcused = attendanceHistory.filter((h) => h.status === AttendanceStatus.EXCUSED).length;
     const attRate = attTotal > 0 ? Math.round(((attPresent + attLate) / attTotal) * 100) : null;
+    const ratedAttendance = attendanceHistory.filter((h) => h.training_rating !== null);
+    const avgTrainingRating =
+      ratedAttendance.length > 0
+        ? Number(
+            (
+              ratedAttendance.reduce((sum, h) => sum + (h.training_rating ?? 0), 0) /
+              ratedAttendance.length
+            ).toFixed(1)
+          )
+        : null;
 
     const evaluations = Array.from(this.playerEvaluations.values())
       .filter((ev) => ev.player_id === player.id && ev.school_id === player.school_id)
@@ -606,6 +628,7 @@ export class AcademyDataStore {
           absent: attAbsent,
           excused: attExcused,
           rate: attRate,
+          avg_training_rating: avgTrainingRating,
         },
       },
       evaluations,
@@ -686,6 +709,16 @@ export class AcademyDataStore {
       scopedAttendance.length > 0
         ? Math.round(((presentCount + lateCount) / scopedAttendance.length) * 100)
         : null;
+    const ratedAttendance = scopedAttendance.filter((a) => a.training_rating !== null);
+    const avgAttendanceTrainingRating =
+      ratedAttendance.length > 0
+        ? Number(
+            (
+              ratedAttendance.reduce((s, a) => s + (a.training_rating ?? 0), 0) /
+              ratedAttendance.length
+            ).toFixed(1)
+          )
+        : null;
 
     const reasons: Record<AbsenceReason, number> = {
       [AbsenceReason.NONE]: 0,
@@ -728,6 +761,32 @@ export class AcademyDataStore {
           }
         : { technical: null, tactical: null, physical: null, mental: null, overall: null };
 
+    const remarksByCode: Record<EvaluationRemarkCode, number> = {
+      [EvaluationRemarkCode.WORK_ETHIC]: 0,
+      [EvaluationRemarkCode.TEAM_PLAY]: 0,
+      [EvaluationRemarkCode.DISCIPLINE_FOCUS]: 0,
+      [EvaluationRemarkCode.GAME_IMPACT]: 0,
+      [EvaluationRemarkCode.LACK_OF_FOCUS]: 0,
+      [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: 0,
+      [EvaluationRemarkCode.EFFORT_DROP]: 0,
+      [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: 0,
+    };
+    let totalPositiveRemarks = 0;
+    let totalNegativeRemarks = 0;
+    let totalAdjustmentSum = 0;
+    for (const ev of scopedEvaluations) {
+      totalAdjustmentSum += ev.comment_adjustment;
+      for (const code of ev.remark_tags) {
+        remarksByCode[code] = (remarksByCode[code] ?? 0) + 1;
+        if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+          totalPositiveRemarks += 1;
+        } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+          totalNegativeRemarks += 1;
+        }
+      }
+    }
+    const netAdjustmentAvg = evalCount > 0 ? round1(totalAdjustmentSum / evalCount) : null;
+
     const activePlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length;
     const achievedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length;
     const pausedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.PAUSED).length;
@@ -743,6 +802,7 @@ export class AcademyDataStore {
         const catAttPresent = catAtt.filter(
           (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
         ).length;
+        const catRatedAtt = catAtt.filter((a) => a.training_rating !== null);
         const catMatches = scopedMatches.filter((m) => m.category_id === cat.id);
         const catCompletedMatches = catMatches.filter((m) => m.status === MatchStatus.COMPLETED);
         let cWins = 0;
@@ -760,6 +820,17 @@ export class AcademyDataStore {
           }
         }
         const catEvals = scopedEvaluations.filter((e) => e.category_id === cat.id);
+        let catPositive = 0;
+        let catNegative = 0;
+        for (const ev of catEvals) {
+          for (const code of ev.remark_tags) {
+            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+              catPositive += 1;
+            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+              catNegative += 1;
+            }
+          }
+        }
         const catPlans = scopedPlans.filter((p) => p.category_id === cat.id);
         return {
           category_id: cat.id,
@@ -771,6 +842,10 @@ export class AcademyDataStore {
           training_count: catTrainings.length,
           completed_training_count: catTrainings.filter((t) => t.status === TrainingStatus.COMPLETED).length,
           attendance_rate: catAtt.length > 0 ? Math.round((catAttPresent / catAtt.length) * 100) : null,
+          avg_training_rating:
+            catRatedAtt.length > 0
+              ? round1(catRatedAtt.reduce((s, a) => s + (a.training_rating ?? 0), 0) / catRatedAtt.length)
+              : null,
           match_count: catMatches.length,
           completed_match_count: catCompletedMatches.length,
           wins: cWins,
@@ -783,6 +858,8 @@ export class AcademyDataStore {
             catEvals.length > 0
               ? round1(catEvals.reduce((s, e) => s + e.overall_rating, 0) / catEvals.length)
               : null,
+          positive_remarks_count: catPositive,
+          negative_remarks_count: catNegative,
           active_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length,
           achieved_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length,
         };
@@ -864,18 +941,28 @@ export class AcademyDataStore {
         goals_against: goalsAgainst,
         evaluation_count: evalCount,
         avg_overall_rating: evalAvg.overall,
+        positive_remarks_count: totalPositiveRemarks,
+        negative_remarks_count: totalNegativeRemarks,
         active_plans_count: activePlans,
         achieved_plans_count: achievedPlans,
         paused_plans_count: pausedPlans,
         plan_completion_rate: planCompletionRate,
       },
       evaluation_averages: evalAvg,
+      remarks_summary: {
+        total_positive: totalPositiveRemarks,
+        total_negative: totalNegativeRemarks,
+        net_adjustment_avg: netAdjustmentAvg,
+        by_code: remarksByCode,
+      },
       attendance_breakdown: {
         total_records: scopedAttendance.length,
         present: presentCount,
         late: lateCount,
         excused: excusedCount,
         absent: absentCount,
+        rated_records: ratedAttendance.length,
+        avg_training_rating: avgAttendanceTrainingRating,
         reasons,
       },
       category_breakdown: categoryBreakdown,
@@ -926,8 +1013,30 @@ export class AcademyDataStore {
 
     if (type === ReportType.ATTENDANCE) {
       const columns = hr
-        ? ['Igrač', 'Kategorija', 'Sezona', 'Evidencija', 'Prisutan', 'Kasni', 'Opravdano', 'Odsutan', 'Prisutnost %']
-        : ['Player', 'Category', 'Season', 'Records', 'Present', 'Late', 'Excused', 'Absent', 'Attendance %'];
+        ? [
+            'Igrač',
+            'Kategorija',
+            'Sezona',
+            'Evidencija',
+            'Prisutan',
+            'Kasni',
+            'Opravdano',
+            'Odsutan',
+            'Prisutnost %',
+            'Pros. ocjena treninga',
+          ]
+        : [
+            'Player',
+            'Category',
+            'Season',
+            'Records',
+            'Present',
+            'Late',
+            'Excused',
+            'Absent',
+            'Attendance %',
+            'Avg Training Rating',
+          ];
       const rows = scopedPlayers.map((p) => {
         const cat = this.categories.get(p.category_id);
         const season = cat ? this.seasons.get(cat.season_id) : undefined;
@@ -943,6 +1052,11 @@ export class AcademyDataStore {
         const excused = records.filter((r) => r.status === AttendanceStatus.EXCUSED).length;
         const absent = records.filter((r) => r.status === AttendanceStatus.ABSENT).length;
         const rate = records.length > 0 ? Math.round(((present + late) / records.length) * 100) : 0;
+        const rated = records.filter((r) => r.training_rating !== null);
+        const avgTrainingRating =
+          rated.length > 0
+            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(1)}/5`
+            : '—';
         return [
           `${p.first_name} ${p.last_name}`,
           cat?.name ?? '',
@@ -953,6 +1067,7 @@ export class AcademyDataStore {
           excused,
           absent,
           records.length > 0 ? `${rate}%` : '—',
+          avgTrainingRating,
         ];
       });
       return {
@@ -968,8 +1083,40 @@ export class AcademyDataStore {
 
     if (type === ReportType.PERFORMANCE) {
       const columns = hr
-        ? ['Igrač', 'Kategorija', 'Sezona', 'Broj ocjena', 'Tehnika', 'Taktika', 'Fizika', 'Mentalno', 'Prosjek', 'Aktivni planovi', 'Ostvareni planovi']
-        : ['Player', 'Category', 'Season', 'Evaluations', 'Technical', 'Tactical', 'Physical', 'Mental', 'Overall Avg', 'Active Plans', 'Achieved Plans'];
+        ? [
+            'Igrač',
+            'Kategorija',
+            'Sezona',
+            'Broj ocjena',
+            'Tehnika',
+            'Taktika',
+            'Fizika',
+            'Mentalno',
+            'Osnovna',
+            'Korekcija',
+            'Ukupno',
+            'Pohvale',
+            'Opomene',
+            'Aktivni planovi',
+            'Ostvareni planovi',
+          ]
+        : [
+            'Player',
+            'Category',
+            'Season',
+            'Evaluations',
+            'Technical',
+            'Tactical',
+            'Physical',
+            'Mental',
+            'Base Avg',
+            'Adjustment',
+            'Overall Avg',
+            'Praises',
+            'Warnings',
+            'Active Plans',
+            'Achieved Plans',
+          ];
       const rows = scopedPlayers.map((p) => {
         const cat = this.categories.get(p.category_id);
         const season = cat ? this.seasons.get(cat.season_id) : undefined;
@@ -989,6 +1136,23 @@ export class AcademyDataStore {
         );
         const avg = (getter: (e: PlayerEvaluation) => number) =>
           evals.length > 0 ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(1)) : '—';
+        const adjAvgNum =
+          evals.length > 0
+            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(1))
+            : null;
+        const adjFormatted =
+          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(1)}` : adjAvgNum.toFixed(1);
+        let praiseCount = 0;
+        let warningCount = 0;
+        for (const ev of evals) {
+          for (const code of ev.remark_tags) {
+            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+              praiseCount += 1;
+            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+              warningCount += 1;
+            }
+          }
+        }
         return [
           `${p.first_name} ${p.last_name}`,
           cat?.name ?? '',
@@ -998,7 +1162,11 @@ export class AcademyDataStore {
           avg((e) => e.tactical_rating),
           avg((e) => e.physical_rating),
           avg((e) => e.mental_rating),
+          avg((e) => e.base_rating),
+          adjFormatted,
           avg((e) => e.overall_rating),
+          praiseCount,
+          warningCount,
           plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACTIVE).length,
           plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACHIEVED).length,
         ];
@@ -1691,6 +1859,7 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA25Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
+      training_rating: 5,
       notes: 'Odličan angažman u sezoni 2025/26',
       recorded_by_user_id: headCoachAId,
       created_at: now,
@@ -1706,7 +1875,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
-      notes: '',
+      training_rating: 4,
+      notes: 'Vrlo dobar rad s loptom i brze reakcije',
       recorded_by_user_id: headCoachAId,
       created_at: now,
       updated_at: now,
@@ -1720,7 +1890,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.LATE,
       absence_reason: AbsenceReason.NONE,
-      notes: 'Zakašnjenje 10 min',
+      training_rating: 3,
+      notes: 'Zakašnjenje 10 min, solidno odradio ostatak treninga',
       recorded_by_user_id: headCoachAId,
       created_at: now,
       updated_at: now,
@@ -1735,7 +1906,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
-      notes: '',
+      training_rating: 5,
+      notes: 'Visok intenzitet i fokus tijekom cijelog treninga',
       recorded_by_user_id: headCoachAId,
       created_at: now,
       updated_at: now,
@@ -1749,6 +1921,7 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.EXCUSED,
       absence_reason: AbsenceReason.INJURY,
+      training_rating: null,
       notes: 'Pošteda po dogovoru s trenerom',
       recorded_by_user_id: headCoachAId,
       created_at: now,
@@ -1764,7 +1937,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
-      notes: '',
+      training_rating: 4,
+      notes: 'Kvalitetna taktička disciplina u igri na dva gola',
       recorded_by_user_id: assistantCoachAId,
       created_at: now,
       updated_at: now,
@@ -1778,6 +1952,7 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonA26Id,
       status: AttendanceStatus.ABSENT,
       absence_reason: AbsenceReason.SCHOOL_OBLIGATIONS,
+      training_rating: null,
       notes: 'Školski projekt',
       recorded_by_user_id: assistantCoachAId,
       created_at: now,
@@ -1793,7 +1968,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonB26Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
-      notes: '',
+      training_rating: 4,
+      notes: 'Dobar tempo u fazi tranzicije',
       recorded_by_user_id: adminBId,
       created_at: now,
       updated_at: now,
@@ -1821,7 +1997,10 @@ export function createSeededStore(): AcademyDataStore {
       tactical_rating: 3,
       physical_rating: 4,
       mental_rating: 5,
-      overall_rating: 4.0,
+      base_rating: 4.0,
+      comment_adjustment: 0.2,
+      remark_tags: [EvaluationRemarkCode.WORK_ETHIC],
+      overall_rating: 4.2,
       strengths: 'Izvrstan prvi dodir i motivacija na treningu',
       improvement_areas: 'Pozicioniranje bez lopte',
       notes: 'Spreman za prijelaz u U11 selekciju',
@@ -1842,7 +2021,10 @@ export function createSeededStore(): AcademyDataStore {
       tactical_rating: 4,
       physical_rating: 4,
       mental_rating: 5,
-      overall_rating: 4.3,
+      base_rating: 4.3,
+      comment_adjustment: 0.4,
+      remark_tags: [EvaluationRemarkCode.WORK_ETHIC, EvaluationRemarkCode.GAME_IMPACT],
+      overall_rating: 4.7,
       strengths: 'Utrčavanja u prostor i realizacija lijevom nogom',
       improvement_areas: 'Donos odluka pod visokim presingom',
       notes: 'Napredak vidljiv u igri 4v4',
@@ -1863,6 +2045,9 @@ export function createSeededStore(): AcademyDataStore {
       tactical_rating: 4,
       physical_rating: 3,
       mental_rating: 4,
+      base_rating: 3.8,
+      comment_adjustment: 0,
+      remark_tags: [EvaluationRemarkCode.TEAM_PLAY, EvaluationRemarkCode.LACK_OF_FOCUS],
       overall_rating: 3.8,
       strengths: 'Pregled igre i kratko dodavanje',
       improvement_areas: 'Brzina reakcije u tranziciji',
@@ -1884,7 +2069,10 @@ export function createSeededStore(): AcademyDataStore {
       tactical_rating: 4,
       physical_rating: 4,
       mental_rating: 4,
-      overall_rating: 4.3,
+      base_rating: 4.3,
+      comment_adjustment: 0.2,
+      remark_tags: [EvaluationRemarkCode.DISCIPLINE_FOCUS],
+      overall_rating: 4.5,
       strengths: 'Kontrola tempa i promjena strane',
       improvement_areas: 'Završni pas u zadnjoj trećini',
       notes: 'Lider veznog reda U13',
@@ -1905,6 +2093,9 @@ export function createSeededStore(): AcademyDataStore {
       tactical_rating: 4,
       physical_rating: 4,
       mental_rating: 4,
+      base_rating: 4.0,
+      comment_adjustment: 0,
+      remark_tags: [],
       overall_rating: 4.0,
       strengths: 'Igra leđima prema golu',
       improvement_areas: 'Suradnja s krilima',

@@ -305,6 +305,12 @@ export function TrainingsView({ onOpenAttendance }: TrainingsViewProps) {
                       <p className="text-[11px] font-mono tabular-nums text-slate-500">
                         {t.attendance.statuses.present}: {sum.present + sum.late} · {t.attendance.statuses.excused}:{' '}
                         {sum.excused} · {t.attendance.statuses.absent}: {sum.absent}
+                        {sum.avg_training_rating !== null && (
+                          <span className="text-[#16A34A] font-semibold">
+                            {' '}
+                            · {sum.avg_training_rating.toFixed(1)}/5
+                          </span>
+                        )}
                       </p>
                     )}
                   </div>

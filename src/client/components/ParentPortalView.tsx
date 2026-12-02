@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, Calendar, ClipboardCheck, Lock, TrendingUp, Trophy, UserSquare2 } from 'lucide-react';
-import { type ParentChildProfile } from '../../shared/types.ts';
+import {
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkSentiment,
+  type ParentChildProfile,
+} from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 
@@ -272,6 +276,15 @@ export function ParentPortalView() {
                     </div>
                   </div>
 
+                  {activeChild.attendance.summary.avg_training_rating !== null && (
+                    <p className="text-xs font-mono tabular-nums text-slate-600">
+                      {t.attendance.avgTrainingRating}:{' '}
+                      <strong className="text-[#16A34A]">
+                        {activeChild.attendance.summary.avg_training_rating.toFixed(1)}/5
+                      </strong>
+                    </p>
+                  )}
+
                   {activeChild.attendance.history.length === 0 ? (
                     <p className="text-sm text-slate-500">{t.players.attendanceEmpty}</p>
                   ) : (
@@ -286,10 +299,22 @@ export function ParentPortalView() {
                             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
                               {item.session_date} · {item.category_name} ({item.season_name})
                             </p>
-                            {item.notes && <p className="text-xs text-slate-600 mt-1">{item.notes}</p>}
+                            {item.notes && (
+                              <p className="text-xs text-slate-600 mt-1">
+                                <span className="font-semibold text-slate-700">{t.attendance.commentLabel}:</span>{' '}
+                                {item.notes}
+                              </p>
+                            )}
                           </div>
                           <div className="text-xs sm:text-right">
-                            <p className="font-semibold text-slate-900">{t.attendance.statuses[item.status]}</p>
+                            <p className="font-semibold text-slate-900">
+                              {t.attendance.statuses[item.status]}
+                              {item.training_rating !== null && (
+                                <span className="ml-2 font-mono tabular-nums font-bold text-[#16A34A]">
+                                  · {item.training_rating}/5
+                                </span>
+                              )}
+                            </p>
                             {item.absence_reason !== 'none' && (
                               <p className="text-slate-500 mt-0.5">{t.attendance.reasons[item.absence_reason]}</p>
                             )}
@@ -319,9 +344,24 @@ export function ParentPortalView() {
                                   {ev.evaluation_date} · {ev.category_name} ({ev.season_name}) · {ev.evaluator_name}
                                 </p>
                               </div>
-                              <p className="text-lg font-bold font-mono tabular-nums text-[#16A34A]">
-                                {ev.overall_rating}/5
-                              </p>
+                              <div className="text-left sm:text-right">
+                                <p className="text-lg font-bold font-mono tabular-nums text-[#16A34A]">
+                                  {ev.overall_rating.toFixed(1)}/5
+                                </p>
+                                <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                                  {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                                  {ev.comment_adjustment !== 0 && (
+                                    <span
+                                      className={`ml-1 font-semibold ${
+                                        ev.comment_adjustment > 0 ? 'text-[#16A34A]' : 'text-red-600'
+                                      }`}
+                                    >
+                                      ({ev.comment_adjustment > 0 ? '+' : ''}
+                                      {ev.comment_adjustment.toFixed(1)})
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
                               <div className="p-2 rounded bg-slate-50">
@@ -337,6 +377,30 @@ export function ParentPortalView() {
                                 {t.performance.mental}: <strong>{ev.mental_rating}/5</strong>
                               </div>
                             </div>
+                            {(ev.remark_tags ?? []).length > 0 && (
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                                {(ev.remark_tags ?? []).map((code, idx) => {
+                                  const meta = EVALUATION_REMARK_CATALOG[code];
+                                  const isPositive =
+                                    meta?.sentiment === EvaluationRemarkSentiment.POSITIVE;
+                                  return (
+                                    <React.Fragment key={code}>
+                                      {idx > 0 && <span className="text-slate-300">·</span>}
+                                      <span
+                                        className={`font-medium ${
+                                          isPositive ? 'text-[#16A34A]' : 'text-red-600'
+                                        }`}
+                                      >
+                                        <span className="font-mono tabular-nums font-bold">
+                                          {isPositive ? '+0.2' : '-0.2'}
+                                        </span>{' '}
+                                        {t.performance.remarks[code]}
+                                      </span>
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </div>
+                            )}
                             {ev.strengths && (
                               <p className="text-xs text-slate-700">
                                 <span className="font-semibold">{t.performance.strengths}:</span> {ev.strengths}

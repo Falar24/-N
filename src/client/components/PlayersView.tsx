@@ -5,6 +5,8 @@ import {
   AttendanceStatus,
   DevelopmentPlanStatus,
   DominantFoot,
+  EVALUATION_REMARK_CATALOG,
+  EvaluationRemarkSentiment,
   MatchStatus,
   PlayerGender,
   PlayerPosition,
@@ -66,6 +68,7 @@ export function PlayersView() {
     absent: number;
     excused: number;
     rate: number | null;
+    avg_training_rating: number | null;
   } | null>(null);
   const [playerEvaluations, setPlayerEvaluations] = useState<PlayerEvaluationWithDetails[]>([]);
   const [playerPlans, setPlayerPlans] = useState<DevelopmentPlanWithDetails[]>([]);
@@ -194,6 +197,7 @@ export function PlayersView() {
           absent: number;
           excused: number;
           rate: number | null;
+          avg_training_rating: number | null;
         };
       }>(`/api/players/${p.id}/attendance`, { token, onUnauthorized: clearSession }).catch(() => ({
         history: [],
@@ -829,6 +833,12 @@ export function PlayersView() {
                       {attendanceSummary.rate !== null ? `${attendanceSummary.rate}%` : '—'} ·{' '}
                       {t.attendance.statuses.present}: {attendanceSummary.present + attendanceSummary.late}/
                       {attendanceSummary.total}
+                      {attendanceSummary.avg_training_rating !== null && (
+                        <span className="text-[#16A34A] font-semibold">
+                          {' '}
+                          · {t.attendance.avgTrainingRating}: {attendanceSummary.avg_training_rating.toFixed(1)}/5
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -861,12 +871,24 @@ export function PlayersView() {
                                 ? ` · ${t.attendance.reasons[item.absence_reason]}`
                                 : ''}
                             </p>
-                            {item.notes && <p className="text-[11px] text-slate-500 mt-0.5">{item.notes}</p>}
+                            {item.notes && (
+                              <p className="text-[11px] text-slate-600 mt-0.5">
+                                <span className="font-semibold text-slate-700">{t.attendance.commentLabel}:</span>{' '}
+                                {item.notes}
+                              </p>
+                            )}
                           </div>
                           <div className="flex sm:flex-col items-center sm:items-end gap-2 sm:gap-0.5 shrink-0">
-                            <span className={`text-xs font-semibold ${statusColor}`}>
-                              {t.attendance.statuses[item.status]}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className={`text-xs font-semibold ${statusColor}`}>
+                                {t.attendance.statuses[item.status]}
+                              </span>
+                              {item.training_rating !== null && (
+                                <span className="text-xs font-mono tabular-nums font-bold text-[#0B1D39]">
+                                  · {item.training_rating}/5
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[11px] font-mono tabular-nums text-slate-500">
                               {item.session_date}
                             </span>
@@ -906,6 +928,19 @@ export function PlayersView() {
                                     {ev.overall_rating.toFixed(1)}/5
                                   </span>
                                   <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                                    {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                                    {ev.comment_adjustment !== 0 && (
+                                      <span
+                                        className={`ml-1 font-semibold ${
+                                          ev.comment_adjustment > 0 ? 'text-[#16A34A]' : 'text-red-600'
+                                        }`}
+                                      >
+                                        ({ev.comment_adjustment > 0 ? '+' : ''}
+                                        {ev.comment_adjustment.toFixed(1)})
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-[11px] font-mono tabular-nums text-slate-500">
                                     {ev.evaluation_date}
                                   </p>
                                 </div>
@@ -916,6 +951,30 @@ export function PlayersView() {
                                 <span>F: {ev.physical_rating}/5</span>
                                 <span>M: {ev.mental_rating}/5</span>
                               </div>
+                              {(ev.remark_tags ?? []).length > 0 && (
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                                  {(ev.remark_tags ?? []).map((code, idx) => {
+                                    const meta = EVALUATION_REMARK_CATALOG[code];
+                                    const isPositive =
+                                      meta?.sentiment === EvaluationRemarkSentiment.POSITIVE;
+                                    return (
+                                      <React.Fragment key={code}>
+                                        {idx > 0 && <span className="text-slate-300">·</span>}
+                                        <span
+                                          className={`font-medium ${
+                                            isPositive ? 'text-[#16A34A]' : 'text-red-600'
+                                          }`}
+                                        >
+                                          <span className="font-mono tabular-nums font-bold">
+                                            {isPositive ? '+0.2' : '-0.2'}
+                                          </span>{' '}
+                                          {t.performance.remarks[code]}
+                                        </span>
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </div>
+                              )}
                               {ev.strengths && (
                                 <p className="text-xs text-slate-700">
                                   <span className="font-semibold">{t.performance.strengths}:</span> {ev.strengths}

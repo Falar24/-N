@@ -9,6 +9,7 @@ import {
   DevelopmentFocus,
   DevelopmentPlanStatus,
   DominantFoot,
+  EvaluationRemarkCode,
   MatchStatus,
   PlayerGender,
   PlayerPosition,
@@ -1309,6 +1310,275 @@ test('22. Phase 4 Reports preview, CSV formula-injection neutralization, and cro
       { headers: { Authorization: `Bearer ${token}` } }
     );
     assert.equal(crossCsv.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('23. Structured evaluation praises & warnings weighting, clamping, validation, analytics & report integration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const headLogin = await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    });
+    assert.equal(headLogin.status, 200);
+    const headToken = headLogin.json.token as string;
+
+    // 1. Positive remarks (+0.4) & server ignores forged overall_rating/comment_adjustment
+    const posEval = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-16',
+        period_label: 'Pohvale test',
+        technical_rating: 5,
+        tactical_rating: 4,
+        physical_rating: 4,
+        mental_rating: 4,
+        remark_tags: [
+          EvaluationRemarkCode.WORK_ETHIC,
+          EvaluationRemarkCode.TEAM_PLAY,
+          EvaluationRemarkCode.WORK_ETHIC, // duplicate should be deduplicated
+        ],
+        overall_rating: 1.0,
+        base_rating: 1.0,
+        comment_adjustment: -4.0,
+      },
+    });
+    assert.equal(posEval.status, 201);
+    assert.equal(posEval.json.evaluation.base_rating, 4.3);
+    assert.equal(posEval.json.evaluation.comment_adjustment, 0.4);
+    assert.equal(posEval.json.evaluation.overall_rating, 4.7);
+    assert.deepEqual(posEval.json.evaluation.remark_tags, [
+      EvaluationRemarkCode.WORK_ETHIC,
+      EvaluationRemarkCode.TEAM_PLAY,
+    ]);
+    const evalId = posEval.json.evaluation.id as string;
+
+    // 2. PATCH updates remark_tags to negative warnings (-0.4) -> 4.3 - 0.4 = 3.9
+    const patchNeg = await api(ctx.baseUrl, `/api/evaluations/${evalId}`, {
+      method: 'PATCH',
+      token: headToken,
+      body: {
+        remark_tags: [
+          EvaluationRemarkCode.LACK_OF_FOCUS,
+          EvaluationRemarkCode.ATTITUDE_DISCIPLINE,
+        ],
+      },
+    });
+    assert.equal(patchNeg.status, 200);
+    assert.equal(patchNeg.json.evaluation.base_rating, 4.3);
+    assert.equal(patchNeg.json.evaluation.comment_adjustment, -0.4);
+    assert.equal(patchNeg.json.evaluation.overall_rating, 3.9);
+
+    // 3. Clamping lower bound (1.0) and upper bound (5.0)
+    const minClamp = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-17',
+        period_label: 'Donja granica',
+        technical_rating: 1,
+        tactical_rating: 1,
+        physical_rating: 1,
+        mental_rating: 1,
+        remark_tags: [EvaluationRemarkCode.EFFORT_DROP],
+      },
+    });
+    assert.equal(minClamp.status, 201);
+    assert.equal(minClamp.json.evaluation.base_rating, 1.0);
+    assert.equal(minClamp.json.evaluation.comment_adjustment, -0.2);
+    assert.equal(minClamp.json.evaluation.overall_rating, 1.0);
+
+    const maxClamp = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-18',
+        period_label: 'Gornja granica',
+        technical_rating: 5,
+        tactical_rating: 5,
+        physical_rating: 5,
+        mental_rating: 5,
+        remark_tags: [EvaluationRemarkCode.GAME_IMPACT],
+      },
+    });
+    assert.equal(maxClamp.status, 201);
+    assert.equal(maxClamp.json.evaluation.base_rating, 5.0);
+    assert.equal(maxClamp.json.evaluation.comment_adjustment, 0.2);
+    assert.equal(maxClamp.json.evaluation.overall_rating, 5.0);
+
+    // 4. Invalid remark_tags returns 400
+    const badRemark = await api(ctx.baseUrl, '/api/evaluations', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        player_id: 'player-demo-3',
+        evaluation_date: '2026-12-19',
+        period_label: 'Neispravan kod',
+        technical_rating: 3,
+        tactical_rating: 3,
+        physical_rating: 3,
+        mental_rating: 3,
+        remark_tags: ['INVALID_REMARK'],
+      },
+    });
+    assert.equal(badRemark.status, 400);
+
+    // 5. Analytics aggregates remarks_summary & category counts accurately
+    const analyticsRes = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u11', {
+      token: headToken,
+    });
+    assert.equal(analyticsRes.status, 200);
+    const analytics = analyticsRes.json.analytics;
+    assert.ok(analytics.remarks_summary.total_positive >= 1);
+    assert.ok(analytics.remarks_summary.total_negative >= 3);
+    assert.ok(analytics.remarks_summary.by_code[EvaluationRemarkCode.GAME_IMPACT] >= 1);
+    assert.ok(analytics.remarks_summary.by_code[EvaluationRemarkCode.EFFORT_DROP] >= 1);
+    assert.equal(typeof analytics.remarks_summary.net_adjustment_avg, 'number');
+    assert.ok(analytics.category_breakdown[0].positive_remarks_count >= 1);
+    assert.ok(analytics.category_breakdown[0].negative_remarks_count >= 3);
+
+    // 6. Performance report includes Base, Adjustment, Praises, and Warnings columns
+    const perfReportHr = await api(
+      ctx.baseUrl,
+      '/api/reports/preview?type=performance&categoryId=cat-demo-a-26-u11&lang=hr',
+      { token: headToken }
+    );
+    assert.equal(perfReportHr.status, 200);
+    assert.ok(perfReportHr.json.report.columns.includes('Osnovna'));
+    assert.ok(perfReportHr.json.report.columns.includes('Korekcija'));
+    assert.ok(perfReportHr.json.report.columns.includes('Pohvale'));
+    assert.ok(perfReportHr.json.report.columns.includes('Opomene'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('24. Training attendance performance ratings (1-5), comments, normalization, analytics, parent & report integration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const [headLogin, parentLogin] = await Promise.all([
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+      api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { email: 'roditelj@demo-skola.hr', password: 'DemoPass2026!' },
+      }),
+    ]);
+    assert.equal(headLogin.status, 200);
+    assert.equal(parentLogin.status, 200);
+    const headToken = headLogin.json.token as string;
+    const parentToken = parentLogin.json.token as string;
+
+    // 1. Invalid training_rating rejected with 400
+    for (const invalidRating of [0, 6, 3.5, 'odlican']) {
+      const badRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
+        method: 'POST',
+        token: headToken,
+        body: {
+          entries: [
+            {
+              player_id: 'player-demo-3',
+              status: AttendanceStatus.PRESENT,
+              training_rating: invalidRating,
+              notes: 'Test neispravne ocjene',
+            },
+          ],
+        },
+      });
+      assert.equal(badRes.status, 400);
+    }
+
+    // 2. Record PRESENT with rating 4 + comment, and ABSENT with forged rating 5 (must normalize to null)
+    const saveRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
+      method: 'POST',
+      token: headToken,
+      body: {
+        mark_completed: true,
+        entries: [
+          {
+            player_id: 'player-demo-3',
+            status: AttendanceStatus.PRESENT,
+            training_rating: 4,
+            notes: 'Vrlo aktivan u igri na skraćenom prostoru',
+          },
+          {
+            player_id: 'player-demo-4',
+            status: AttendanceStatus.ABSENT,
+            absence_reason: AbsenceReason.FAMILY,
+            training_rating: 5, // must normalize to null because player was absent
+            notes: 'Obiteljske obveze',
+          },
+        ],
+      },
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.training.attendance_summary.rated_count, 1);
+    assert.equal(saveRes.json.training.attendance_summary.avg_training_rating, 4);
+
+    const matejRoster = saveRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-3'
+    );
+    const jakovRoster = saveRes.json.roster.find(
+      (r: { player_id: string }) => r.player_id === 'player-demo-4'
+    );
+    assert.equal(matejRoster.record.training_rating, 4);
+    assert.equal(matejRoster.record.notes, 'Vrlo aktivan u igri na skraćenom prostoru');
+    assert.equal(jakovRoster.record.training_rating, null);
+    assert.equal(jakovRoster.record.notes, 'Obiteljske obveze');
+
+    // 3. Player attendance history & summary include rating + comment + avg_training_rating
+    const playerHist = await api(ctx.baseUrl, '/api/players/player-demo-3/attendance', {
+      token: headToken,
+    });
+    assert.equal(playerHist.status, 200);
+    assert.equal(typeof playerHist.json.summary.avg_training_rating, 'number');
+    assert.ok(
+      playerHist.json.history.some(
+        (h: { training_session_id: string; training_rating: number | null; notes: string }) =>
+          h.training_session_id === 'train-demo-a-26-u11-2' &&
+          h.training_rating === 4 &&
+          h.notes === 'Vrlo aktivan u igri na skraćenom prostoru'
+      )
+    );
+
+    // 4. Parent Portal exposes child's training_rating, comment, and avg_training_rating
+    const parentRes = await api(ctx.baseUrl, '/api/parent/children', { token: parentToken });
+    assert.equal(parentRes.status, 200);
+    const matejParent = parentRes.json.children[0];
+    assert.equal(typeof matejParent.attendance.summary.avg_training_rating, 'number');
+    assert.ok(
+      matejParent.attendance.history.some(
+        (h: { training_session_id: string; training_rating: number | null; notes: string }) =>
+          h.training_session_id === 'train-demo-a-26-u11-2' &&
+          h.training_rating === 4 &&
+          h.notes === 'Vrlo aktivan u igri na skraćenom prostoru'
+      )
+    );
+
+    // 5. Analytics & Attendance Report include average training rating
+    const analyticsRes = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u11', {
+      token: headToken,
+    });
+    assert.equal(analyticsRes.status, 200);
+    assert.equal(analyticsRes.json.analytics.attendance_breakdown.avg_training_rating, 4.5);
+    assert.equal(analyticsRes.json.analytics.attendance_breakdown.rated_records, 2);
+    assert.equal(analyticsRes.json.analytics.category_breakdown[0].avg_training_rating, 4.5);
+
+    const attReportHr = await api(
+      ctx.baseUrl,
+      '/api/reports/preview?type=attendance&categoryId=cat-demo-a-26-u11&lang=hr',
+      { token: headToken }
+    );
+    assert.equal(attReportHr.status, 200);
+    assert.ok(attReportHr.json.report.columns.includes('Pros. ocjena treninga'));
   } finally {
     await ctx.close();
   }

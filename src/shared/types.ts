@@ -255,6 +255,8 @@ export interface TrainingAttendanceSummary {
   late: number;
   absent: number;
   excused: number;
+  rated_count: number;
+  avg_training_rating: number | null;
 }
 
 export interface TrainingSessionWithDetails extends TrainingSession {
@@ -274,6 +276,7 @@ export interface AttendanceRecord {
   season_id: string;
   status: AttendanceStatus;
   absence_reason: AbsenceReason;
+  training_rating: number | null;
   notes: string;
   recorded_by_user_id: string;
   created_at: string;
@@ -300,6 +303,7 @@ export interface PlayerAttendanceHistoryItem {
   season_name: string;
   status: AttendanceStatus;
   absence_reason: AbsenceReason;
+  training_rating: number | null;
   notes: string;
 }
 
@@ -330,6 +334,72 @@ export const MatchStatus = {
 } as const;
 export type MatchStatus = (typeof MatchStatus)[keyof typeof MatchStatus];
 
+export const EvaluationRemarkSentiment = {
+  POSITIVE: 'positive',
+  NEGATIVE: 'negative',
+} as const;
+export type EvaluationRemarkSentiment =
+  (typeof EvaluationRemarkSentiment)[keyof typeof EvaluationRemarkSentiment];
+
+export const EvaluationRemarkCode = {
+  WORK_ETHIC: 'WORK_ETHIC',
+  TEAM_PLAY: 'TEAM_PLAY',
+  DISCIPLINE_FOCUS: 'DISCIPLINE_FOCUS',
+  GAME_IMPACT: 'GAME_IMPACT',
+  LACK_OF_FOCUS: 'LACK_OF_FOCUS',
+  ATTITUDE_DISCIPLINE: 'ATTITUDE_DISCIPLINE',
+  EFFORT_DROP: 'EFFORT_DROP',
+  TACTICAL_NEGLIGENCE: 'TACTICAL_NEGLIGENCE',
+} as const;
+export type EvaluationRemarkCode =
+  (typeof EvaluationRemarkCode)[keyof typeof EvaluationRemarkCode];
+
+export const EVALUATION_REMARK_CATALOG: Record<
+  EvaluationRemarkCode,
+  { code: EvaluationRemarkCode; sentiment: EvaluationRemarkSentiment; weight: number }
+> = {
+  [EvaluationRemarkCode.WORK_ETHIC]: {
+    code: EvaluationRemarkCode.WORK_ETHIC,
+    sentiment: EvaluationRemarkSentiment.POSITIVE,
+    weight: 0.2,
+  },
+  [EvaluationRemarkCode.TEAM_PLAY]: {
+    code: EvaluationRemarkCode.TEAM_PLAY,
+    sentiment: EvaluationRemarkSentiment.POSITIVE,
+    weight: 0.2,
+  },
+  [EvaluationRemarkCode.DISCIPLINE_FOCUS]: {
+    code: EvaluationRemarkCode.DISCIPLINE_FOCUS,
+    sentiment: EvaluationRemarkSentiment.POSITIVE,
+    weight: 0.2,
+  },
+  [EvaluationRemarkCode.GAME_IMPACT]: {
+    code: EvaluationRemarkCode.GAME_IMPACT,
+    sentiment: EvaluationRemarkSentiment.POSITIVE,
+    weight: 0.2,
+  },
+  [EvaluationRemarkCode.LACK_OF_FOCUS]: {
+    code: EvaluationRemarkCode.LACK_OF_FOCUS,
+    sentiment: EvaluationRemarkSentiment.NEGATIVE,
+    weight: -0.2,
+  },
+  [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: {
+    code: EvaluationRemarkCode.ATTITUDE_DISCIPLINE,
+    sentiment: EvaluationRemarkSentiment.NEGATIVE,
+    weight: -0.2,
+  },
+  [EvaluationRemarkCode.EFFORT_DROP]: {
+    code: EvaluationRemarkCode.EFFORT_DROP,
+    sentiment: EvaluationRemarkSentiment.NEGATIVE,
+    weight: -0.2,
+  },
+  [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: {
+    code: EvaluationRemarkCode.TACTICAL_NEGLIGENCE,
+    sentiment: EvaluationRemarkSentiment.NEGATIVE,
+    weight: -0.2,
+  },
+};
+
 export interface PlayerEvaluation {
   id: string;
   school_id: string;
@@ -343,6 +413,9 @@ export interface PlayerEvaluation {
   tactical_rating: number;
   physical_rating: number;
   mental_rating: number;
+  base_rating: number;
+  comment_adjustment: number;
+  remark_tags: EvaluationRemarkCode[];
   overall_rating: number;
   strengths: string;
   improvement_areas: string;
@@ -526,6 +599,7 @@ export interface AnalyticsCategoryBreakdown {
   training_count: number;
   completed_training_count: number;
   attendance_rate: number | null;
+  avg_training_rating: number | null;
   match_count: number;
   completed_match_count: number;
   wins: number;
@@ -535,6 +609,8 @@ export interface AnalyticsCategoryBreakdown {
   goals_against: number;
   evaluation_count: number;
   avg_overall_rating: number | null;
+  positive_remarks_count: number;
+  negative_remarks_count: number;
   active_plans_count: number;
   achieved_plans_count: number;
 }
@@ -571,6 +647,8 @@ export interface AnalyticsOverview {
     goals_against: number;
     evaluation_count: number;
     avg_overall_rating: number | null;
+    positive_remarks_count: number;
+    negative_remarks_count: number;
     active_plans_count: number;
     achieved_plans_count: number;
     paused_plans_count: number;
@@ -583,12 +661,20 @@ export interface AnalyticsOverview {
     mental: number | null;
     overall: number | null;
   };
+  remarks_summary: {
+    total_positive: number;
+    total_negative: number;
+    net_adjustment_avg: number | null;
+    by_code: Record<EvaluationRemarkCode, number>;
+  };
   attendance_breakdown: {
     total_records: number;
     present: number;
     late: number;
     excused: number;
     absent: number;
+    rated_records: number;
+    avg_training_rating: number | null;
     reasons: Record<AbsenceReason, number>;
   };
   category_breakdown: AnalyticsCategoryBreakdown[];
@@ -641,6 +727,7 @@ export interface ParentChildProfile {
       absent: number;
       excused: number;
       rate: number | null;
+      avg_training_rating: number | null;
     };
   };
   evaluations: PlayerEvaluationWithDetails[];
