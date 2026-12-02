@@ -64,6 +64,7 @@ export interface CreateSchoolInput {
   contact_email: string;
   phone: string;
   initial_admin?: {
+    auth_user_id?: string | null;
     first_name: string;
     last_name: string;
     email: string;
@@ -82,6 +83,7 @@ export interface UpdateSchoolInput {
 }
 
 export interface CreateUserInput {
+  auth_user_id?: string | null;
   school_id: string;
   first_name: string;
   last_name: string;
@@ -94,6 +96,7 @@ export interface CreateUserInput {
 }
 
 export interface UpdateUserInput {
+  auth_user_id?: string | null;
   first_name?: string;
   last_name?: string;
   email?: string;
@@ -338,6 +341,8 @@ export interface AcademyRepository {
   revokeToken(jti: string): Promise<void>;
   findUserById(userId: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
+  findUserByAuthUserId(authUserId: string): Promise<User | null>;
+  linkAuthUserId(userId: string, authUserId: string): Promise<void>;
   toPublicUser(user: User, includeAssignments?: boolean): Promise<PublicUser>;
   getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>>;
   getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>>;

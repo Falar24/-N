@@ -24,7 +24,7 @@ import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
 import { UserRole } from './shared/types.ts';
 
 function AuthenticatedWorkspace() {
-  const { token, user } = useAuth();
+  const { initializing, token, user, language } = useAuth();
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(null);
 
@@ -33,6 +33,16 @@ function AuthenticatedWorkspace() {
     setActiveSection('dashboard');
     setSelectedTrainingId(null);
   }, [user?.id]);
+
+  if (initializing) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-sm font-medium text-slate-600">
+          {language === 'hr' ? 'Provjera korisničke sesije...' : 'Verifying session...'}
+        </div>
+      </div>
+    );
+  }
 
   if (!token || !user) {
     return <LoginView />;

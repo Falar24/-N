@@ -49,13 +49,18 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
   configurePgTypeParsers();
 
   const useSsl = shouldUseSsl(connectionString);
-  return new pg.Pool({
+  const defaultPoolMax = process.env.VERCEL ? 3 : 10;
+  const pool = new pg.Pool({
     connectionString: connectionString.trim(),
-    max: Number(process.env.PG_POOL_MAX) || 10,
+    max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
     ssl: useSsl ? { rejectUnauthorized: false } : false,
   });
+  pool.on('error', (err) => {
+    console.error('[PostgreSQL Pool Error]', err.message);
+  });
+  return pool;
 }
 
 export function getPgPool(): Pool {

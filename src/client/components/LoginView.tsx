@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, Globe, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError } from '../lib/api.ts';
+import { isDemoLoginEnabled } from '../lib/supabase.ts';
 
 interface DemoAccount {
   labelHr: string;
@@ -154,25 +155,33 @@ export function LoginView() {
               : 'Strict server-side tenant isolation, role-based access for admins and coaches, seasonal categories, and persistent player history.'}
           </p>
 
-          <div className="mt-8 pt-6 border-t border-white/15 flex items-center gap-4">
-            <img
-              src="/src/assets/images/demo_academy_crest_1796160791442.jpg"
-              alt="Demo Nogometna škola"
-              referrerPolicy="no-referrer"
-              className="w-14 h-14 rounded-xl object-cover bg-white p-1 shrink-0"
-            />
-            <div>
-              <p className="text-sm font-semibold text-white">Demo Nogometna škola</p>
-              <p className="text-xs text-slate-300 mt-0.5">
-                {language === 'hr'
-                  ? 'DEMO okruženje · U9, U11, U13 · Sezona 2026/27'
-                  : 'DEMO workspace · U9, U11, U13 · Season 2026/27'}
-              </p>
+          {isDemoLoginEnabled && (
+            <div className="mt-8 pt-6 border-t border-white/15 flex items-center gap-4">
+              <img
+                src="/src/assets/images/demo_academy_crest_1796160791442.jpg"
+                alt="Demo Nogometna škola"
+                referrerPolicy="no-referrer"
+                className="w-14 h-14 rounded-xl object-cover bg-white p-1 shrink-0"
+              />
+              <div>
+                <p className="text-sm font-semibold text-white">Demo Nogometna škola</p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  {language === 'hr'
+                    ? 'DEMO okruženje · U9, U11, U13 · Sezona 2026/27'
+                    : 'DEMO workspace · U9, U11, U13 · Season 2026/27'}
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        <p className="text-xs text-slate-400 hidden lg:block">{t.demoNotice}</p>
+        <p className="text-xs text-slate-400 hidden lg:block">
+          {isDemoLoginEnabled
+            ? t.demoNotice
+            : language === 'hr'
+              ? 'Pristup je zaštićen provjerom uloga i izolacijom podataka po nogometnim školama.'
+              : 'Access is protected with role-based permissions and strict academy tenant isolation.'}
+        </p>
       </div>
 
       {/* Right Login & Quick Demo Form */}
@@ -240,34 +249,35 @@ export function LoginView() {
               </button>
             </form>
 
-            {/* Quick Demo Buttons */}
-            <div className="mt-7 pt-6 border-t border-slate-200">
-              <p className="text-xs font-semibold text-slate-900">{t.quickDemoTitle}</p>
-              <p className="text-xs text-slate-500 mt-0.5 mb-3">{t.quickDemoHint}</p>
-              <div className="space-y-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => handleQuickDemo(acc)}
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-200 hover:border-[#16A34A] hover:bg-emerald-50/40 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {language === 'hr' ? acc.labelHr : acc.labelEn}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 truncate">
-                        {acc.email} · {acc.role}
-                      </p>
-                    </div>
-                    <span className="text-xs font-medium text-[#16A34A] shrink-0 whitespace-nowrap">
-                      {language === 'hr' ? 'Prijava' : 'Sign in'}
-                    </span>
-                  </button>
-                ))}
+            {isDemoLoginEnabled && (
+              <div className="mt-7 pt-6 border-t border-slate-200">
+                <p className="text-xs font-semibold text-slate-900">{t.quickDemoTitle}</p>
+                <p className="text-xs text-slate-500 mt-0.5 mb-3">{t.quickDemoHint}</p>
+                <div className="space-y-2">
+                  {DEMO_ACCOUNTS.map((acc) => (
+                    <button
+                      key={acc.email}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleQuickDemo(acc)}
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-200 hover:border-[#16A34A] hover:bg-emerald-50/40 text-left transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate">
+                          {language === 'hr' ? acc.labelHr : acc.labelEn}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {acc.email} · {acc.role}
+                        </p>
+                      </div>
+                      <span className="text-xs font-medium text-[#16A34A] shrink-0 whitespace-nowrap">
+                        {language === 'hr' ? 'Prijava' : 'Sign in'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>

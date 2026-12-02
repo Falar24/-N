@@ -6,12 +6,20 @@ import { InMemoryRepository } from './db/in-memory-repository.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
 import type { AcademyDataStore } from './db/store.ts';
 import { createApiRouter } from './routes/api.ts';
+import { createSupabaseAuthProviderFromEnv, type SupabaseAuthProvider } from './security/supabase-auth.ts';
 
 function isAcademyRepository(candidate: AcademyDataStore | AcademyRepository): candidate is AcademyRepository {
   return typeof (candidate as AcademyRepository).ping === 'function';
 }
 
-export function createApp(customStoreOrRepo?: AcademyDataStore | AcademyRepository) {
+export interface CreateAppOptions {
+  supabaseAuth?: SupabaseAuthProvider;
+}
+
+export function createApp(
+  customStoreOrRepo?: AcademyDataStore | AcademyRepository,
+  options?: CreateAppOptions
+) {
   let store: AcademyDataStore | undefined;
   let repo: AcademyRepository;
 
@@ -26,6 +34,8 @@ export function createApp(customStoreOrRepo?: AcademyDataStore | AcademyReposito
     store = customStoreOrRepo;
     repo = new InMemoryRepository(store);
   }
+
+  const supabaseAuth = options?.supabaseAuth ?? createSupabaseAuthProviderFromEnv();
 
   const app = express();
 
@@ -48,7 +58,15 @@ export function createApp(customStoreOrRepo?: AcademyDataStore | AcademyReposito
     app.use('/api', (req, res, next) => {
       const origin = req.headers.origin;
       if (origin) {
-        if (!allowedOrigins.includes(origin)) {
+        const reqHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+        let isSameOrigin = false;
+        try {
+          isSameOrigin = Boolean(reqHost && new URL(origin).host.toLowerCase() === reqHost);
+        } catch {
+          isSameOrigin = false;
+        }
+
+        if (!isSameOrigin && !allowedOrigins.includes(origin)) {
           return res.status(403).json({ error: 'Forbidden: CORS origin denied' });
         }
         res.setHeader('Access-Control-Allow-Origin', origin);
@@ -96,7 +114,7 @@ export function createApp(customStoreOrRepo?: AcademyDataStore | AcademyReposito
     }
   });
 
-  app.use('/api', createApiRouter(repo));
+  app.use('/api', createApiRouter(repo, supabaseAuth));
 
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof RepositoryError) {

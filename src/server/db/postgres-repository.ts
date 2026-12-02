@@ -133,6 +133,7 @@ function mapSchool(row: Record<string, unknown>): School {
 function mapUser(row: Record<string, unknown>): User {
   return {
     id: String(row.id),
+    auth_user_id: row.auth_user_id ? String(row.auth_user_id) : null,
     school_id: String(row.school_id),
     first_name: String(row.first_name),
     last_name: String(row.last_name),
@@ -378,6 +379,24 @@ export class PostgresRepository implements AcademyRepository {
     return res.rows[0] ? mapUser(res.rows[0]) : null;
   }
 
+  public async findUserByAuthUserId(authUserId: string): Promise<User | null> {
+    if (!isUuid(authUserId)) return null;
+    const res = await this.pool.query('SELECT * FROM public.users WHERE auth_user_id = $1 LIMIT 1', [
+      authUserId,
+    ]);
+    return res.rows[0] ? mapUser(res.rows[0]) : null;
+  }
+
+  public async linkAuthUserId(userId: string, authUserId: string): Promise<void> {
+    if (!isUuid(userId) || !isUuid(authUserId)) return;
+    await this.pool.query(
+      `UPDATE public.users
+       SET auth_user_id = $2, updated_at = NOW()
+       WHERE id = $1 AND auth_user_id IS NULL`,
+      [userId, authUserId]
+    );
+  }
+
   private async getUserCategoryAssignments(
     db: QueryableDb,
     userId: string,
@@ -436,7 +455,7 @@ export class PostgresRepository implements AcademyRepository {
     user: User,
     includeAssignments = true
   ): Promise<PublicUser> {
-    const { password_hash: _ignored, ...rest } = user;
+    const { password_hash: _ignoredPassword, auth_user_id: _ignoredAuthId, ...rest } = user;
     const publicUser: PublicUser = { ...rest };
     if (includeAssignments) {
       publicUser.assigned_categories = await this.getUserCategoryAssignments(db, user.id, user.school_id);
@@ -741,11 +760,12 @@ export class PostgresRepository implements AcademyRepository {
         if (input.initial_admin) {
           const adminId = crypto.randomUUID();
           const adminRes = await client.query(
-            `INSERT INTO public.users (id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, FALSE)
+            `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, FALSE)
              RETURNING *`,
             [
               adminId,
+              input.initial_admin.auth_user_id ?? null,
               schoolId,
               input.initial_admin.first_name,
               input.initial_admin.last_name,
@@ -889,7 +909,7 @@ export class PostgresRepository implements AcademyRepository {
     }
 
     return users.map((u) => {
-      const { password_hash: _ignored, ...rest } = u;
+      const { password_hash: _ignoredPassword, auth_user_id: _ignoredAuthId, ...rest } = u;
       const pub: PublicUser = {
         ...rest,
         assigned_categories: assignByUser.get(u.id) ?? [],
@@ -1002,11 +1022,12 @@ export class PostgresRepository implements AcademyRepository {
 
         const userId = crypto.randomUUID();
         const userRes = await client.query(
-          `INSERT INTO public.users (id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)
+          `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE)
            RETURNING *`,
           [
             userId,
+            input.auth_user_id ?? null,
             input.school_id,
             input.first_name,
             input.last_name,
@@ -1097,6 +1118,10 @@ export class PostgresRepository implements AcademyRepository {
         const values: unknown[] = [targetUser.id];
         let idx = 2;
 
+        if (patch.auth_user_id !== undefined) {
+          fields.push(`auth_user_id = $${idx++}`);
+          values.push(patch.auth_user_id);
+        }
         if (patch.first_name !== undefined) {
           fields.push(`first_name = $${idx++}`);
           values.push(patch.first_name);

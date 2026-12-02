@@ -61,6 +61,7 @@ export interface School {
 
 export interface User {
   id: string;
+  auth_user_id?: string | null;
   school_id: string;
   first_name: string;
   last_name: string;

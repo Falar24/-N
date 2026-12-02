@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { UserRole, type User } from '../../shared/types.ts';
 import type { AcademyRepository } from '../db/repository.ts';
 import { verifySessionToken } from '../security/auth.ts';
+import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 
 export interface AuthContext {
   user: User;
@@ -13,7 +14,7 @@ export interface AuthenticatedRequest extends Request {
   auth?: AuthContext;
 }
 
-export function requireAuth(repo: AcademyRepository) {
+export function requireAuth(repo: AcademyRepository, supabaseAuth?: SupabaseAuthProvider) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const authHeader = req.headers.authorization;
@@ -22,16 +23,47 @@ export function requireAuth(repo: AcademyRepository) {
       }
 
       const token = authHeader.slice('Bearer '.length).trim();
-      const payload = verifySessionToken(token);
-      if (!payload) {
-        return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
+      let user: User | null = null;
+      let tokenJti = '';
+
+      if (supabaseAuth?.isEnabled()) {
+        const verified = await supabaseAuth.verifyAccessToken(token);
+        if (!verified) {
+          return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
+        }
+
+        tokenJti = verified.tokenJti;
+        if (await repo.isTokenRevoked(tokenJti)) {
+          return res.status(401).json({ error: 'Unauthorized: Session has been logged out' });
+        }
+
+        user = await repo.findUserByAuthUserId(verified.authUserId);
+        if (!user && verified.email) {
+          const matchedByEmail = await repo.findUserByEmail(verified.email);
+          if (matchedByEmail) {
+            if (matchedByEmail.auth_user_id && matchedByEmail.auth_user_id !== verified.authUserId) {
+              return res.status(401).json({ error: 'Unauthorized: Account identity mismatch' });
+            }
+            if (!matchedByEmail.auth_user_id) {
+              await repo.linkAuthUserId(matchedByEmail.id, verified.authUserId);
+            }
+            user = { ...matchedByEmail, auth_user_id: verified.authUserId };
+          }
+        }
+      } else {
+        const payload = verifySessionToken(token);
+        if (!payload) {
+          return res.status(401).json({ error: 'Unauthorized: Invalid or expired token' });
+        }
+
+        tokenJti = payload.jti;
+        if (await repo.isTokenRevoked(tokenJti)) {
+          return res.status(401).json({ error: 'Unauthorized: Session has been logged out' });
+        }
+
+        user = await repo.findUserById(payload.sub);
       }
 
-      if (await repo.isTokenRevoked(payload.jti)) {
-        return res.status(401).json({ error: 'Unauthorized: Session has been logged out' });
-      }
-
-      const user = await repo.findUserById(payload.sub);
       if (!user) {
         return res.status(401).json({ error: 'Unauthorized: User account not found' });
       }
@@ -52,7 +84,7 @@ export function requireAuth(repo: AcademyRepository) {
       req.auth = {
         user,
         schoolId: user.school_id,
-        tokenJti: payload.jti,
+        tokenJti,
       };
 
       return next();

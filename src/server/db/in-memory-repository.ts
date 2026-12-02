@@ -89,6 +89,22 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.findUserByEmail(email) ?? null;
   }
 
+  public async findUserByAuthUserId(authUserId: string): Promise<User | null> {
+    for (const user of this.store.users.values()) {
+      if (user.auth_user_id === authUserId) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  public async linkAuthUserId(userId: string, authUserId: string): Promise<void> {
+    const user = this.store.users.get(userId);
+    if (!user || user.auth_user_id) return;
+    user.auth_user_id = authUserId;
+    user.updated_at = new Date().toISOString();
+  }
+
   public async toPublicUser(user: User, includeAssignments = true): Promise<PublicUser> {
     return this.store.toPublicUser(user, includeAssignments);
   }
@@ -327,6 +343,7 @@ export class InMemoryRepository implements AcademyRepository {
       const adminId = crypto.randomUUID();
       const adminUser: User = {
         id: adminId,
+        auth_user_id: input.initial_admin.auth_user_id ?? null,
         school_id: schoolId,
         first_name: input.initial_admin.first_name,
         last_name: input.initial_admin.last_name,
@@ -416,6 +433,7 @@ export class InMemoryRepository implements AcademyRepository {
     const userId = crypto.randomUUID();
     const newUser: User = {
       id: userId,
+      auth_user_id: input.auth_user_id ?? null,
       school_id: input.school_id,
       first_name: input.first_name,
       last_name: input.last_name,
@@ -479,6 +497,7 @@ export class InMemoryRepository implements AcademyRepository {
       targetUser.email = normalized;
     }
 
+    if (patch.auth_user_id !== undefined) targetUser.auth_user_id = patch.auth_user_id;
     if (patch.first_name !== undefined) targetUser.first_name = patch.first_name;
     if (patch.last_name !== undefined) targetUser.last_name = patch.last_name;
     if (patch.role !== undefined) targetUser.role = patch.role;

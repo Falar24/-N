@@ -72,7 +72,7 @@ export class AcademyDataStore {
   public revokedTokenIds = new Set<string>();
 
   public toPublicUser(user: User, includeAssignments = true): PublicUser {
-    const { password_hash: _ignored, ...rest } = user;
+    const { password_hash: _ignoredPassword, auth_user_id: _ignoredAuthId, ...rest } = user;
     const publicUser: PublicUser = { ...rest };
     if (includeAssignments) {
       publicUser.assigned_categories = this.getUserCategoryAssignments(user.id, user.school_id);

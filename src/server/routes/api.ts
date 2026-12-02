@@ -17,7 +17,11 @@ import {
   TrainingStatus,
   UserRole,
 } from '../../shared/types.ts';
-import type { AcademyRepository, UpsertAttendanceEntry, UpsertMatchAppearanceEntry } from '../db/repository.ts';
+import type {
+  AcademyRepository,
+  UpsertAttendanceEntry,
+  UpsertMatchAppearanceEntry,
+} from '../db/repository.ts';
 import {
   assertCoachCategoryAccess,
   assertParentLinkedToPlayer,
@@ -28,6 +32,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/security.ts';
 import { hashPassword, signSessionToken, verifyPassword } from '../security/auth.ts';
+import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 
 const VALID_ROLES = new Set<string>(Object.values(UserRole));
 const VALID_STATUSES = new Set<string>(Object.values(PlayerStatus));
@@ -121,9 +126,12 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-export function createApiRouter(repo: AcademyRepository): Router {
+export function createApiRouter(
+  repo: AcademyRepository,
+  supabaseAuth?: SupabaseAuthProvider
+): Router {
   const router = Router();
-  const auth = requireAuth(repo);
+  const auth = requireAuth(repo, supabaseAuth);
 
   // ---------------------------------------------------------------------------
   // 1. AUTHENTICATION
@@ -136,6 +144,48 @@ export function createApiRouter(repo: AcademyRepository): Router {
 
       if (!email || !password) {
         return res.status(400).json({ error: 'Email and password are required' });
+      }
+
+      if (supabaseAuth?.isEnabled()) {
+        const sbSignIn = await supabaseAuth.signInWithPassword(email, password);
+        if (!sbSignIn) {
+          return res.status(401).json({ error: 'Invalid email or password' });
+        }
+
+        let user = await repo.findUserByAuthUserId(sbSignIn.authUserId);
+        if (!user && sbSignIn.email) {
+          const matchedByEmail = await repo.findUserByEmail(sbSignIn.email);
+          if (matchedByEmail) {
+            if (matchedByEmail.auth_user_id && matchedByEmail.auth_user_id !== sbSignIn.authUserId) {
+              return res.status(401).json({ error: 'Invalid email or password' });
+            }
+            if (!matchedByEmail.auth_user_id) {
+              await repo.linkAuthUserId(matchedByEmail.id, sbSignIn.authUserId);
+            }
+            user = { ...matchedByEmail, auth_user_id: sbSignIn.authUserId };
+          }
+        }
+
+        if (!user) {
+          return res.status(401).json({ error: 'Invalid email or password' });
+        }
+        if (!user.active) {
+          return res.status(403).json({ error: 'User account is deactivated' });
+        }
+
+        const school = await repo.getSchoolById(user.school_id);
+        if (!school) {
+          return res.status(403).json({ error: 'Associated school was not found' });
+        }
+        if (user.role !== UserRole.SUPERADMIN && !school.active) {
+          return res.status(403).json({ error: 'Your football school is currently deactivated' });
+        }
+
+        return res.json({
+          token: sbSignIn.accessToken,
+          user: await repo.toPublicUser(user),
+          school,
+        });
       }
 
       const user = await repo.findUserByEmail(email);
@@ -245,21 +295,55 @@ export function createApiRouter(repo: AcademyRepository): Router {
               last_name: initial_admin.last_name.trim(),
               email: initial_admin.email.trim().toLowerCase(),
               password_hash: hashPassword(initial_admin.password),
+              raw_password: initial_admin.password as string,
             }
           : undefined;
 
-      const result = await repo.createSchoolWithDefaults({
-        name: name.trim(),
-        short_name: short_name.trim(),
-        address: typeof address === 'string' ? address.trim() : '',
-        city: typeof city === 'string' ? city.trim() : '',
-        country: typeof country === 'string' ? country.trim() : '',
-        contact_email: typeof contact_email === 'string' ? contact_email.trim() : '',
-        phone: typeof phone === 'string' ? phone.trim() : '',
-        initial_admin: initialAdminInput,
-      });
+      let provisionedAuthUserId: string | null = null;
+      if (initialAdminInput && supabaseAuth?.canProvisionUsers()) {
+        const existingAdmin = await repo.findUserByEmail(initialAdminInput.email);
+        if (existingAdmin) {
+          return res.status(409).json({ error: 'Admin email already exists' });
+        }
+        const createdAuth = await supabaseAuth.createAuthUser({
+          email: initialAdminInput.email,
+          password: initialAdminInput.raw_password,
+          firstName: initialAdminInput.first_name,
+          lastName: initialAdminInput.last_name,
+          schoolId: 'pending',
+          role: UserRole.SCHOOL_ADMIN,
+          active: true,
+        });
+        provisionedAuthUserId = createdAuth.authUserId;
+      }
 
-      return res.status(201).json(result);
+      try {
+        const result = await repo.createSchoolWithDefaults({
+          name: name.trim(),
+          short_name: short_name.trim(),
+          address: typeof address === 'string' ? address.trim() : '',
+          city: typeof city === 'string' ? city.trim() : '',
+          country: typeof country === 'string' ? country.trim() : '',
+          contact_email: typeof contact_email === 'string' ? contact_email.trim() : '',
+          phone: typeof phone === 'string' ? phone.trim() : '',
+          initial_admin: initialAdminInput
+            ? {
+                auth_user_id: provisionedAuthUserId,
+                first_name: initialAdminInput.first_name,
+                last_name: initialAdminInput.last_name,
+                email: initialAdminInput.email,
+                password_hash: initialAdminInput.password_hash,
+              }
+            : undefined,
+        });
+
+        return res.status(201).json(result);
+      } catch (err) {
+        if (provisionedAuthUserId && supabaseAuth?.canProvisionUsers()) {
+          await supabaseAuth.deleteAuthUser(provisionedAuthUserId).catch(() => {});
+        }
+        throw err;
+      }
     })
   );
 
@@ -451,19 +535,48 @@ export function createApiRouter(repo: AcademyRepository): Router {
             }))
         : undefined;
 
-      const user = await repo.createUser({
-        school_id: targetSchoolId,
-        first_name: first_name.trim(),
-        last_name: last_name.trim(),
-        email: email.trim().toLowerCase(),
-        password_hash: hashPassword(password),
-        role: role as UserRole,
-        active: typeof active === 'boolean' ? active : true,
-        category_assignments: parsedAssignments,
-        linked_player_ids: parsedLinkedPlayerIds,
-      });
+      const normalizedEmail = email.trim().toLowerCase();
+      const targetActive = typeof active === 'boolean' ? active : true;
+      let provisionedAuthUserId: string | null = null;
 
-      return res.status(201).json({ user });
+      if (supabaseAuth?.canProvisionUsers()) {
+        const existingUser = await repo.findUserByEmail(normalizedEmail);
+        if (existingUser) {
+          return res.status(409).json({ error: 'A user with this email already exists' });
+        }
+        const createdAuth = await supabaseAuth.createAuthUser({
+          email: normalizedEmail,
+          password,
+          firstName: first_name.trim(),
+          lastName: last_name.trim(),
+          schoolId: targetSchoolId,
+          role: role as UserRole,
+          active: targetActive,
+        });
+        provisionedAuthUserId = createdAuth.authUserId;
+      }
+
+      try {
+        const user = await repo.createUser({
+          auth_user_id: provisionedAuthUserId,
+          school_id: targetSchoolId,
+          first_name: first_name.trim(),
+          last_name: last_name.trim(),
+          email: normalizedEmail,
+          password_hash: hashPassword(password),
+          role: role as UserRole,
+          active: targetActive,
+          category_assignments: parsedAssignments,
+          linked_player_ids: parsedLinkedPlayerIds,
+        });
+
+        return res.status(201).json({ user });
+      } catch (err) {
+        if (provisionedAuthUserId && supabaseAuth?.canProvisionUsers()) {
+          await supabaseAuth.deleteAuthUser(provisionedAuthUserId).catch(() => {});
+        }
+        throw err;
+      }
     })
   );
 
@@ -531,6 +644,17 @@ export function createApiRouter(repo: AcademyRepository): Router {
         category_assignments: parsedAssignments,
         linked_player_ids: parsedLinkedPlayerIds,
       });
+
+      if (user && targetUser.auth_user_id && supabaseAuth?.canProvisionUsers()) {
+        await supabaseAuth.updateAuthUser(targetUser.auth_user_id, {
+          email: isNonEmptyString(email) ? email.trim().toLowerCase() : undefined,
+          password: typeof password === 'string' && password.length > 0 ? password : undefined,
+          active: typeof active === 'boolean' ? active : undefined,
+          role: role !== undefined ? (role as UserRole) : undefined,
+          firstName: isNonEmptyString(first_name) ? first_name.trim() : undefined,
+          lastName: isNonEmptyString(last_name) ? last_name.trim() : undefined,
+        });
+      }
 
       return res.json({ user });
     })
