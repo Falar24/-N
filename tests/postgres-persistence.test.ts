@@ -21,11 +21,7 @@ import {
  * only this database handle, verifying persistence across full app restarts
  * (schools, seasons, users, categories, players, category history, and revoked tokens).
  */
-function createStatefulPgPool(): PgConnectionLike & {
-  getRlsStats: () => { claimsSetCount: number; roleAuthenticatedCount: number };
-} {
-  let claimsSetCount = 0;
-  let roleAuthenticatedCount = 0;
+function createStatefulPgPool(): PgConnectionLike {
   const schools: Array<Record<string, unknown>> = [];
   const users: Array<Record<string, unknown>> = [];
   const seasons: Array<Record<string, unknown>> = [];
@@ -79,12 +75,6 @@ function createStatefulPgPool(): PgConnectionLike & {
     let rows: Array<Record<string, unknown>> = [];
 
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
-      rows = [];
-    } else if (sql.startsWith("SELECT set_config('request.jwt.claims'")) {
-      claimsSetCount += 1;
-      rows = [{ set_config: String(values[0] ?? '') }];
-    } else if (sql === 'SET LOCAL ROLE authenticated') {
-      roleAuthenticatedCount += 1;
       rows = [];
     } else if (sql === 'SELECT 1') {
       rows = [{ '?column?': 1 }];
@@ -319,15 +309,11 @@ function createStatefulPgPool(): PgConnectionLike & {
     query: exec,
     connect: async () => client,
     end: async () => undefined,
-    getRlsStats: () => ({ claimsSetCount, roleAuthenticatedCount }),
   };
 }
 
 async function bootAppServer(pool: PgConnectionLike) {
-  const repo = new PostgresRepository(pool, {
-    runtimePool: pool,
-    requireRlsContext: true,
-  });
+  const repo = new PostgresRepository(pool);
   const { app } = createApp(repo);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -495,10 +481,6 @@ test('PostgreSQL repository persists schools, users, categories, players, and to
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     assert.equal(preRestartAdminTokenCheck.status, 200);
-
-    const stats = persistentDbPool.getRlsStats();
-    assert.ok(stats.claimsSetCount >= 8, 'Expected RLS JWT claims to be set per authenticated transaction');
-    assert.equal(stats.roleAuthenticatedCount, stats.claimsSetCount);
   } finally {
     await instance2.close();
   }

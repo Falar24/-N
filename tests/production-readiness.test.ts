@@ -35,7 +35,6 @@ test('1. Client source and Vite config never reference server secrets or @google
     'GEMINI_API_KEY',
     'SUPABASE_SERVICE_ROLE_KEY',
     'DATABASE_URL',
-    'DATABASE_RUNTIME_URL',
     'SESSION_SECRET',
     '@google/genai',
   ];
@@ -113,8 +112,6 @@ test('4. Vercel config and .env.example contain required production settings wit
     'GEMINI_API_KEY=',
     'APP_URL=',
     'DATABASE_URL=',
-    'DATABASE_RUNTIME_URL=',
-    'REQUIRE_SEPARATE_RUNTIME_DB=',
     'SUPABASE_URL=',
     'SUPABASE_ANON_KEY=',
     'SUPABASE_SERVICE_ROLE_KEY=',

@@ -1,5 +1,4 @@
 import pg, { type Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
-import { buildSupabaseJwtClaims, type DbRlsContext } from './rls-context.ts';
 
 let typeParsersConfigured = false;
 
@@ -29,7 +28,7 @@ export interface PgConnectionLike extends QueryableDb {
   end(): Promise<void>;
 }
 
-const poolsByConnString = new Map<string, Pool>();
+let sharedPool: Pool | null = null;
 
 function shouldUseSsl(connectionString: string): boolean {
   if (process.env.DATABASE_SSL === 'false') return false;
@@ -50,27 +49,13 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
   configurePgTypeParsers();
 
   const useSsl = shouldUseSsl(connectionString);
-  const defaultPoolMax = process.env.VERCEL ? 2 : 10;
-  const rejectUnauthorized =
-    process.env.PG_REJECT_UNAUTHORIZED === 'false'
-      ? false
-      : process.env.PG_REJECT_UNAUTHORIZED === 'true'
-        ? true
-        : !process.env.VERCEL; // On serverless managed DBs like Supabase pooler, allow standard CA verification or fallback if ca cert provided
-
-  const sslOpts = useSsl
-    ? {
-        rejectUnauthorized,
-        ...(process.env.PG_CA_CERT ? { ca: process.env.PG_CA_CERT.replace(/\\n/g, '\n') } : {}),
-      }
-    : false;
-
+  const defaultPoolMax = process.env.VERCEL ? 3 : 10;
   const pool = new pg.Pool({
     connectionString: connectionString.trim(),
     max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: sslOpts,
+    ssl: useSsl ? { rejectUnauthorized: false } : false,
   });
   pool.on('error', (err) => {
     console.error('[PostgreSQL Pool Error]', err.message);
@@ -78,32 +63,11 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
   return pool;
 }
 
-export function getPgPool(connectionString = process.env.DATABASE_URL): Pool {
-  const normalized = connectionString?.trim();
-  if (!normalized) {
-    throw new Error('DATABASE_URL environment variable is required to initialize PostgreSQL pool');
+export function getPgPool(): Pool {
+  if (!sharedPool) {
+    sharedPool = createPgPool();
   }
-  let pool = poolsByConnString.get(normalized);
-  if (!pool) {
-    pool = createPgPool(normalized);
-    poolsByConnString.set(normalized, pool);
-  }
-  return pool;
-}
-
-export function getRuntimePgPool(env: NodeJS.ProcessEnv = process.env): Pool {
-  const runtimeUrl = env.DATABASE_RUNTIME_URL?.trim();
-  const requireSeparate = env.REQUIRE_SEPARATE_RUNTIME_DB === 'true';
-  if (requireSeparate && !runtimeUrl) {
-    throw new Error(
-      'DATABASE_RUNTIME_URL environment variable is required when REQUIRE_SEPARATE_RUNTIME_DB=true'
-    );
-  }
-  const targetUrl = runtimeUrl || env.DATABASE_URL?.trim();
-  if (!targetUrl) {
-    throw new Error('DATABASE_RUNTIME_URL or DATABASE_URL environment variable is required');
-  }
-  return getPgPool(targetUrl);
+  return sharedPool;
 }
 
 export async function withPgTransaction<T>(
@@ -126,17 +90,4 @@ export async function withPgTransaction<T>(
   } finally {
     client.release();
   }
-}
-
-export async function withPgRlsTransaction<T>(
-  pool: PgConnectionLike,
-  rlsCtx: DbRlsContext,
-  fn: (client: QueryableDb) => Promise<T>
-): Promise<T> {
-  const claimsJson = JSON.stringify(buildSupabaseJwtClaims(rlsCtx));
-  return withPgTransaction(pool, async (client) => {
-    await client.query("SELECT set_config('request.jwt.claims', $1, true)", [claimsJson]);
-    await client.query('SET LOCAL ROLE authenticated');
-    return fn(client);
-  });
 }
