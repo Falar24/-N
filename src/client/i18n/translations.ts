@@ -347,6 +347,11 @@ export const translations = {
     },
     performance: {
       title: 'Performanse i ocjene igrača',
+      progressTitle: 'Napredak igrača kroz vrijeme',
+      progressHint: 'Prosječna ukupna ocjena po datumu, prema odabranim filtrima.',
+      progressInsufficient: 'Za prikaz napretka potrebne su ocjene s najmanje dva različita datuma.',
+      progressDetails: 'Prikaži podatke grafikona',
+      progressCount: 'Broj ocjena',
       subtitle: 'Strukturirano ocjenjivanje tehničkih, taktičkih, fizičkih i mentalnih segmenata (skala 1–5) uz težinske pohvale i opomene.',
       addEvaluation: 'Nova ocjena',
       editEvaluation: 'Uredi ocjenu',
@@ -911,6 +916,11 @@ export const translations = {
     },
     performance: {
       title: 'Player Performance & Ratings',
+      progressTitle: 'Player progress over time',
+      progressHint: 'Average overall rating per date, using the selected filters.',
+      progressInsufficient: 'Ratings on at least two different dates are required to show progress.',
+      progressDetails: 'Show chart data',
+      progressCount: 'Number of ratings',
       subtitle: 'Structured technical, tactical, physical, and mental assessments (1–5 scale) with weighted praises and warnings.',
       addEvaluation: 'New evaluation',
       editEvaluation: 'Edit evaluation',

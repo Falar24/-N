@@ -145,6 +145,23 @@ export function PerformanceView() {
     });
   }, [evaluations, seasonFilter, categoryFilter, playerFilter]);
 
+  // Group evaluations by date so multiple coaches on the same day do not distort the timeline.
+  const progressPoints = useMemo(() => {
+    if (playerFilter === 'ALL') return [];
+    const groups = new Map<string, { total: number; count: number }>();
+    for (const ev of filteredEvaluations) {
+      const date = ev.evaluation_date.slice(0, 10);
+      if (!Number.isFinite(Date.parse(date)) || !Number.isFinite(ev.overall_rating)) continue;
+      const group = groups.get(date) ?? { total: 0, count: 0 };
+      group.total += ev.overall_rating;
+      group.count += 1;
+      groups.set(date, group);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, group]) => ({
+      date, rating: group.total / group.count, count: group.count,
+    }));
+  }, [filteredEvaluations, playerFilter]);
+
   const canEditEvaluation = (ev: PlayerEvaluationWithDetails) => {
     if (!user) return false;
     if (
@@ -330,6 +347,48 @@ export function PerformanceView() {
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
           {error}
         </div>
+      )}
+
+      {!loading && !error && playerFilter !== 'ALL' && (
+        <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <h3 className="font-bold text-slate-900">{t.performance.progressTitle}</h3>
+          <p className="text-xs text-slate-600">{t.performance.progressHint}</p>
+          {progressPoints.length < 2 ? (
+            <p className="text-sm text-slate-500">{t.performance.progressInsufficient}</p>
+          ) : (() => {
+            const first = Date.parse(progressPoints[0].date);
+            const last = Date.parse(progressPoints[progressPoints.length - 1].date);
+            const x = (date: string) => 44 + 532 * (Date.parse(date) - first) / (last - first);
+            const y = (rating: number) => 156 - (rating - 1) * 34;
+            return (
+              <>
+                <svg viewBox="0 0 600 180" className="w-full max-w-3xl" role="img" aria-label={t.performance.progressTitle}>
+                  {[1, 2, 3, 4, 5].map((rating) => (
+                    <g key={rating}>
+                      <line x1={44} x2={576} y1={y(rating)} y2={y(rating)} stroke="#e2e8f0" />
+                      <text x={28} y={y(rating) + 4} textAnchor="end" fontSize={12} fill="#475569">{rating}</text>
+                    </g>
+                  ))}
+                  <polyline fill="none" stroke="#16a34a" strokeWidth={2.5} points={progressPoints.map((p) => `${x(p.date)},${y(p.rating)}`).join(' ')} />
+                  {progressPoints.map((p) => (
+                    <circle key={p.date} cx={x(p.date)} cy={y(p.rating)} r={4} fill="#16a34a">
+                      <title>{p.date}: {p.rating.toFixed(2)}/5 ({p.count})</title>
+                    </circle>
+                  ))}
+                  <text x={44} y={174} fontSize={11} fill="#475569">{progressPoints[0].date}</text>
+                  <text x={576} y={174} textAnchor="end" fontSize={11} fill="#475569">{progressPoints[progressPoints.length - 1].date}</text>
+                </svg>
+                <details className="text-sm text-slate-700">
+                  <summary className="cursor-pointer font-medium">{t.performance.progressDetails}</summary>
+                  <table className="w-full mt-2 text-left text-xs">
+                    <thead><tr><th scope="col">{t.performance.evaluationDate}</th><th scope="col">{t.performance.overall}</th><th scope="col">{t.performance.progressCount}</th></tr></thead>
+                    <tbody>{progressPoints.map((p) => <tr key={p.date} className="border-t border-slate-100"><td className="py-2">{p.date}</td><td>{p.rating.toFixed(2)}/5</td><td>{p.count}</td></tr>)}</tbody>
+                  </table>
+                </details>
+              </>
+            );
+          })()}
+        </section>
       )}
 
       {loading ? (
