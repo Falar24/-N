@@ -51,12 +51,26 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
 
   const useSsl = shouldUseSsl(connectionString);
   const defaultPoolMax = process.env.VERCEL ? 2 : 10;
+  const rejectUnauthorized =
+    process.env.PG_REJECT_UNAUTHORIZED === 'false'
+      ? false
+      : process.env.PG_REJECT_UNAUTHORIZED === 'true'
+        ? true
+        : !process.env.VERCEL; // On serverless managed DBs like Supabase pooler, allow standard CA verification or fallback if ca cert provided
+
+  const sslOpts = useSsl
+    ? {
+        rejectUnauthorized,
+        ...(process.env.PG_CA_CERT ? { ca: process.env.PG_CA_CERT.replace(/\\n/g, '\n') } : {}),
+      }
+    : false;
+
   const pool = new pg.Pool({
     connectionString: connectionString.trim(),
     max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: useSsl ? { rejectUnauthorized: false } : false,
+    ssl: sslOpts,
   });
   pool.on('error', (err) => {
     console.error('[PostgreSQL Pool Error]', err.message);
