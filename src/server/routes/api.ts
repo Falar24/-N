@@ -2319,6 +2319,25 @@ export function createApiRouter(
         typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
           ? req.query.categoryId
           : undefined;
+      const dateFromFilter =
+        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
+          ? req.query.dateFrom.trim()
+          : undefined;
+      const dateToFilter =
+        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
+          ? req.query.dateTo.trim()
+          : undefined;
+      const periodLabelParam =
+        typeof req.query.periodLabel === 'string' && req.query.periodLabel.trim()
+          ? req.query.periodLabel.trim()
+          : undefined;
+
+      if (dateFromFilter && !isValidDateString(dateFromFilter)) {
+        return res.status(400).json({ error: 'Invalid dateFrom format (expected YYYY-MM-DD)' });
+      }
+      if (dateToFilter && !isValidDateString(dateToFilter)) {
+        return res.status(400).json({ error: 'Invalid dateTo format (expected YYYY-MM-DD)' });
+      }
 
       const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
       const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
@@ -2346,6 +2365,9 @@ export function createApiRouter(
         assignedCatIds,
         seasonId: seasonIdFilter,
         categoryId: categoryIdFilter,
+        dateFrom: dateFromFilter,
+        dateTo: dateToFilter,
+        periodLabel: periodLabelParam,
       });
 
       return res.json({ report });
@@ -2374,6 +2396,25 @@ export function createApiRouter(
         typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
           ? req.query.categoryId
           : undefined;
+      const dateFromFilter =
+        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
+          ? req.query.dateFrom.trim()
+          : undefined;
+      const dateToFilter =
+        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
+          ? req.query.dateTo.trim()
+          : undefined;
+      const periodLabelParam =
+        typeof req.query.periodLabel === 'string' && req.query.periodLabel.trim()
+          ? req.query.periodLabel.trim()
+          : undefined;
+
+      if (dateFromFilter && !isValidDateString(dateFromFilter)) {
+        return res.status(400).json({ error: 'Invalid dateFrom format (expected YYYY-MM-DD)' });
+      }
+      if (dateToFilter && !isValidDateString(dateToFilter)) {
+        return res.status(400).json({ error: 'Invalid dateTo format (expected YYYY-MM-DD)' });
+      }
 
       const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
       const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
@@ -2401,6 +2442,9 @@ export function createApiRouter(
         assignedCatIds,
         seasonId: seasonIdFilter,
         categoryId: categoryIdFilter,
+        dateFrom: dateFromFilter,
+        dateTo: dateToFilter,
+        periodLabel: periodLabelParam,
       });
 
       const lines = [

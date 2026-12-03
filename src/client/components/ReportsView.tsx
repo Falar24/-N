@@ -1,13 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   ReportType,
+  TrainingPeriodType,
   type CategoryWithDetails,
   type ReportPreview,
   type Season,
 } from '../../shared/types.ts';
+import {
+  formatPeriodDisplayLabel,
+  getPeriodDateRange,
+  getTodayInZagreb,
+  shiftPeriodAnchor,
+} from '../../shared/training-dates.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+
+const PERIOD_ORDER: TrainingPeriodType[] = [
+  TrainingPeriodType.DAY,
+  TrainingPeriodType.WEEK,
+  TrainingPeriodType.MONTH,
+  TrainingPeriodType.QUARTER,
+  TrainingPeriodType.HALF_YEAR,
+  TrainingPeriodType.YEAR,
+  TrainingPeriodType.SEASON,
+  TrainingPeriodType.CUSTOM,
+  TrainingPeriodType.ALL,
+];
 
 export function ReportsView() {
   const { token, language, clearSession, t } = useAuth();
@@ -17,6 +36,12 @@ export function ReportsView() {
   const [reportType, setReportType] = useState<ReportType>(ReportType.ATTENDANCE);
   const [seasonFilter, setSeasonFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+
+  // Temporal filter state for ATTENDANCE report (default: ALL to preserve full season scope)
+  const [periodType, setPeriodType] = useState<TrainingPeriodType>(TrainingPeriodType.ALL);
+  const [anchorDate, setAnchorDate] = useState<string>(() => getTodayInZagreb());
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
 
   const [report, setReport] = useState<ReportPreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,14 +72,53 @@ export function ReportsView() {
     loadMeta();
   }, [loadMeta]);
 
+  const range = useMemo(() => {
+    return getPeriodDateRange(periodType, anchorDate, {
+      seasons,
+      selectedSeasonId: seasonFilter,
+      customFrom,
+      customTo,
+    });
+  }, [periodType, anchorDate, seasons, seasonFilter, customFrom, customTo]);
+
+  const periodDisplayLabel = useMemo(() => {
+    if (periodType === TrainingPeriodType.ALL) {
+      return language === 'hr' ? 'Cijelo dostupno razdoblje' : 'All available time';
+    }
+    return formatPeriodDisplayLabel(periodType, anchorDate, language, range);
+  }, [periodType, anchorDate, language, range]);
+
+  const canShiftPrev =
+    periodType !== TrainingPeriodType.CUSTOM &&
+    periodType !== TrainingPeriodType.ALL &&
+    periodType !== TrainingPeriodType.SEASON;
+  const canShiftNext = canShiftPrev;
+
+  const handleSelectPeriodType = (pt: TrainingPeriodType) => {
+    setPeriodType(pt);
+  };
+
+  const handleShiftPeriod = (direction: -1 | 1) => {
+    setAnchorDate((prev) => shiftPeriodAnchor(periodType, prev, direction));
+  };
+
+  const handleJumpToCurrentPeriod = () => {
+    setAnchorDate(getTodayInZagreb());
+  };
+
   const buildQueryParams = useCallback(() => {
     const params = new URLSearchParams();
     params.set('type', reportType);
     params.set('lang', language);
     if (seasonFilter !== 'ALL') params.set('seasonId', seasonFilter);
     if (categoryFilter !== 'ALL') params.set('categoryId', categoryFilter);
+    if (reportType === ReportType.ATTENDANCE) {
+      if (range.dateFrom) params.set('dateFrom', range.dateFrom);
+      if (range.dateTo) params.set('dateTo', range.dateTo);
+      if (periodDisplayLabel) params.set('periodLabel', periodDisplayLabel);
+    }
     return params.toString();
-  }, [reportType, language, seasonFilter, categoryFilter]);
+  }, [reportType, language, seasonFilter, categoryFilter, range.dateFrom, range.dateTo, periodDisplayLabel]);
 
   const loadPreview = useCallback(async () => {
     setLoading(true);
@@ -219,6 +283,112 @@ export function ReportsView() {
         </div>
       </div>
 
+      {/* Attendance Temporal Filter Bar */}
+      {reportType === ReportType.ATTENDANCE && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              {t.reports.periodLabel || (language === 'hr' ? 'Vremensko razdoblje' : 'Time period')}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t.reports.period}>
+            {PERIOD_ORDER.map((period) => {
+              const isActive = periodType === period;
+              return (
+                <button
+                  key={period}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => handleSelectPeriodType(period)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#0B1D39] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {t.reports.periods?.[period] || t.trainings.periods[period] || period}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-2 border-t border-slate-100">
+            {periodType === TrainingPeriodType.CUSTOM ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
+                    {t.trainings.dateFrom}:
+                  </label>
+                  <input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    className="min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
+                    {t.trainings.dateTo}:
+                  </label>
+                  <input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    className="min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
+                  />
+                </div>
+                <span className="text-xs font-mono tabular-nums text-slate-500">
+                  {periodDisplayLabel}
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {periodType !== TrainingPeriodType.ALL && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canShiftPrev}
+                      onClick={() => handleShiftPeriod(-1)}
+                      aria-label={t.trainings.prevPeriod}
+                      title={t.trainings.prevPeriod}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canShiftNext}
+                      onClick={() => handleShiftPeriod(1)}
+                      aria-label={t.trainings.nextPeriod}
+                      title={t.trainings.nextPeriod}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+
+                <span className="text-sm font-bold text-slate-900 font-mono tabular-nums px-1">
+                  {periodDisplayLabel}
+                </span>
+
+                {periodType !== TrainingPeriodType.ALL && (
+                  <button
+                    type="button"
+                    onClick={handleJumpToCurrentPeriod}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0B1D39] cursor-pointer whitespace-nowrap"
+                  >
+                    {t.trainings.currentPeriod}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 print:hidden">
           {error}
@@ -239,6 +409,7 @@ export function ReportsView() {
               </h3>
               <p className="text-xs text-slate-600 mt-1">
                 {t.categories.seasonLabel}: {report.season_label} · {t.players.category}: {report.category_label}
+                {report.period_label && ` · ${t.reports.period || (language === 'hr' ? 'Razdoblje' : 'Period')}: ${report.period_label}`}
               </p>
             </div>
             <div className="text-xs text-slate-500 font-mono tabular-nums sm:text-right">

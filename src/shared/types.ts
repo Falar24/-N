@@ -740,6 +740,7 @@ export interface ReportPreview {
   school_name: string;
   season_label: string;
   category_label: string;
+  period_label?: string;
   columns: string[];
   rows: Array<Array<string | number>>;
 }

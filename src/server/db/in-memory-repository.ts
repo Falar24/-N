@@ -1394,6 +1394,9 @@ export class InMemoryRepository implements AcademyRepository {
       assignedCatIds: Set<string> | null;
       seasonId?: string;
       categoryId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      periodLabel?: string;
     }
   ): Promise<ReportPreview> {
     return this.store.buildReportPreview(schoolId, opts);

@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Football Academy Manager (ŠN) — Complete Supabase PostgreSQL Schema & RLS
--- Mirrors /supabase/migrations/0001_initial_schema.sql, 0002_rls_policies.sql,
--- and 0003_rls_hardening.sql as a single reference DDL.
+-- Mirrors /supabase/migrations/0001_initial_schema.sql through
+-- 0005_rls_runtime_role.sql as a single reference DDL.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -494,6 +494,79 @@ AS $$
     );
 $$;
 
+CREATE OR REPLACE FUNCTION public.is_coach_assigned_to_player_session_history(
+  target_school_id UUID,
+  target_player_id UUID
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.current_app_school_id() = target_school_id
+    AND public.current_app_user_role() IN ('HEAD_COACH', 'ASSISTANT_COACH')
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM public.attendance_records ar
+        JOIN public.coach_category_assignments cca
+          ON cca.school_id = ar.school_id
+         AND cca.category_id = ar.category_id
+         AND cca.user_id = public.current_app_user_id()
+        WHERE ar.school_id = target_school_id
+          AND ar.player_id = target_player_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM public.match_appearances ma
+        JOIN public.coach_category_assignments cca
+          ON cca.school_id = ma.school_id
+         AND cca.category_id = ma.category_id
+         AND cca.user_id = public.current_app_user_id()
+        WHERE ma.school_id = target_school_id
+          AND ma.player_id = target_player_id
+      )
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_school_staff_profiles(target_user_ids UUID[])
+RETURNS TABLE (
+  id UUID,
+  first_name TEXT,
+  last_name TEXT,
+  email TEXT,
+  role TEXT
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT u.id,
+         u.first_name,
+         u.last_name,
+         CASE
+           WHEN public.is_superadmin()
+             OR (
+               u.school_id = public.current_app_school_id()
+               AND public.current_app_user_role() IN ('SCHOOL_ADMIN', 'HEAD_COACH', 'ASSISTANT_COACH')
+             )
+           THEN u.email
+           ELSE ''
+         END AS email,
+         u.role
+  FROM public.users u
+  WHERE u.id = ANY(COALESCE(target_user_ids, ARRAY[]::uuid[]))
+    AND u.role IN ('SUPERADMIN', 'SCHOOL_ADMIN', 'HEAD_COACH', 'ASSISTANT_COACH')
+    AND public.current_app_user_id() IS NOT NULL
+    AND (
+      public.is_superadmin()
+      OR u.school_id = public.current_app_school_id()
+      OR (u.role = 'SUPERADMIN' AND public.current_app_user_role() IS NOT NULL)
+    );
+$$;
+
 ALTER TABLE public.schools ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.seasons ENABLE ROW LEVEL SECURITY;
@@ -553,12 +626,12 @@ DROP POLICY IF EXISTS categories_write_policy ON public.categories;
 CREATE POLICY categories_write_policy ON public.categories FOR ALL USING (public.is_school_admin(school_id)) WITH CHECK (public.is_school_admin(school_id));
 
 DROP POLICY IF EXISTS coach_assignments_select_policy ON public.coach_category_assignments;
-CREATE POLICY coach_assignments_select_policy ON public.coach_category_assignments FOR SELECT USING (public.is_school_admin(school_id) OR (public.current_app_school_id() = school_id AND user_id = public.current_app_user_id()));
+CREATE POLICY coach_assignments_select_policy ON public.coach_category_assignments FOR SELECT USING (public.is_school_admin(school_id) OR public.is_coach_assigned_to_category(school_id, category_id));
 DROP POLICY IF EXISTS coach_assignments_write_policy ON public.coach_category_assignments;
 CREATE POLICY coach_assignments_write_policy ON public.coach_category_assignments FOR ALL USING (public.is_school_admin(school_id)) WITH CHECK (public.is_school_admin(school_id));
 
 DROP POLICY IF EXISTS players_select_policy ON public.players;
-CREATE POLICY players_select_policy ON public.players FOR SELECT USING (public.is_coach_assigned_to_category(school_id, category_id) OR public.is_parent_linked_to_player(school_id, id));
+CREATE POLICY players_select_policy ON public.players FOR SELECT USING (public.is_coach_assigned_to_category(school_id, category_id) OR public.is_parent_linked_to_player(school_id, id) OR public.is_coach_assigned_to_player_session_history(school_id, id));
 DROP POLICY IF EXISTS players_insert_policy ON public.players;
 CREATE POLICY players_insert_policy ON public.players FOR INSERT WITH CHECK (public.is_head_coach_assigned_to_category(school_id, category_id));
 DROP POLICY IF EXISTS players_update_policy ON public.players;

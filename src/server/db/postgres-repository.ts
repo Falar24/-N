@@ -3461,21 +3461,79 @@ export class PostgresRepository implements AcademyRepository {
       assignedCatIds: Set<string> | null;
       seasonId?: string;
       categoryId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      periodLabel?: string;
     }
   ): Promise<ReportPreview> {
-    const { type, language, assignedCatIds, seasonId, categoryId } = opts;
+    const { type, language, assignedCatIds, seasonId, categoryId, dateFrom, dateTo, periodLabel } = opts;
+
+    const attPromise =
+      type === ReportType.ATTENDANCE
+        ? (() => {
+            const attParams: unknown[] = [schoolId];
+            const attClauses = [
+              'ar.school_id = $1',
+              'ts.school_id = $1',
+              "ts.status = 'completed'",
+            ];
+            if (seasonId) {
+              attParams.push(seasonId);
+              attClauses.push(`ar.season_id = $${attParams.length}`);
+            }
+            if (categoryId) {
+              attParams.push(categoryId);
+              attClauses.push(`ar.category_id = $${attParams.length}`);
+            }
+            if (assignedCatIds) {
+              const catArray = Array.from(assignedCatIds);
+              attParams.push(catArray);
+              attClauses.push(`ar.category_id = ANY($${attParams.length}::uuid[])`);
+              attClauses.push(`ts.category_id = ANY($${attParams.length}::uuid[])`);
+            }
+            if (dateFrom) {
+              attParams.push(dateFrom);
+              attClauses.push(`ts.session_date >= $${attParams.length}`);
+            }
+            if (dateTo) {
+              attParams.push(dateTo);
+              attClauses.push(`ts.session_date <= $${attParams.length}`);
+            }
+            return this.pool.query(
+              `SELECT ar.*
+               FROM public.attendance_records ar
+               JOIN public.training_sessions ts ON ts.id = ar.training_session_id
+               WHERE ${attClauses.join(' AND ')}`,
+              attParams
+            );
+          })()
+        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
+
+    const evalPromise =
+      type === ReportType.PERFORMANCE
+        ? this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId])
+        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
+    const planPromise =
+      type === ReportType.PERFORMANCE
+        ? this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId])
+        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
+    const appPromise =
+      type === ReportType.MATCHES
+        ? this.pool.query(
+            'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
+            [schoolId]
+          )
+        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
+
     const [school, seasonsRes, catsRes, playersRes, attRes, evalRes, planRes, appRes] = await Promise.all([
       this.getSchoolById(schoolId),
       this.pool.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
       this.pool.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
       this.pool.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
-      this.pool.query(
-        'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
-        [schoolId]
-      ),
+      attPromise,
+      evalPromise,
+      planPromise,
+      appPromise,
     ]);
 
     const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
@@ -3573,6 +3631,7 @@ export class PostgresRepository implements AcademyRepository {
         school_name: school?.name ?? '',
         season_label: seasonLabel,
         category_label: categoryLabel,
+        period_label: periodLabel ?? (dateFrom || dateTo ? `${dateFrom ?? ''} – ${dateTo ?? ''}` : undefined),
         columns,
         rows,
       };

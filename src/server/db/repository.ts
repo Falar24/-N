@@ -524,6 +524,9 @@ export interface AcademyRepository {
       assignedCatIds: Set<string> | null;
       seasonId?: string;
       categoryId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      periodLabel?: string;
     }
   ): Promise<ReportPreview>;
   getParentChildrenProfiles(parentUserId: string, schoolId: string): Promise<ParentChildProfile[]>;

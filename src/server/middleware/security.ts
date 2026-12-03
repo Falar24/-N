@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { UserRole, type User } from '../../shared/types.ts';
 import type { AcademyRepository } from '../db/repository.ts';
+import { runWithRlsContext } from '../db/rls-context.ts';
 import { verifySessionToken } from '../security/auth.ts';
 import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 
@@ -72,7 +73,7 @@ export function requireAuth(repo: AcademyRepository, supabaseAuth?: SupabaseAuth
         return res.status(403).json({ error: 'Account is deactivated' });
       }
 
-      const school = await repo.getSchoolById(user.school_id);
+      const school = await repo.getSchoolForAuth(user.school_id);
       if (!school) {
         return res.status(403).json({ error: 'Assigned school does not exist' });
       }
@@ -87,7 +88,15 @@ export function requireAuth(repo: AcademyRepository, supabaseAuth?: SupabaseAuth
         tokenJti,
       };
 
-      return next();
+      return runWithRlsContext(
+        {
+          userId: user.id,
+          authUserId: user.auth_user_id ?? null,
+          schoolId: user.school_id,
+          role: user.role,
+        },
+        () => next()
+      );
     } catch (err) {
       return next(err);
     }

@@ -1001,9 +1001,12 @@ export class AcademyDataStore {
       assignedCatIds: Set<string> | null;
       seasonId?: string;
       categoryId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      periodLabel?: string;
     }
   ): ReportPreview {
-    const { type, language, assignedCatIds, seasonId, categoryId } = opts;
+    const { type, language, assignedCatIds, seasonId, categoryId, dateFrom, dateTo, periodLabel } = opts;
     const school = this.schools.get(schoolId);
     const seasonObj = seasonId ? this.seasons.get(seasonId) : undefined;
     const categoryObj = categoryId ? this.categories.get(categoryId) : undefined;
@@ -1063,13 +1066,20 @@ export class AcademyDataStore {
       const rows = scopedPlayers.map((p) => {
         const cat = this.categories.get(p.category_id);
         const season = cat ? this.seasons.get(cat.season_id) : undefined;
-        const records = Array.from(this.attendanceRecords.values()).filter(
-          (a) =>
-            a.school_id === schoolId &&
-            a.player_id === p.id &&
-            (!seasonId || a.season_id === seasonId) &&
-            (!categoryId || a.category_id === categoryId)
-        );
+        const records = Array.from(this.attendanceRecords.values()).filter((a) => {
+          if (a.school_id !== schoolId) return false;
+          if (a.player_id !== p.id) return false;
+          if (seasonId && a.season_id !== seasonId) return false;
+          if (categoryId && a.category_id !== categoryId) return false;
+          if (assignedCatIds && !assignedCatIds.has(a.category_id)) return false;
+          const tr = this.trainingSessions.get(a.training_session_id);
+          if (!tr || tr.school_id !== schoolId) return false;
+          if (assignedCatIds && !assignedCatIds.has(tr.category_id)) return false;
+          if (tr.status !== TrainingStatus.COMPLETED) return false;
+          if (dateFrom && tr.session_date < dateFrom) return false;
+          if (dateTo && tr.session_date > dateTo) return false;
+          return true;
+        });
         const present = records.filter((r) => r.status === AttendanceStatus.PRESENT).length;
         const late = records.filter((r) => r.status === AttendanceStatus.LATE).length;
         const excused = records.filter((r) => r.status === AttendanceStatus.EXCUSED).length;
@@ -1099,6 +1109,7 @@ export class AcademyDataStore {
         school_name: school?.name ?? '',
         season_label: seasonLabel,
         category_label: categoryLabel,
+        period_label: periodLabel ?? (dateFrom || dateTo ? `${dateFrom ?? ''} – ${dateTo ?? ''}` : undefined),
         columns,
         rows,
       };
