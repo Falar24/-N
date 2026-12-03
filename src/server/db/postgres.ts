@@ -51,22 +51,23 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
 
   const useSsl = shouldUseSsl(connectionString);
   const defaultPoolMax = process.env.VERCEL ? 2 : 10;
-  const rejectUnauthorized =
-    process.env.PG_REJECT_UNAUTHORIZED === 'false'
-      ? false
-      : process.env.PG_REJECT_UNAUTHORIZED === 'true'
-        ? true
-        : !process.env.VERCEL; // On serverless managed DBs like Supabase pooler, allow standard CA verification or fallback if ca cert provided
-
+  // pg-connection-string SSL parameters can replace the explicit ssl object.
+  // Keep TLS configuration in one place for both system and runtime pools.
+  const parsedUrl = new URL(connectionString.trim());
+  for (const key of ['ssl', 'sslmode', 'sslcert', 'sslkey', 'sslrootcert', 'uselibpqcompat']) {
+    parsedUrl.searchParams.delete(key);
+  }
+  const rejectUnauthorized = process.env.PG_REJECT_UNAUTHORIZED !== 'false';
+  const ca = process.env.PG_CA_CERT?.trim().replace(/\\n/g, '\n');
   const sslOpts = useSsl
     ? {
         rejectUnauthorized,
-        ...(process.env.PG_CA_CERT ? { ca: process.env.PG_CA_CERT.replace(/\\n/g, '\n') } : {}),
+        ...(ca ? { ca } : {}),
       }
     : false;
 
   const pool = new pg.Pool({
-    connectionString: connectionString.trim(),
+    connectionString: parsedUrl.toString(),
     max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
