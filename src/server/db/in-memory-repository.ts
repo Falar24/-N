@@ -278,6 +278,10 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.schools.get(schoolId) ?? null;
   }
 
+  public async getSchoolForAuth(schoolId: string): Promise<School | null> {
+    return this.store.schools.get(schoolId) ?? null;
+  }
+
   public async listSchoolsWithCounts(): Promise<SchoolWithCounts[]> {
     return Array.from(this.store.schools.values()).map((school) => {
       const userCount = Array.from(this.store.users.values()).filter(
@@ -761,6 +765,9 @@ export class InMemoryRepository implements AcademyRepository {
     if (!player) return null;
     const targetCategory = this.store.categories.get(input.new_category_id);
     if (!targetCategory) return null;
+    if (targetCategory.school_id !== player.school_id) {
+      throw new RepositoryError(403, 'Forbidden: Target category belongs to another school');
+    }
 
     for (const entry of this.store.playerHistory.values()) {
       if (entry.player_id === player.id && entry.school_id === player.school_id && entry.valid_to === null) {
@@ -966,19 +973,29 @@ export class InMemoryRepository implements AcademyRepository {
     const training = this.store.trainingSessions.get(trainingId);
     if (!training) return null;
 
+    const existingRecordsByPlayerId = new Map<string, AttendanceRecord>();
+    for (const rec of this.store.attendanceRecords.values()) {
+      if (rec.training_session_id === training.id && rec.school_id === training.school_id) {
+        existingRecordsByPlayerId.set(rec.player_id, rec);
+      }
+    }
+
+    for (const entry of input.entries) {
+      const player = this.store.players.get(entry.player_id);
+      if (!player) {
+        throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+      }
+      if (player.school_id !== training.school_id) {
+        throw new RepositoryError(403, 'Forbidden: Player belongs to another school');
+      }
+      if (player.category_id !== training.category_id && !existingRecordsByPlayerId.has(player.id)) {
+        throw new RepositoryError(403, 'Forbidden: Player does not belong to this training category');
+      }
+    }
+
     const now = new Date().toISOString();
     for (const entry of input.entries) {
-      let existingRecord: AttendanceRecord | undefined;
-      for (const rec of this.store.attendanceRecords.values()) {
-        if (
-          rec.training_session_id === training.id &&
-          rec.player_id === entry.player_id &&
-          rec.school_id === training.school_id
-        ) {
-          existingRecord = rec;
-          break;
-        }
-      }
+      const existingRecord = existingRecordsByPlayerId.get(entry.player_id);
 
       if (existingRecord) {
         existingRecord.status = entry.status;
@@ -989,7 +1006,7 @@ export class InMemoryRepository implements AcademyRepository {
         existingRecord.updated_at = now;
       } else {
         const recId = crypto.randomUUID();
-        this.store.attendanceRecords.set(recId, {
+        const created: AttendanceRecord = {
           id: recId,
           school_id: training.school_id,
           training_session_id: training.id,
@@ -1003,7 +1020,9 @@ export class InMemoryRepository implements AcademyRepository {
           recorded_by_user_id: input.recorded_by_user_id,
           created_at: now,
           updated_at: now,
-        });
+        };
+        this.store.attendanceRecords.set(recId, created);
+        existingRecordsByPlayerId.set(entry.player_id, created);
       }
     }
 
@@ -1317,19 +1336,29 @@ export class InMemoryRepository implements AcademyRepository {
     const match = this.store.matches.get(matchId);
     if (!match) return null;
 
+    const existingAppsByPlayerId = new Map<string, MatchAppearance>();
+    for (const app of this.store.matchAppearances.values()) {
+      if (app.match_id === match.id && app.school_id === match.school_id) {
+        existingAppsByPlayerId.set(app.player_id, app);
+      }
+    }
+
+    for (const entry of input.entries) {
+      const player = this.store.players.get(entry.player_id);
+      if (!player) {
+        throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+      }
+      if (player.school_id !== match.school_id) {
+        throw new RepositoryError(403, 'Forbidden: Player belongs to another school');
+      }
+      if (player.category_id !== match.category_id && !existingAppsByPlayerId.has(player.id)) {
+        throw new RepositoryError(403, 'Forbidden: Player does not belong to this match category');
+      }
+    }
+
     const now = new Date().toISOString();
     for (const entry of input.entries) {
-      let existingApp: MatchAppearance | undefined;
-      for (const app of this.store.matchAppearances.values()) {
-        if (
-          app.match_id === match.id &&
-          app.player_id === entry.player_id &&
-          app.school_id === match.school_id
-        ) {
-          existingApp = app;
-          break;
-        }
-      }
+      const existingApp = existingAppsByPlayerId.get(entry.player_id);
 
       if (existingApp) {
         existingApp.played = entry.played;
@@ -1344,7 +1373,7 @@ export class InMemoryRepository implements AcademyRepository {
         existingApp.updated_at = now;
       } else {
         const appId = crypto.randomUUID();
-        this.store.matchAppearances.set(appId, {
+        const created: MatchAppearance = {
           id: appId,
           school_id: match.school_id,
           match_id: match.id,
@@ -1362,7 +1391,9 @@ export class InMemoryRepository implements AcademyRepository {
           recorded_by_user_id: input.recorded_by_user_id,
           created_at: now,
           updated_at: now,
-        });
+        };
+        this.store.matchAppearances.set(appId, created);
+        existingAppsByPlayerId.set(entry.player_id, created);
       }
     }
 

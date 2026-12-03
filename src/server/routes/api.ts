@@ -23,6 +23,7 @@ import type {
   UpsertAttendanceEntry,
   UpsertMatchAppearanceEntry,
 } from '../db/repository.ts';
+import { runWithRlsContext } from '../db/rls-context.ts';
 import {
   assertCoachCategoryAccess,
   assertParentLinkedToPlayer,
@@ -174,7 +175,7 @@ export function createApiRouter(
           return res.status(403).json({ error: 'User account is deactivated' });
         }
 
-        const school = await repo.getSchoolById(user.school_id);
+        const school = await repo.getSchoolForAuth(user.school_id);
         if (!school) {
           return res.status(403).json({ error: 'Associated school was not found' });
         }
@@ -182,9 +183,19 @@ export function createApiRouter(
           return res.status(403).json({ error: 'Your football school is currently deactivated' });
         }
 
+        const publicUser = await runWithRlsContext(
+          {
+            userId: user.id,
+            authUserId: user.auth_user_id ?? null,
+            schoolId: user.school_id,
+            role: user.role,
+          },
+          () => repo.toPublicUser(user)
+        );
+
         return res.json({
           token: sbSignIn.accessToken,
-          user: await repo.toPublicUser(user),
+          user: publicUser,
           school,
         });
       }
@@ -198,7 +209,7 @@ export function createApiRouter(
         return res.status(403).json({ error: 'User account is deactivated' });
       }
 
-      const school = await repo.getSchoolById(user.school_id);
+      const school = await repo.getSchoolForAuth(user.school_id);
       if (!school) {
         return res.status(403).json({ error: 'Associated school was not found' });
       }
@@ -213,9 +224,19 @@ export function createApiRouter(
         role: user.role,
       });
 
+      const publicUser = await runWithRlsContext(
+        {
+          userId: user.id,
+          authUserId: user.auth_user_id ?? null,
+          schoolId: user.school_id,
+          role: user.role,
+        },
+        () => repo.toPublicUser(user)
+      );
+
       return res.json({
         token,
-        user: await repo.toPublicUser(user),
+        user: publicUser,
         school,
       });
     })
@@ -1114,6 +1135,7 @@ export function createApiRouter(
       if (targetCategory.school_id !== player.school_id) {
         return res.status(403).json({ error: 'Forbidden: Target category belongs to another school' });
       }
+      if (!(await assertCoachCategoryAccess(repo, req, res, targetCategory.id))) return;
 
       if (targetCategory.id === player.category_id) {
         return res.status(400).json({ error: 'Player is already assigned to this category' });
@@ -1496,6 +1518,7 @@ export function createApiRouter(
       }
 
       const normalizedEntries: UpsertAttendanceEntry[] = [];
+      let existingRecordedPlayerIds: Set<string> | null = null;
       for (const entry of entries) {
         if (!entry || !isNonEmptyString(entry.player_id) || !VALID_ATTENDANCE_STATUSES.has(entry.status)) {
           return res.status(400).json({ error: 'Each attendance entry requires valid player_id and status' });
@@ -1506,6 +1529,19 @@ export function createApiRouter(
         }
         if (player.school_id !== training.school_id) {
           return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+        }
+        if (player.category_id !== training.category_id) {
+          if (!existingRecordedPlayerIds) {
+            const existingData = await repo.getTrainingAttendance(training.id);
+            existingRecordedPlayerIds = new Set(
+              (existingData?.roster ?? [])
+                .filter((item) => item.record !== null)
+                .map((item) => item.player_id)
+            );
+          }
+          if (!existingRecordedPlayerIds.has(player.id)) {
+            return res.status(403).json({ error: 'Forbidden: Player does not belong to this training category' });
+          }
         }
         if (entry.absence_reason !== undefined && !VALID_ABSENCE_REASONS.has(entry.absence_reason)) {
           return res.status(400).json({ error: 'Invalid absence_reason value' });
@@ -2197,6 +2233,7 @@ export function createApiRouter(
       }
 
       const normalizedEntries: UpsertMatchAppearanceEntry[] = [];
+      let existingAppearancePlayerIds: Set<string> | null = null;
       for (const entry of entries) {
         if (!entry || !isNonEmptyString(entry.player_id) || typeof entry.played !== 'boolean') {
           return res.status(400).json({ error: 'Each appearance entry requires player_id and played boolean' });
@@ -2207,6 +2244,19 @@ export function createApiRouter(
         }
         if (player.school_id !== match.school_id) {
           return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+        }
+        if (player.category_id !== match.category_id) {
+          if (!existingAppearancePlayerIds) {
+            const existingData = await repo.getMatchAppearances(match.id);
+            existingAppearancePlayerIds = new Set(
+              (existingData?.roster ?? [])
+                .filter((item) => item.appearance !== null)
+                .map((item) => item.player_id)
+            );
+          }
+          if (!existingAppearancePlayerIds.has(player.id)) {
+            return res.status(403).json({ error: 'Forbidden: Player does not belong to this match category' });
+          }
         }
         if (
           (entry.minutes_played !== undefined && !isNonNegativeInt(entry.minutes_played)) ||

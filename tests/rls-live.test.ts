@@ -204,6 +204,32 @@ test(
         return r.rows.map((x) => String(x.id));
       });
       assert.deepEqual(adminBPlayers, [playerB1Id]);
+
+      // 6. Phase 2: get_school_staff_profiles hides email from PARENT and exposes staff email to HEAD_COACH
+      const coachStaffView = await queryAsAuthUser(headAAuthId, async (c) => {
+        const r = await c.query(
+          'SELECT id, email FROM public.get_school_staff_profiles($1::uuid[])',
+          [[headAUserId, assistAUserId, adminBUserId]]
+        );
+        return r.rows;
+      });
+      assert.equal(coachStaffView.length, 2);
+      assert.ok(coachStaffView.every((row) => String(row.email).includes('@')));
+
+      const parentStaffView = await queryAsAuthUser(parentAAuthId, async (c) => {
+        const r = await c.query(
+          'SELECT id, email FROM public.get_school_staff_profiles($1::uuid[])',
+          [[headAUserId]]
+        );
+        return r.rows;
+      });
+      assert.equal(parentStaffView.length, 1);
+      assert.equal(parentStaffView[0].email, '');
+
+      // 7. Phase 2: authenticated role cannot read revoked_tokens directly
+      await assert.rejects(() =>
+        queryAsAuthUser(adminAAuthId, (c) => c.query('SELECT * FROM public.revoked_tokens LIMIT 1'))
+      );
     } finally {
       if (cleanupIds.schools.length > 0) {
         await pool.query('DELETE FROM public.schools WHERE id = ANY($1::uuid[])', [cleanupIds.schools]);

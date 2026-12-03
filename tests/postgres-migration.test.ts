@@ -87,6 +87,7 @@ test('PostgreSQL migrations 0001, 0002, and 0003 define all tables, indexes, and
   assert.match(rlsSql, /CREATE POLICY revoked_tokens_deny_all ON public\.revoked_tokens/);
 
   const migration0004Sql = await fs.readFile(path.join(migrationsDir, '0004_multiple_head_coaches.sql'), 'utf8');
+  const migration0005Sql = await fs.readFile(path.join(migrationsDir, '0005_rls_runtime_role.sql'), 'utf8');
 
   // Migration 0003 hardening checks
   assert.match(hardeningSql, /chk_player_evaluations_overall_rating_range/);
@@ -101,6 +102,19 @@ test('PostgreSQL migrations 0001, 0002, and 0003 define all tables, indexes, and
   // Migration 0004 checks
   assert.match(migration0004Sql, /DROP INDEX IF EXISTS public\.idx_one_head_coach_per_category/);
   assert.match(migration0004Sql, /idx_coach_assignments_category_role/);
+
+  // Migration 0005 least-privilege runtime role & RLS helper checks
+  assert.match(migration0005Sql, /CREATE ROLE academy_runtime/i);
+  assert.match(migration0005Sql, /NOINHERIT/i);
+  assert.match(migration0005Sql, /NOBYPASSRLS/i);
+  assert.match(migration0005Sql, /GRANT authenticated TO academy_runtime/i);
+  assert.match(migration0005Sql, /REVOKE ALL ON TABLE public\.revoked_tokens FROM PUBLIC, authenticated, academy_runtime/i);
+  assert.match(migration0005Sql, /REVOKE ALL ON TABLE public\.revoked_tokens FROM anon/i);
+  assert.match(migration0005Sql, /CREATE OR REPLACE FUNCTION public\.get_school_staff_profiles/i);
+  assert.match(migration0005Sql, /CREATE OR REPLACE FUNCTION public\.complete_training_session_from_attendance/i);
+  assert.match(migration0005Sql, /CREATE OR REPLACE FUNCTION public\.complete_match_from_appearances/i);
+  assert.match(migration0005Sql, /CREATE OR REPLACE FUNCTION public\.is_coach_assigned_to_player_session_history/i);
+  assert.equal(/PASSWORD\s+'/i.test(migration0005Sql), false, 'Migration must not hardcode role passwords');
 });
 
 test('runMigrations applies SQL files in order and skips already applied ones', async () => {
@@ -122,6 +136,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0002_rls_policies.sql',
     '0003_rls_hardening.sql',
     '0004_multiple_head_coaches.sql',
+    '0005_rls_runtime_role.sql',
   ]);
 
   const secondRun = await runMigrations(pool);
@@ -252,6 +267,7 @@ test('createDefaultRepository refuses in-memory fallback in production or Vercel
   );
 
   const prevDbUrl = process.env.DATABASE_URL;
+  const prevRuntimeUrl = process.env.DATABASE_RUNTIME_URL;
   process.env.DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:5432/academy_test';
   try {
     const prodRepo = createDefaultRepository({
@@ -259,11 +275,34 @@ test('createDefaultRepository refuses in-memory fallback in production or Vercel
       DATABASE_URL: process.env.DATABASE_URL,
     });
     assert.equal(prodRepo.storageBackend, 'database');
+
+    assert.throws(
+      () =>
+        createDefaultRepository({
+          NODE_ENV: 'production',
+          DATABASE_URL: process.env.DATABASE_URL,
+          REQUIRE_SEPARATE_RUNTIME_DB: 'true',
+        }),
+      /DATABASE_RUNTIME_URL environment variable is required/
+    );
+
+    const dualPoolRepo = createDefaultRepository({
+      NODE_ENV: 'production',
+      DATABASE_URL: process.env.DATABASE_URL,
+      DATABASE_RUNTIME_URL: 'postgres://academy_runtime:runtimepass@127.0.0.1:6543/academy_test',
+      REQUIRE_SEPARATE_RUNTIME_DB: 'true',
+    });
+    assert.equal(dualPoolRepo.storageBackend, 'database');
   } finally {
     if (prevDbUrl === undefined) {
       delete process.env.DATABASE_URL;
     } else {
       process.env.DATABASE_URL = prevDbUrl;
+    }
+    if (prevRuntimeUrl === undefined) {
+      delete process.env.DATABASE_RUNTIME_URL;
+    } else {
+      process.env.DATABASE_RUNTIME_URL = prevRuntimeUrl;
     }
   }
 });

@@ -48,7 +48,13 @@ import {
   type User,
 } from '../../shared/types.ts';
 import { computeTrainingDurationMinutes } from '../../shared/training-dates.ts';
-import { withPgTransaction, type PgConnectionLike, type QueryableDb } from './postgres.ts';
+import {
+  withPgRlsTransaction,
+  withPgTransaction,
+  type PgConnectionLike,
+  type QueryableDb,
+} from './postgres.ts';
+import { getCurrentRlsContext } from './rls-context.ts';
 import {
   RepositoryError,
   type AcademyRepository,
@@ -111,6 +117,9 @@ function translatePgError(err: unknown): never {
   }
   if (pgErr?.code === '23503') {
     throw new RepositoryError(400, 'Referenced record does not exist');
+  }
+  if (pgErr?.code === '42501') {
+    throw new RepositoryError(403, 'Forbidden: Database row-level security policy denied this operation');
   }
   throw err;
 }
@@ -335,17 +344,99 @@ function mapMatchAppearance(row: Record<string, unknown>): MatchAppearance {
   };
 }
 
+export interface PostgresRepositoryOptions {
+  runtimePool?: PgConnectionLike;
+  requireRlsContext?: boolean;
+}
+
 export class PostgresRepository implements AcademyRepository {
   public readonly storageBackend = 'database' as const;
-  private readonly pool: PgConnectionLike;
+  private readonly systemPool: PgConnectionLike;
+  private readonly runtimePool: PgConnectionLike;
+  private readonly requireRlsContext: boolean;
 
-  constructor(pool: PgConnectionLike) {
-    this.pool = pool;
+  constructor(pool: PgConnectionLike, options: PostgresRepositoryOptions = {}) {
+    this.systemPool = pool;
+    this.runtimePool = options.runtimePool ?? pool;
+    this.requireRlsContext = options.requireRlsContext ?? false;
+  }
+
+  private async withUserDb<T>(fn: (db: QueryableDb) => Promise<T>): Promise<T> {
+    const rlsCtx = getCurrentRlsContext();
+    if (!rlsCtx) {
+      if (this.requireRlsContext) {
+        throw new RepositoryError(401, 'Unauthorized: Missing database RLS security context');
+      }
+      try {
+        return await fn(this.runtimePool);
+      } catch (err) {
+        translatePgError(err);
+      }
+    }
+    try {
+      return await withPgRlsTransaction(this.runtimePool, rlsCtx, fn);
+    } catch (err) {
+      translatePgError(err);
+    }
+  }
+
+  private async withUserTx<T>(fn: (client: QueryableDb) => Promise<T>): Promise<T> {
+    const rlsCtx = getCurrentRlsContext();
+    if (!rlsCtx) {
+      if (this.requireRlsContext) {
+        throw new RepositoryError(401, 'Unauthorized: Missing database RLS security context');
+      }
+      try {
+        return await withPgTransaction(this.runtimePool, fn);
+      } catch (err) {
+        translatePgError(err);
+      }
+    }
+    try {
+      return await withPgRlsTransaction(this.runtimePool, rlsCtx, fn);
+    } catch (err) {
+      translatePgError(err);
+    }
+  }
+
+  private shouldUseStaffProfileRpc(): boolean {
+    const rlsCtx = getCurrentRlsContext();
+    return Boolean(
+      rlsCtx && rlsCtx.role !== UserRole.SUPERADMIN && rlsCtx.role !== UserRole.SCHOOL_ADMIN
+    );
+  }
+
+  private async fetchStaffProfiles(
+    db: QueryableDb,
+    userIds: string[],
+    includeContactFields = true
+  ): Promise<Map<string, { first_name: string; last_name: string; email: string; role: string }>> {
+    const uniqueIds = Array.from(new Set(userIds)).filter(isUuid);
+    if (uniqueIds.length === 0) return new Map();
+
+    const queryText = this.shouldUseStaffProfileRpc()
+      ? 'SELECT id, first_name, last_name, email, role FROM public.get_school_staff_profiles($1::uuid[])'
+      : includeContactFields
+        ? 'SELECT id, first_name, last_name, email, role FROM public.users WHERE id = ANY($1::uuid[])'
+        : 'SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])';
+
+    const res = await db.query(queryText, [uniqueIds]);
+    return new Map(
+      res.rows.map((r) => [
+        String(r.id),
+        {
+          first_name: String(r.first_name),
+          last_name: String(r.last_name),
+          email: String(r.email ?? ''),
+          role: String(r.role ?? ''),
+        },
+      ])
+    );
   }
 
   public async ping(): Promise<boolean> {
     try {
-      await this.pool.query('SELECT 1');
+      await this.systemPool.query('SELECT 1');
       return true;
     } catch {
       return false;
@@ -353,7 +444,7 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async isTokenRevoked(jti: string): Promise<boolean> {
-    const res = await this.pool.query(
+    const res = await this.systemPool.query(
       'SELECT 1 FROM public.revoked_tokens WHERE jti = $1 AND expires_at > NOW() LIMIT 1',
       [jti]
     );
@@ -361,7 +452,7 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async revokeToken(jti: string): Promise<void> {
-    await this.pool.query(
+    await this.systemPool.query(
       `INSERT INTO public.revoked_tokens (jti, expires_at)
        VALUES ($1, NOW() + INTERVAL '24 hours')
        ON CONFLICT (jti) DO NOTHING`,
@@ -371,13 +462,13 @@ export class PostgresRepository implements AcademyRepository {
 
   public async findUserById(userId: string): Promise<User | null> {
     if (!isUuid(userId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.users WHERE id = $1 LIMIT 1', [userId]);
+    const res = await this.systemPool.query('SELECT * FROM public.users WHERE id = $1 LIMIT 1', [userId]);
     return res.rows[0] ? mapUser(res.rows[0]) : null;
   }
 
   public async findUserByEmail(email: string): Promise<User | null> {
     const normalized = email.trim().toLowerCase();
-    const res = await this.pool.query('SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1', [
+    const res = await this.systemPool.query('SELECT * FROM public.users WHERE LOWER(email) = $1 LIMIT 1', [
       normalized,
     ]);
     return res.rows[0] ? mapUser(res.rows[0]) : null;
@@ -385,7 +476,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async findUserByAuthUserId(authUserId: string): Promise<User | null> {
     if (!isUuid(authUserId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.users WHERE auth_user_id = $1 LIMIT 1', [
+    const res = await this.systemPool.query('SELECT * FROM public.users WHERE auth_user_id = $1 LIMIT 1', [
       authUserId,
     ]);
     return res.rows[0] ? mapUser(res.rows[0]) : null;
@@ -393,12 +484,18 @@ export class PostgresRepository implements AcademyRepository {
 
   public async linkAuthUserId(userId: string, authUserId: string): Promise<void> {
     if (!isUuid(userId) || !isUuid(authUserId)) return;
-    await this.pool.query(
+    await this.systemPool.query(
       `UPDATE public.users
        SET auth_user_id = $2, updated_at = NOW()
        WHERE id = $1 AND auth_user_id IS NULL`,
       [userId, authUserId]
     );
+  }
+
+  public async getSchoolForAuth(schoolId: string): Promise<School | null> {
+    if (!isUuid(schoolId)) return null;
+    const res = await this.systemPool.query('SELECT * FROM public.schools WHERE id = $1 LIMIT 1', [schoolId]);
+    return res.rows[0] ? mapSchool(res.rows[0]) : null;
   }
 
   private async getUserCategoryAssignments(
@@ -451,7 +548,7 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async toPublicUser(user: User, includeAssignments = true): Promise<PublicUser> {
-    return this.buildPublicUser(this.pool, user, includeAssignments);
+    return this.withUserDb((db) => this.buildPublicUser(db, user, includeAssignments));
   }
 
   private async buildPublicUser(
@@ -470,113 +567,221 @@ export class PostgresRepository implements AcademyRepository {
     return publicUser;
   }
 
-  public async getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>> {
+  private async getAssignedCategoryIdsForCoachTx(
+    db: QueryableDb,
+    userId: string,
+    schoolId: string
+  ): Promise<Set<string>> {
     if (!isUuid(userId) || !isUuid(schoolId)) return new Set();
-    const res = await this.pool.query(
+    const res = await db.query(
       'SELECT category_id FROM public.coach_category_assignments WHERE user_id = $1 AND school_id = $2',
       [userId, schoolId]
     );
     return new Set(res.rows.map((r) => String(r.category_id)));
   }
 
-  public async getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>> {
+  public async getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>> {
+    if (!isUuid(userId) || !isUuid(schoolId)) return new Set();
+    return this.withUserDb((db) => this.getAssignedCategoryIdsForCoachTx(db, userId, schoolId));
+  }
+
+  private async getLinkedPlayerIdsForParentTx(
+    db: QueryableDb,
+    parentUserId: string,
+    schoolId: string
+  ): Promise<Set<string>> {
     if (!isUuid(parentUserId) || !isUuid(schoolId)) return new Set();
-    const res = await this.pool.query(
+    const res = await db.query(
       'SELECT player_id FROM public.parent_player_links WHERE parent_user_id = $1 AND school_id = $2',
       [parentUserId, schoolId]
     );
     return new Set(res.rows.map((r) => String(r.player_id)));
   }
 
+  public async getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>> {
+    if (!isUuid(parentUserId) || !isUuid(schoolId)) return new Set();
+    return this.withUserDb((db) => this.getLinkedPlayerIdsForParentTx(db, parentUserId, schoolId));
+  }
+
   public async getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary> {
-    if (user.role === UserRole.SUPERADMIN) {
-      const [schoolsRes, usersRes] = await Promise.all([
-        this.pool.query(
-          `SELECT COUNT(*)::int AS total_schools,
-                  COUNT(*) FILTER (WHERE active = TRUE)::int AS active_schools
-           FROM public.schools`
-        ),
-        this.pool.query('SELECT COUNT(*)::int AS total_users FROM public.users'),
-      ]);
-      return {
-        role: user.role,
-        total_schools: Number(schoolsRes.rows[0]?.total_schools ?? 0),
-        active_schools: Number(schoolsRes.rows[0]?.active_schools ?? 0),
-        total_users: Number(usersRes.rows[0]?.total_users ?? 0),
-      };
-    }
+    return this.withUserDb(async (db) => {
+      if (user.role === UserRole.SUPERADMIN) {
+        const [schoolsRes, usersRes] = await Promise.all([
+          db.query(
+            `SELECT COUNT(*)::int AS total_schools,
+                    COUNT(*) FILTER (WHERE active = TRUE)::int AS active_schools
+             FROM public.schools`
+          ),
+          db.query('SELECT COUNT(*)::int AS total_users FROM public.users'),
+        ]);
+        return {
+          role: user.role,
+          total_schools: Number(schoolsRes.rows[0]?.total_schools ?? 0),
+          active_schools: Number(schoolsRes.rows[0]?.active_schools ?? 0),
+          total_users: Number(usersRes.rows[0]?.total_users ?? 0),
+        };
+      }
 
-    const school = (await this.getSchoolById(scopedSchoolId))!;
-    const schoolSeasons = await this.listSeasons(scopedSchoolId);
-    const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
+      const school = (await this.getSchoolByIdTx(db, scopedSchoolId))!;
+      const schoolSeasons = await this.listSeasonsTx(db, scopedSchoolId);
+      const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
 
-    if (user.role === UserRole.PARENT) {
-      const linkedIds = await this.getLinkedPlayerIdsForParent(user.id, scopedSchoolId);
-      return {
-        role: user.role,
-        school_name: school.name,
-        school_short_name: school.short_name,
-        school_logo: school.logo,
-        linked_children_count: linkedIds.size,
-        active_season_name: activeSeason?.name ?? null,
-      };
-    }
+      if (user.role === UserRole.PARENT) {
+        const linkedIds = await this.getLinkedPlayerIdsForParentTx(db, user.id, scopedSchoolId);
+        return {
+          role: user.role,
+          school_name: school.name,
+          school_short_name: school.short_name,
+          school_logo: school.logo,
+          linked_children_count: linkedIds.size,
+          active_season_name: activeSeason?.name ?? null,
+        };
+      }
 
-    if (user.role === UserRole.SCHOOL_ADMIN) {
-      const seasonIdParam = activeSeason?.id ?? null;
-      const [
-        coachRes,
-        catRes,
-        playerRes,
-        trRes,
-        attRes,
-        evalRes,
-        planRes,
-        matchRes,
-      ] = await Promise.all([
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.users
-           WHERE school_id = $1 AND role IN ('HEAD_COACH', 'ASSISTANT_COACH')`,
-          [scopedSchoolId]
+      if (user.role === UserRole.SCHOOL_ADMIN) {
+        const seasonIdParam = activeSeason?.id ?? null;
+        const [
+          coachRes,
+          catRes,
+          playerRes,
+          trRes,
+          attRes,
+          evalRes,
+          planRes,
+          matchRes,
+        ] = await Promise.all([
+          db.query(
+            `SELECT COUNT(*)::int AS cnt FROM public.users
+             WHERE school_id = $1 AND role IN ('HEAD_COACH', 'ASSISTANT_COACH')`,
+            [scopedSchoolId]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS cnt FROM public.categories
+             WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+          db.query('SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1', [
+            scopedSchoolId,
+          ]),
+          db.query(
+            `SELECT COUNT(*)::int AS total,
+                    COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+             FROM public.training_sessions
+             WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS total,
+                    COUNT(*) FILTER (WHERE status IN ('present', 'late'))::int AS present_cnt
+             FROM public.attendance_records
+             WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS cnt FROM public.player_evaluations
+             WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS cnt FROM public.development_plans
+             WHERE school_id = $1 AND status = 'active' AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+          db.query(
+            `SELECT COUNT(*)::int AS total,
+                    COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+             FROM public.matches
+             WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
+            [scopedSchoolId, seasonIdParam]
+          ),
+        ]);
+
+        const attTotal = Number(attRes.rows[0]?.total ?? 0);
+        const attPresent = Number(attRes.rows[0]?.present_cnt ?? 0);
+
+        return {
+          role: user.role,
+          school_name: school.name,
+          school_short_name: school.short_name,
+          school_logo: school.logo,
+          coach_count: Number(coachRes.rows[0]?.cnt ?? 0),
+          category_count: Number(catRes.rows[0]?.cnt ?? 0),
+          player_count: Number(playerRes.rows[0]?.cnt ?? 0),
+          training_count: Number(trRes.rows[0]?.total ?? 0),
+          completed_training_count: Number(trRes.rows[0]?.completed ?? 0),
+          attendance_rate: attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : null,
+          match_count: Number(matchRes.rows[0]?.total ?? 0),
+          completed_match_count: Number(matchRes.rows[0]?.completed ?? 0),
+          evaluation_count: Number(evalRes.rows[0]?.cnt ?? 0),
+          active_development_plans_count: Number(planRes.rows[0]?.cnt ?? 0),
+          active_season_name: activeSeason?.name ?? null,
+        };
+      }
+
+      // HEAD_COACH & ASSISTANT_COACH
+      const assignedCatIds = await this.getAssignedCategoryIdsForCoachTx(db, user.id, scopedSchoolId);
+      const catArray = Array.from(assignedCatIds);
+      const assignedCategories =
+        catArray.length > 0
+          ? await this.listCategoriesTx(db, scopedSchoolId, { assignedCatIds })
+          : [];
+
+      if (catArray.length === 0) {
+        return {
+          role: user.role,
+          school_name: school.name,
+          school_short_name: school.short_name,
+          school_logo: school.logo,
+          category_count: 0,
+          player_count: 0,
+          training_count: 0,
+          completed_training_count: 0,
+          attendance_rate: null,
+          match_count: 0,
+          completed_match_count: 0,
+          evaluation_count: 0,
+          active_development_plans_count: 0,
+          active_season_name: activeSeason?.name ?? null,
+          assigned_categories: [],
+        };
+      }
+
+      const [playerRes, trRes, attRes, evalRes, planRes, matchRes] = await Promise.all([
+        db.query(
+          'SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1 AND category_id = ANY($2::uuid[])',
+          [scopedSchoolId, catArray]
         ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.categories
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query('SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1', [
-          scopedSchoolId,
-        ]),
-        this.pool.query(
+        db.query(
           `SELECT COUNT(*)::int AS total,
                   COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
            FROM public.training_sessions
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
+           WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
+          [scopedSchoolId, catArray]
         ),
-        this.pool.query(
+        db.query(
           `SELECT COUNT(*)::int AS total,
                   COUNT(*) FILTER (WHERE status IN ('present', 'late'))::int AS present_cnt
            FROM public.attendance_records
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
+           WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
+          [scopedSchoolId, catArray]
         ),
-        this.pool.query(
+        db.query(
           `SELECT COUNT(*)::int AS cnt FROM public.player_evaluations
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
+           WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
+          [scopedSchoolId, catArray]
         ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.development_plans
-           WHERE school_id = $1 AND status = 'active' AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
+        db.query(
+          `SELECT COUNT(*)::int AS cnt FROM public.development_plans dp
+           JOIN public.players p ON p.id = dp.player_id
+           WHERE dp.school_id = $1 AND dp.status = 'active' AND p.category_id = ANY($2::uuid[])`,
+          [scopedSchoolId, catArray]
         ),
-        this.pool.query(
+        db.query(
           `SELECT COUNT(*)::int AS total,
                   COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
            FROM public.matches
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
+           WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
+          [scopedSchoolId, catArray]
         ),
       ]);
 
@@ -588,8 +793,7 @@ export class PostgresRepository implements AcademyRepository {
         school_name: school.name,
         school_short_name: school.short_name,
         school_logo: school.logo,
-        coach_count: Number(coachRes.rows[0]?.cnt ?? 0),
-        category_count: Number(catRes.rows[0]?.cnt ?? 0),
+        category_count: assignedCategories.length,
         player_count: Number(playerRes.rows[0]?.cnt ?? 0),
         training_count: Number(trRes.rows[0]?.total ?? 0),
         completed_training_count: Number(trRes.rows[0]?.completed ?? 0),
@@ -599,202 +803,122 @@ export class PostgresRepository implements AcademyRepository {
         evaluation_count: Number(evalRes.rows[0]?.cnt ?? 0),
         active_development_plans_count: Number(planRes.rows[0]?.cnt ?? 0),
         active_season_name: activeSeason?.name ?? null,
+        assigned_categories: assignedCategories,
       };
-    }
-
-    // HEAD_COACH & ASSISTANT_COACH
-    const assignedCatIds = await this.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId);
-    const catArray = Array.from(assignedCatIds);
-    const assignedCategories =
-      catArray.length > 0
-        ? await this.listCategories(scopedSchoolId, { assignedCatIds })
-        : [];
-
-    if (catArray.length === 0) {
-      return {
-        role: user.role,
-        school_name: school.name,
-        school_short_name: school.short_name,
-        school_logo: school.logo,
-        category_count: 0,
-        player_count: 0,
-        training_count: 0,
-        completed_training_count: 0,
-        attendance_rate: null,
-        match_count: 0,
-        completed_match_count: 0,
-        evaluation_count: 0,
-        active_development_plans_count: 0,
-        active_season_name: activeSeason?.name ?? null,
-        assigned_categories: [],
-      };
-    }
-
-    const [playerRes, trRes, attRes, evalRes, planRes, matchRes] = await Promise.all([
-      this.pool.query(
-        'SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1 AND category_id = ANY($2::uuid[])',
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-         FROM public.training_sessions
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status IN ('present', 'late'))::int AS present_cnt
-         FROM public.attendance_records
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS cnt FROM public.player_evaluations
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS cnt FROM public.development_plans dp
-         JOIN public.players p ON p.id = dp.player_id
-         WHERE dp.school_id = $1 AND dp.status = 'active' AND p.category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-         FROM public.matches
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-    ]);
-
-    const attTotal = Number(attRes.rows[0]?.total ?? 0);
-    const attPresent = Number(attRes.rows[0]?.present_cnt ?? 0);
-
-    return {
-      role: user.role,
-      school_name: school.name,
-      school_short_name: school.short_name,
-      school_logo: school.logo,
-      category_count: assignedCategories.length,
-      player_count: Number(playerRes.rows[0]?.cnt ?? 0),
-      training_count: Number(trRes.rows[0]?.total ?? 0),
-      completed_training_count: Number(trRes.rows[0]?.completed ?? 0),
-      attendance_rate: attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : null,
-      match_count: Number(matchRes.rows[0]?.total ?? 0),
-      completed_match_count: Number(matchRes.rows[0]?.completed ?? 0),
-      evaluation_count: Number(evalRes.rows[0]?.cnt ?? 0),
-      active_development_plans_count: Number(planRes.rows[0]?.cnt ?? 0),
-      active_season_name: activeSeason?.name ?? null,
-      assigned_categories: assignedCategories,
-    };
+    });
   }
 
   public async hasSchool(schoolId: string): Promise<boolean> {
     if (!isUuid(schoolId)) return false;
-    const res = await this.pool.query('SELECT 1 FROM public.schools WHERE id = $1 LIMIT 1', [schoolId]);
-    return res.rows.length > 0;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT 1 FROM public.schools WHERE id = $1 LIMIT 1', [schoolId]);
+      return res.rows.length > 0;
+    });
+  }
+
+  private async getSchoolByIdTx(db: QueryableDb, schoolId: string): Promise<School | null> {
+    if (!isUuid(schoolId)) return null;
+    const res = await db.query('SELECT * FROM public.schools WHERE id = $1 LIMIT 1', [schoolId]);
+    return res.rows[0] ? mapSchool(res.rows[0]) : null;
   }
 
   public async getSchoolById(schoolId: string): Promise<School | null> {
     if (!isUuid(schoolId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.schools WHERE id = $1 LIMIT 1', [schoolId]);
-    return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    return this.withUserDb((db) => this.getSchoolByIdTx(db, schoolId));
   }
 
   public async listSchoolsWithCounts(): Promise<SchoolWithCounts[]> {
-    const res = await this.pool.query(
-      `SELECT s.*,
-              (SELECT COUNT(*)::int FROM public.users u WHERE u.school_id = s.id) AS user_count,
-              (SELECT COUNT(*)::int FROM public.players p WHERE p.school_id = s.id) AS player_count,
-              (SELECT COUNT(*)::int FROM public.categories c WHERE c.school_id = s.id) AS category_count
-       FROM public.schools s
-       ORDER BY s.created_at ASC`
-    );
-    return res.rows.map((r) => ({
-      ...mapSchool(r),
-      user_count: Number(r.user_count ?? 0),
-      player_count: Number(r.player_count ?? 0),
-      category_count: Number(r.category_count ?? 0),
-    }));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT s.*,
+                (SELECT COUNT(*)::int FROM public.users u WHERE u.school_id = s.id) AS user_count,
+                (SELECT COUNT(*)::int FROM public.players p WHERE p.school_id = s.id) AS player_count,
+                (SELECT COUNT(*)::int FROM public.categories c WHERE c.school_id = s.id) AS category_count
+         FROM public.schools s
+         ORDER BY s.created_at ASC`
+      );
+      return res.rows.map((r) => ({
+        ...mapSchool(r),
+        user_count: Number(r.user_count ?? 0),
+        player_count: Number(r.player_count ?? 0),
+        category_count: Number(r.category_count ?? 0),
+      }));
+    });
   }
 
   public async createSchoolWithDefaults(
     input: CreateSchoolInput
   ): Promise<{ school: School; initial_admin: PublicUser | null }> {
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        if (input.initial_admin) {
-          const emailNormalized = input.initial_admin.email.trim().toLowerCase();
-          const dupRes = await client.query(
-            'SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
-            [emailNormalized]
-          );
-          if (dupRes.rows.length > 0) {
-            throw new RepositoryError(409, 'Admin email already exists');
-          }
+    return this.withUserTx(async (client) => {
+      if (input.initial_admin) {
+        const emailNormalized = input.initial_admin.email.trim().toLowerCase();
+        const dupRes = await client.query(
+          'SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
+          [emailNormalized]
+        );
+        if (dupRes.rows.length > 0) {
+          throw new RepositoryError(409, 'Admin email already exists');
         }
+      }
 
-        const schoolId = crypto.randomUUID();
-        const schoolRes = await client.query(
-          `INSERT INTO public.schools (id, name, short_name, logo, address, city, country, contact_email, phone, active, is_demo)
-           VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, TRUE, FALSE)
+      const schoolId = crypto.randomUUID();
+      const schoolRes = await client.query(
+        `INSERT INTO public.schools (id, name, short_name, logo, address, city, country, contact_email, phone, active, is_demo)
+         VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, TRUE, FALSE)
+         RETURNING *`,
+        [
+          schoolId,
+          input.name,
+          input.short_name,
+          input.address,
+          input.city,
+          input.country,
+          input.contact_email,
+          input.phone,
+        ]
+      );
+      const school = mapSchool(schoolRes.rows[0]);
+
+      await client.query(
+        `INSERT INTO public.seasons (id, school_id, name, start_date, end_date, is_current, active)
+         VALUES ($1, $2, '2026/27', '2026-08-01', '2027-06-30', TRUE, TRUE)`,
+        [crypto.randomUUID(), schoolId]
+      );
+
+      let createdAdmin: PublicUser | null = null;
+      if (input.initial_admin) {
+        const adminId = crypto.randomUUID();
+        const adminRes = await client.query(
+          `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, FALSE)
            RETURNING *`,
           [
+            adminId,
+            input.initial_admin.auth_user_id ?? null,
             schoolId,
-            input.name,
-            input.short_name,
-            input.address,
-            input.city,
-            input.country,
-            input.contact_email,
-            input.phone,
+            input.initial_admin.first_name,
+            input.initial_admin.last_name,
+            input.initial_admin.email.trim().toLowerCase(),
+            input.initial_admin.password_hash,
+            UserRole.SCHOOL_ADMIN,
           ]
         );
-        const school = mapSchool(schoolRes.rows[0]);
+        createdAdmin = await this.buildPublicUser(client, mapUser(adminRes.rows[0]));
+      }
 
-        await client.query(
-          `INSERT INTO public.seasons (id, school_id, name, start_date, end_date, is_current, active)
-           VALUES ($1, $2, '2026/27', '2026-08-01', '2027-06-30', TRUE, TRUE)`,
-          [crypto.randomUUID(), schoolId]
-        );
-
-        let createdAdmin: PublicUser | null = null;
-        if (input.initial_admin) {
-          const adminId = crypto.randomUUID();
-          const adminRes = await client.query(
-            `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, FALSE)
-             RETURNING *`,
-            [
-              adminId,
-              input.initial_admin.auth_user_id ?? null,
-              schoolId,
-              input.initial_admin.first_name,
-              input.initial_admin.last_name,
-              input.initial_admin.email.trim().toLowerCase(),
-              input.initial_admin.password_hash,
-              UserRole.SCHOOL_ADMIN,
-            ]
-          );
-          createdAdmin = await this.buildPublicUser(client, mapUser(adminRes.rows[0]));
-        }
-
-        return { school, initial_admin: createdAdmin };
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      return { school, initial_admin: createdAdmin };
+    });
   }
 
   public async updateSchoolStatus(schoolId: string, active: boolean): Promise<School | null> {
     if (!isUuid(schoolId)) return null;
-    const res = await this.pool.query(
-      'UPDATE public.schools SET active = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
-      [schoolId, active]
-    );
-    return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        'UPDATE public.schools SET active = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
+        [schoolId, active]
+      );
+      return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    });
   }
 
   public async updateSchoolProfile(schoolId: string, patch: UpdateSchoolInput): Promise<School | null> {
@@ -833,95 +957,101 @@ export class PostgresRepository implements AcademyRepository {
     }
     fields.push('updated_at = NOW()');
 
-    const res = await this.pool.query(
-      `UPDATE public.schools SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-      values
-    );
-    return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `UPDATE public.schools SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    });
   }
 
   public async updateSchoolLogo(schoolId: string, logo: string | null): Promise<School | null> {
     if (!isUuid(schoolId)) return null;
-    const res = await this.pool.query(
-      'UPDATE public.schools SET logo = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
-      [schoolId, logo]
-    );
-    return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        'UPDATE public.schools SET logo = $2, updated_at = NOW() WHERE id = $1 RETURNING *',
+        [schoolId, logo]
+      );
+      return res.rows[0] ? mapSchool(res.rows[0]) : null;
+    });
   }
 
   public async listUsers(schoolId?: string): Promise<PublicUser[]> {
     if (schoolId !== undefined && !isUuid(schoolId)) return [];
-    const usersRes = schoolId
-      ? await this.pool.query('SELECT * FROM public.users WHERE school_id = $1 ORDER BY created_at ASC', [
-          schoolId,
-        ])
-      : await this.pool.query('SELECT * FROM public.users ORDER BY created_at ASC');
+    return this.withUserDb(async (db) => {
+      const usersRes = schoolId
+        ? await db.query('SELECT * FROM public.users WHERE school_id = $1 ORDER BY created_at ASC', [
+            schoolId,
+          ])
+        : await db.query('SELECT * FROM public.users ORDER BY created_at ASC');
 
-    if (usersRes.rows.length === 0) return [];
-    const users = usersRes.rows.map(mapUser);
-    const userIds = users.map((u) => u.id);
+      if (usersRes.rows.length === 0) return [];
+      const users = usersRes.rows.map(mapUser);
+      const userIds = users.map((u) => u.id);
 
-    const [assignRes, parentLinksRes] = await Promise.all([
-      this.pool.query(
-        `SELECT cca.user_id, cca.school_id, cca.category_id, c.name AS category_name,
-                c.season_id, s.name AS season_name, cca.assignment_role
-         FROM public.coach_category_assignments cca
-         JOIN public.categories c ON c.id = cca.category_id
-         LEFT JOIN public.seasons s ON s.id = c.season_id
-         WHERE cca.user_id = ANY($1::uuid[])`,
-        [userIds]
-      ),
-      this.pool.query(
-        `SELECT ppl.parent_user_id, ppl.school_id, p.id AS player_id, p.first_name, p.last_name,
-                c.name AS category_name, s.name AS season_name
-         FROM public.parent_player_links ppl
-         JOIN public.players p ON p.id = ppl.player_id
-         LEFT JOIN public.categories c ON c.id = p.category_id
-         LEFT JOIN public.seasons s ON s.id = c.season_id
-         WHERE ppl.parent_user_id = ANY($1::uuid[])
-         ORDER BY p.last_name ASC, p.first_name ASC`,
-        [userIds]
-      ),
-    ]);
+      const [assignRes, parentLinksRes] = await Promise.all([
+        db.query(
+          `SELECT cca.user_id, cca.school_id, cca.category_id, c.name AS category_name,
+                  c.season_id, s.name AS season_name, cca.assignment_role
+           FROM public.coach_category_assignments cca
+           JOIN public.categories c ON c.id = cca.category_id
+           LEFT JOIN public.seasons s ON s.id = c.season_id
+           WHERE cca.user_id = ANY($1::uuid[])`,
+          [userIds]
+        ),
+        db.query(
+          `SELECT ppl.parent_user_id, ppl.school_id, p.id AS player_id, p.first_name, p.last_name,
+                  c.name AS category_name, s.name AS season_name
+           FROM public.parent_player_links ppl
+           JOIN public.players p ON p.id = ppl.player_id
+           LEFT JOIN public.categories c ON c.id = p.category_id
+           LEFT JOIN public.seasons s ON s.id = c.season_id
+           WHERE ppl.parent_user_id = ANY($1::uuid[])
+           ORDER BY p.last_name ASC, p.first_name ASC`,
+          [userIds]
+        ),
+      ]);
 
-    const assignByUser = new Map<string, CoachCategoryAssignmentSummary[]>();
-    for (const r of assignRes.rows) {
-      const uid = String(r.user_id);
-      const list = assignByUser.get(uid) ?? [];
-      list.push({
-        category_id: String(r.category_id),
-        category_name: String(r.category_name),
-        season_id: String(r.season_id),
-        season_name: String(r.season_name ?? ''),
-        assignment_role: r.assignment_role as CoachAssignmentRole,
-      });
-      assignByUser.set(uid, list);
-    }
-
-    const linksByUser = new Map<string, LinkedPlayerSummary[]>();
-    for (const r of parentLinksRes.rows) {
-      const uid = String(r.parent_user_id);
-      const list = linksByUser.get(uid) ?? [];
-      list.push({
-        player_id: String(r.player_id),
-        first_name: String(r.first_name),
-        last_name: String(r.last_name),
-        category_name: String(r.category_name ?? ''),
-        season_name: String(r.season_name ?? ''),
-      });
-      linksByUser.set(uid, list);
-    }
-
-    return users.map((u) => {
-      const { password_hash: _ignoredPassword, auth_user_id: _ignoredAuthId, ...rest } = u;
-      const pub: PublicUser = {
-        ...rest,
-        assigned_categories: assignByUser.get(u.id) ?? [],
-      };
-      if (u.role === UserRole.PARENT) {
-        pub.linked_players = linksByUser.get(u.id) ?? [];
+      const assignByUser = new Map<string, CoachCategoryAssignmentSummary[]>();
+      for (const r of assignRes.rows) {
+        const uid = String(r.user_id);
+        const list = assignByUser.get(uid) ?? [];
+        list.push({
+          category_id: String(r.category_id),
+          category_name: String(r.category_name),
+          season_id: String(r.season_id),
+          season_name: String(r.season_name ?? ''),
+          assignment_role: r.assignment_role as CoachAssignmentRole,
+        });
+        assignByUser.set(uid, list);
       }
-      return pub;
+
+      const linksByUser = new Map<string, LinkedPlayerSummary[]>();
+      for (const r of parentLinksRes.rows) {
+        const uid = String(r.parent_user_id);
+        const list = linksByUser.get(uid) ?? [];
+        list.push({
+          player_id: String(r.player_id),
+          first_name: String(r.first_name),
+          last_name: String(r.last_name),
+          category_name: String(r.category_name ?? ''),
+          season_name: String(r.season_name ?? ''),
+        });
+        linksByUser.set(uid, list);
+      }
+
+      return users.map((u) => {
+        const { password_hash: _ignoredPassword, auth_user_id: _ignoredAuthId, ...rest } = u;
+        const pub: PublicUser = {
+          ...rest,
+          assigned_categories: assignByUser.get(u.id) ?? [],
+        };
+        if (u.role === UserRole.PARENT) {
+          pub.linked_players = linksByUser.get(u.id) ?? [];
+        }
+        return pub;
+      });
     });
   }
 
@@ -967,305 +1097,298 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async createUser(input: CreateUserInput): Promise<PublicUser> {
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const normalizedEmail = input.email.trim().toLowerCase();
-        const dupRes = await client.query(
-          'SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
-          [normalizedEmail]
-        );
-        if (dupRes.rows.length > 0) {
-          throw new RepositoryError(409, 'A user with this email already exists');
-        }
+    return this.withUserTx(async (client) => {
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const dupRes = await client.query(
+        'SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
+        [normalizedEmail]
+      );
+      if (dupRes.rows.length > 0) {
+        throw new RepositoryError(409, 'A user with this email already exists');
+      }
 
-        const validLinkedPlayerIds: string[] = [];
-        if (input.role === UserRole.PARENT && Array.isArray(input.linked_player_ids)) {
-          for (const pId of input.linked_player_ids) {
-            if (!isUuid(pId)) {
-              throw new RepositoryError(403, 'Forbidden: Linked player does not belong to target school');
-            }
-            const pRes = await client.query(
-              'SELECT id, school_id FROM public.players WHERE id = $1 LIMIT 1',
-              [pId]
-            );
-            const player = pRes.rows[0];
-            if (!player || String(player.school_id) !== input.school_id) {
-              throw new RepositoryError(403, 'Forbidden: Linked player does not belong to target school');
-            }
-            validLinkedPlayerIds.push(String(player.id));
+      const validLinkedPlayerIds: string[] = [];
+      if (input.role === UserRole.PARENT && Array.isArray(input.linked_player_ids)) {
+        for (const pId of input.linked_player_ids) {
+          if (!isUuid(pId)) {
+            throw new RepositoryError(403, 'Forbidden: Linked player does not belong to target school');
           }
-        }
-
-        const validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> = [];
-        if (
-          Array.isArray(input.category_assignments) &&
-          (input.role === UserRole.HEAD_COACH || input.role === UserRole.ASSISTANT_COACH)
-        ) {
-          for (const item of input.category_assignments) {
-            if (!isUuid(item.category_id)) {
-              throw new RepositoryError(403, 'Forbidden: Category does not belong to target school');
-            }
-            const cRes = await client.query(
-              'SELECT id, school_id FROM public.categories WHERE id = $1 LIMIT 1',
-              [item.category_id]
-            );
-            const cat = cRes.rows[0];
-            if (!cat || String(cat.school_id) !== input.school_id) {
-              throw new RepositoryError(403, 'Forbidden: Category does not belong to target school');
-            }
-            validAssignments.push({ category_id: String(cat.id), assignment_role: item.assignment_role });
+          const pRes = await client.query(
+            'SELECT id, school_id FROM public.players WHERE id = $1 LIMIT 1',
+            [pId]
+          );
+          const player = pRes.rows[0];
+          if (!player || String(player.school_id) !== input.school_id) {
+            throw new RepositoryError(403, 'Forbidden: Linked player does not belong to target school');
           }
+          validLinkedPlayerIds.push(String(player.id));
         }
+      }
 
-        const userId = crypto.randomUUID();
-        const userRes = await client.query(
-          `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE)
-           RETURNING *`,
-          [
-            userId,
-            input.auth_user_id ?? null,
-            input.school_id,
-            input.first_name,
-            input.last_name,
-            normalizedEmail,
-            input.password_hash,
-            input.role,
-            input.active,
-          ]
-        );
-        const createdUser = mapUser(userRes.rows[0]);
-
-        if (validAssignments.length > 0) {
-          await this.setCoachCategoryAssignmentsTx(client, input.school_id, userId, validAssignments);
+      const validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> = [];
+      if (
+        Array.isArray(input.category_assignments) &&
+        (input.role === UserRole.HEAD_COACH || input.role === UserRole.ASSISTANT_COACH)
+      ) {
+        for (const item of input.category_assignments) {
+          if (!isUuid(item.category_id)) {
+            throw new RepositoryError(403, 'Forbidden: Category does not belong to target school');
+          }
+          const cRes = await client.query(
+            'SELECT id, school_id FROM public.categories WHERE id = $1 LIMIT 1',
+            [item.category_id]
+          );
+          const cat = cRes.rows[0];
+          if (!cat || String(cat.school_id) !== input.school_id) {
+            throw new RepositoryError(403, 'Forbidden: Category does not belong to target school');
+          }
+          validAssignments.push({ category_id: String(cat.id), assignment_role: item.assignment_role });
         }
-        if (input.role === UserRole.PARENT && validLinkedPlayerIds.length > 0) {
-          await this.setParentPlayerLinksTx(client, input.school_id, userId, validLinkedPlayerIds);
-        }
+      }
 
-        return this.buildPublicUser(client, createdUser);
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      const userId = crypto.randomUUID();
+      const userRes = await client.query(
+        `INSERT INTO public.users (id, auth_user_id, school_id, first_name, last_name, email, password_hash, role, active, is_demo)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE)
+         RETURNING *`,
+        [
+          userId,
+          input.auth_user_id ?? null,
+          input.school_id,
+          input.first_name,
+          input.last_name,
+          normalizedEmail,
+          input.password_hash,
+          input.role,
+          input.active,
+        ]
+      );
+      const createdUser = mapUser(userRes.rows[0]);
+
+      if (validAssignments.length > 0) {
+        await this.setCoachCategoryAssignmentsTx(client, input.school_id, userId, validAssignments);
+      }
+      if (input.role === UserRole.PARENT && validLinkedPlayerIds.length > 0) {
+        await this.setParentPlayerLinksTx(client, input.school_id, userId, validLinkedPlayerIds);
+      }
+
+      return this.buildPublicUser(client, createdUser);
+    });
   }
 
   public async updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null> {
     if (!isUuid(userId)) return null;
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const existingRes = await client.query('SELECT * FROM public.users WHERE id = $1 LIMIT 1', [
-          userId,
-        ]);
-        if (!existingRes.rows[0]) return null;
-        const targetUser = mapUser(existingRes.rows[0]);
-        const nextRole = patch.role ?? targetUser.role;
+    return this.withUserTx(async (client) => {
+      const existingRes = await client.query('SELECT * FROM public.users WHERE id = $1 LIMIT 1', [
+        userId,
+      ]);
+      if (!existingRes.rows[0]) return null;
+      const targetUser = mapUser(existingRes.rows[0]);
+      const nextRole = patch.role ?? targetUser.role;
 
-        const validLinkedPlayerIds: string[] | null =
-          nextRole === UserRole.PARENT && Array.isArray(patch.linked_player_ids) ? [] : null;
-        if (validLinkedPlayerIds !== null) {
-          for (const pId of patch.linked_player_ids!) {
-            if (!isUuid(pId)) {
-              throw new RepositoryError(403, 'Forbidden: Linked player does not belong to user school');
-            }
-            const pRes = await client.query(
-              'SELECT id, school_id FROM public.players WHERE id = $1 LIMIT 1',
-              [pId]
-            );
-            const player = pRes.rows[0];
-            if (!player || String(player.school_id) !== targetUser.school_id) {
-              throw new RepositoryError(403, 'Forbidden: Linked player does not belong to user school');
-            }
-            validLinkedPlayerIds.push(String(player.id));
+      const validLinkedPlayerIds: string[] | null =
+        nextRole === UserRole.PARENT && Array.isArray(patch.linked_player_ids) ? [] : null;
+      if (validLinkedPlayerIds !== null) {
+        for (const pId of patch.linked_player_ids!) {
+          if (!isUuid(pId)) {
+            throw new RepositoryError(403, 'Forbidden: Linked player does not belong to user school');
           }
-        }
-
-        let validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> | null =
-          null;
-        if (Array.isArray(patch.category_assignments)) {
-          validAssignments = [];
-          for (const item of patch.category_assignments) {
-            if (!isUuid(item.category_id)) {
-              throw new RepositoryError(403, 'Forbidden: Category does not belong to user school');
-            }
-            const cRes = await client.query(
-              'SELECT id, school_id FROM public.categories WHERE id = $1 LIMIT 1',
-              [item.category_id]
-            );
-            const cat = cRes.rows[0];
-            if (!cat || String(cat.school_id) !== targetUser.school_id) {
-              throw new RepositoryError(403, 'Forbidden: Category does not belong to user school');
-            }
-            validAssignments.push({ category_id: String(cat.id), assignment_role: item.assignment_role });
-          }
-        }
-
-        if (patch.email !== undefined) {
-          const normalized = patch.email.trim().toLowerCase();
-          const emailRes = await client.query(
-            'SELECT id FROM public.users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1',
-            [normalized, targetUser.id]
+          const pRes = await client.query(
+            'SELECT id, school_id FROM public.players WHERE id = $1 LIMIT 1',
+            [pId]
           );
-          if (emailRes.rows.length > 0) {
-            throw new RepositoryError(409, 'Email is already in use by another account');
+          const player = pRes.rows[0];
+          if (!player || String(player.school_id) !== targetUser.school_id) {
+            throw new RepositoryError(403, 'Forbidden: Linked player does not belong to user school');
           }
+          validLinkedPlayerIds.push(String(player.id));
         }
+      }
 
-        const fields: string[] = [];
-        const values: unknown[] = [targetUser.id];
-        let idx = 2;
+      let validAssignments: Array<{ category_id: string; assignment_role: CoachAssignmentRole }> | null =
+        null;
+      if (Array.isArray(patch.category_assignments)) {
+        validAssignments = [];
+        for (const item of patch.category_assignments) {
+          if (!isUuid(item.category_id)) {
+            throw new RepositoryError(403, 'Forbidden: Category does not belong to user school');
+          }
+          const cRes = await client.query(
+            'SELECT id, school_id FROM public.categories WHERE id = $1 LIMIT 1',
+            [item.category_id]
+          );
+          const cat = cRes.rows[0];
+          if (!cat || String(cat.school_id) !== targetUser.school_id) {
+            throw new RepositoryError(403, 'Forbidden: Category does not belong to user school');
+          }
+          validAssignments.push({ category_id: String(cat.id), assignment_role: item.assignment_role });
+        }
+      }
 
-        if (patch.auth_user_id !== undefined) {
-          fields.push(`auth_user_id = $${idx++}`);
-          values.push(patch.auth_user_id);
-        }
-        if (patch.first_name !== undefined) {
-          fields.push(`first_name = $${idx++}`);
-          values.push(patch.first_name);
-        }
-        if (patch.last_name !== undefined) {
-          fields.push(`last_name = $${idx++}`);
-          values.push(patch.last_name);
-        }
-        if (patch.email !== undefined) {
-          fields.push(`email = $${idx++}`);
-          values.push(patch.email.trim().toLowerCase());
-        }
-        if (patch.role !== undefined) {
-          fields.push(`role = $${idx++}`);
-          values.push(patch.role);
-        }
-        if (patch.active !== undefined) {
-          fields.push(`active = $${idx++}`);
-          values.push(patch.active);
-        }
-        if (patch.password_hash !== undefined) {
-          fields.push(`password_hash = $${idx++}`);
-          values.push(patch.password_hash);
-        }
-        fields.push('updated_at = NOW()');
-
-        const updatedRes = await client.query(
-          `UPDATE public.users SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-          values
+      if (patch.email !== undefined) {
+        const normalized = patch.email.trim().toLowerCase();
+        const emailRes = await client.query(
+          'SELECT id FROM public.users WHERE LOWER(email) = $1 AND id <> $2 LIMIT 1',
+          [normalized, targetUser.id]
         );
-        const updatedUser = mapUser(updatedRes.rows[0]);
-
-        if (validAssignments !== null) {
-          await this.setCoachCategoryAssignmentsTx(client, updatedUser.school_id, updatedUser.id, validAssignments);
-        } else if (nextRole !== UserRole.HEAD_COACH && nextRole !== UserRole.ASSISTANT_COACH) {
-          await this.setCoachCategoryAssignmentsTx(client, updatedUser.school_id, updatedUser.id, []);
+        if (emailRes.rows.length > 0) {
+          throw new RepositoryError(409, 'Email is already in use by another account');
         }
+      }
 
-        if (validLinkedPlayerIds !== null) {
-          await this.setParentPlayerLinksTx(client, updatedUser.school_id, updatedUser.id, validLinkedPlayerIds);
-        } else if (nextRole !== UserRole.PARENT) {
-          await this.setParentPlayerLinksTx(client, updatedUser.school_id, updatedUser.id, []);
-        }
+      const fields: string[] = [];
+      const values: unknown[] = [targetUser.id];
+      let idx = 2;
 
-        return this.buildPublicUser(client, updatedUser);
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      if (patch.auth_user_id !== undefined) {
+        fields.push(`auth_user_id = $${idx++}`);
+        values.push(patch.auth_user_id);
+      }
+      if (patch.first_name !== undefined) {
+        fields.push(`first_name = $${idx++}`);
+        values.push(patch.first_name);
+      }
+      if (patch.last_name !== undefined) {
+        fields.push(`last_name = $${idx++}`);
+        values.push(patch.last_name);
+      }
+      if (patch.email !== undefined) {
+        fields.push(`email = $${idx++}`);
+        values.push(patch.email.trim().toLowerCase());
+      }
+      if (patch.role !== undefined) {
+        fields.push(`role = $${idx++}`);
+        values.push(patch.role);
+      }
+      if (patch.active !== undefined) {
+        fields.push(`active = $${idx++}`);
+        values.push(patch.active);
+      }
+      if (patch.password_hash !== undefined) {
+        fields.push(`password_hash = $${idx++}`);
+        values.push(patch.password_hash);
+      }
+      fields.push('updated_at = NOW()');
+
+      const updatedRes = await client.query(
+        `UPDATE public.users SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      const updatedUser = mapUser(updatedRes.rows[0]);
+
+      if (validAssignments !== null) {
+        await this.setCoachCategoryAssignmentsTx(client, updatedUser.school_id, updatedUser.id, validAssignments);
+      } else if (nextRole !== UserRole.HEAD_COACH && nextRole !== UserRole.ASSISTANT_COACH) {
+        await this.setCoachCategoryAssignmentsTx(client, updatedUser.school_id, updatedUser.id, []);
+      }
+
+      if (validLinkedPlayerIds !== null) {
+        await this.setParentPlayerLinksTx(client, updatedUser.school_id, updatedUser.id, validLinkedPlayerIds);
+      } else if (nextRole !== UserRole.PARENT) {
+        await this.setParentPlayerLinksTx(client, updatedUser.school_id, updatedUser.id, []);
+      }
+
+      return this.buildPublicUser(client, updatedUser);
+    });
   }
 
-  public async listSeasons(schoolId: string): Promise<Season[]> {
+  private async listSeasonsTx(db: QueryableDb, schoolId: string): Promise<Season[]> {
     if (!isUuid(schoolId)) return [];
-    const res = await this.pool.query(
+    const res = await db.query(
       'SELECT * FROM public.seasons WHERE school_id = $1 ORDER BY name DESC',
       [schoolId]
     );
     return res.rows.map(mapSeason);
   }
 
+  public async listSeasons(schoolId: string): Promise<Season[]> {
+    if (!isUuid(schoolId)) return [];
+    return this.withUserDb((db) => this.listSeasonsTx(db, schoolId));
+  }
+
   public async getSeasonById(seasonId: string): Promise<Season | null> {
     if (!isUuid(seasonId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.seasons WHERE id = $1 LIMIT 1', [seasonId]);
-    return res.rows[0] ? mapSeason(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT * FROM public.seasons WHERE id = $1 LIMIT 1', [seasonId]);
+      return res.rows[0] ? mapSeason(res.rows[0]) : null;
+    });
   }
 
   public async findSeasonByName(schoolId: string, name: string): Promise<Season | null> {
     if (!isUuid(schoolId)) return null;
-    const res = await this.pool.query(
-      'SELECT * FROM public.seasons WHERE school_id = $1 AND LOWER(name) = $2 LIMIT 1',
-      [schoolId, name.trim().toLowerCase()]
-    );
-    return res.rows[0] ? mapSeason(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        'SELECT * FROM public.seasons WHERE school_id = $1 AND LOWER(name) = $2 LIMIT 1',
+        [schoolId, name.trim().toLowerCase()]
+      );
+      return res.rows[0] ? mapSeason(res.rows[0]) : null;
+    });
   }
 
   public async createSeason(input: CreateSeasonInput): Promise<Season> {
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        if (input.is_current) {
-          await client.query(
-            'UPDATE public.seasons SET is_current = FALSE, updated_at = NOW() WHERE school_id = $1 AND is_current = TRUE',
-            [input.school_id]
-          );
-        }
-        const res = await client.query(
-          `INSERT INTO public.seasons (id, school_id, name, start_date, end_date, is_current, active)
-           VALUES ($1, $2, $3, $4, $5, $6, TRUE)
-           RETURNING *`,
-          [
-            crypto.randomUUID(),
-            input.school_id,
-            input.name,
-            input.start_date,
-            input.end_date,
-            input.is_current,
-          ]
+    return this.withUserTx(async (client) => {
+      if (input.is_current) {
+        await client.query(
+          'UPDATE public.seasons SET is_current = FALSE, updated_at = NOW() WHERE school_id = $1 AND is_current = TRUE',
+          [input.school_id]
         );
-        return mapSeason(res.rows[0]);
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      }
+      const res = await client.query(
+        `INSERT INTO public.seasons (id, school_id, name, start_date, end_date, is_current, active)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          input.name,
+          input.start_date,
+          input.end_date,
+          input.is_current,
+        ]
+      );
+      return mapSeason(res.rows[0]);
+    });
   }
 
   public async updateSeason(seasonId: string, patch: UpdateSeasonInput): Promise<Season | null> {
     if (!isUuid(seasonId)) return null;
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const existingRes = await client.query('SELECT * FROM public.seasons WHERE id = $1 LIMIT 1', [
-          seasonId,
-        ]);
-        if (!existingRes.rows[0]) return null;
-        const season = mapSeason(existingRes.rows[0]);
+    return this.withUserTx(async (client) => {
+      const existingRes = await client.query('SELECT * FROM public.seasons WHERE id = $1 LIMIT 1', [
+        seasonId,
+      ]);
+      if (!existingRes.rows[0]) return null;
+      const season = mapSeason(existingRes.rows[0]);
 
-        if (patch.is_current === true) {
-          await client.query(
-            'UPDATE public.seasons SET is_current = FALSE, updated_at = NOW() WHERE school_id = $1 AND id <> $2 AND is_current = TRUE',
-            [season.school_id, season.id]
-          );
-        }
-
-        const fields: string[] = [];
-        const values: unknown[] = [season.id];
-        let idx = 2;
-        if (patch.name !== undefined) {
-          fields.push(`name = $${idx++}`);
-          values.push(patch.name);
-        }
-        if (patch.active !== undefined) {
-          fields.push(`active = $${idx++}`);
-          values.push(patch.active);
-        }
-        if (patch.is_current !== undefined) {
-          fields.push(`is_current = $${idx++}`);
-          values.push(patch.is_current);
-        }
-        fields.push('updated_at = NOW()');
-
-        const updatedRes = await client.query(
-          `UPDATE public.seasons SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-          values
+      if (patch.is_current === true) {
+        await client.query(
+          'UPDATE public.seasons SET is_current = FALSE, updated_at = NOW() WHERE school_id = $1 AND id <> $2 AND is_current = TRUE',
+          [season.school_id, season.id]
         );
-        return mapSeason(updatedRes.rows[0]);
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      }
+
+      const fields: string[] = [];
+      const values: unknown[] = [season.id];
+      let idx = 2;
+      if (patch.name !== undefined) {
+        fields.push(`name = $${idx++}`);
+        values.push(patch.name);
+      }
+      if (patch.active !== undefined) {
+        fields.push(`active = $${idx++}`);
+        values.push(patch.active);
+      }
+      if (patch.is_current !== undefined) {
+        fields.push(`is_current = $${idx++}`);
+        values.push(patch.is_current);
+      }
+      fields.push('updated_at = NOW()');
+
+      const updatedRes = await client.query(
+        `UPDATE public.seasons SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      return mapSeason(updatedRes.rows[0]);
+    });
   }
 
   private async setCategoryCoachesTx(
@@ -1310,15 +1433,23 @@ export class PostgresRepository implements AcademyRepository {
     const catIds = categories.map((c) => c.id);
     const seasonIds = Array.from(new Set(categories.map((c) => c.season_id)));
 
+    const useStaffRpc = this.shouldUseStaffProfileRpc();
     const [seasonsRes, coachesRes, countsRes] = await Promise.all([
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query(
-        `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
-         FROM public.coach_category_assignments cca
-         JOIN public.users u ON u.id = cca.user_id
-         WHERE cca.category_id = ANY($1::uuid[]) AND u.school_id = cca.school_id`,
-        [catIds]
-      ),
+      useStaffRpc
+        ? db.query(
+            `SELECT cca.category_id, cca.assignment_role, cca.user_id
+             FROM public.coach_category_assignments cca
+             WHERE cca.category_id = ANY($1::uuid[])`,
+            [catIds]
+          )
+        : db.query(
+            `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
+             FROM public.coach_category_assignments cca
+             JOIN public.users u ON u.id = cca.user_id
+             WHERE cca.category_id = ANY($1::uuid[]) AND u.school_id = cca.school_id`,
+            [catIds]
+          ),
       db.query(
         `SELECT category_id, COUNT(*)::int AS player_count
          FROM public.players
@@ -1328,6 +1459,13 @@ export class PostgresRepository implements AcademyRepository {
       ),
     ]);
 
+    const staffMap = useStaffRpc
+      ? await this.fetchStaffProfiles(
+          db,
+          coachesRes.rows.map((r) => String(r.user_id))
+        )
+      : null;
+
     const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), String(r.name)]));
     const countMap = new Map(countsRes.rows.map((r) => [String(r.category_id), Number(r.player_count)]));
     const headMap = new Map<string, CategoryCoachInfo[]>();
@@ -1335,11 +1473,14 @@ export class PostgresRepository implements AcademyRepository {
 
     for (const r of coachesRes.rows) {
       const cid = String(r.category_id);
+      const uid = String(r.user_id);
+      const staff = staffMap?.get(uid);
+      if (useStaffRpc && !staff) continue;
       const info: CategoryCoachInfo = {
-        user_id: String(r.user_id),
-        first_name: String(r.first_name),
-        last_name: String(r.last_name),
-        email: String(r.email),
+        user_id: uid,
+        first_name: staff ? staff.first_name : String(r.first_name),
+        last_name: staff ? staff.last_name : String(r.last_name),
+        email: staff ? staff.email : String(r.email),
         assignment_role: r.assignment_role as CoachAssignmentRole,
       };
       if (info.assignment_role === CoachAssignmentRole.HEAD_COACH) {
@@ -1366,7 +1507,8 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
-  public async listCategories(
+  private async listCategoriesTx(
+    db: QueryableDb,
     schoolId: string,
     filters: { seasonId?: string; assignedCatIds: Set<string> | null }
   ): Promise<CategoryWithDetails[]> {
@@ -1387,53 +1529,65 @@ export class PostgresRepository implements AcademyRepository {
       params.push(catIds);
     }
 
-    const res = await this.pool.query(
+    const res = await db.query(
       `SELECT * FROM public.categories WHERE ${conditions.join(' AND ')} ORDER BY created_at ASC`,
       params
     );
-    return this.hydrateCategoriesWithDetails(this.pool, res.rows.map(mapCategory));
+    return this.hydrateCategoriesWithDetails(db, res.rows.map(mapCategory));
+  }
+
+  public async listCategories(
+    schoolId: string,
+    filters: { seasonId?: string; assignedCatIds: Set<string> | null }
+  ): Promise<CategoryWithDetails[]> {
+    if (!isUuid(schoolId)) return [];
+    return this.withUserDb((db) => this.listCategoriesTx(db, schoolId, filters));
   }
 
   public async getCategoryById(categoryId: string): Promise<Category | null> {
     if (!isUuid(categoryId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
-      categoryId,
-    ]);
-    return res.rows[0] ? mapCategory(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
+        categoryId,
+      ]);
+      return res.rows[0] ? mapCategory(res.rows[0]) : null;
+    });
   }
 
   public async getCategoryDetailsById(categoryId: string): Promise<CategoryWithDetails | null> {
-    const cat = await this.getCategoryById(categoryId);
-    if (!cat) return null;
-    const list = await this.hydrateCategoriesWithDetails(this.pool, [cat]);
-    return list[0] ?? null;
+    if (!isUuid(categoryId)) return null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
+        categoryId,
+      ]);
+      const cat = res.rows[0] ? mapCategory(res.rows[0]) : null;
+      if (!cat) return null;
+      const list = await this.hydrateCategoriesWithDetails(db, [cat]);
+      return list[0] ?? null;
+    });
   }
 
   public async createCategory(input: CreateCategoryInput): Promise<CategoryWithDetails> {
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const id = crypto.randomUUID();
-        const res = await client.query(
-          `INSERT INTO public.categories (id, school_id, season_id, name, age_group, active)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING *`,
-          [id, input.school_id, input.season_id, input.name, input.age_group, input.active]
-        );
-        const category = mapCategory(res.rows[0]);
-        const headIds = input.head_coach_ids ?? (input.head_coach_id ? [input.head_coach_id] : []);
-        await this.setCategoryCoachesTx(
-          client,
-          input.school_id,
-          id,
-          headIds,
-          input.assistant_coach_ids
-        );
-        const [detailed] = await this.hydrateCategoriesWithDetails(client, [category]);
-        return detailed;
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+    return this.withUserTx(async (client) => {
+      const id = crypto.randomUUID();
+      const res = await client.query(
+        `INSERT INTO public.categories (id, school_id, season_id, name, age_group, active)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [id, input.school_id, input.season_id, input.name, input.age_group, input.active]
+      );
+      const category = mapCategory(res.rows[0]);
+      const headIds = input.head_coach_ids ?? (input.head_coach_id ? [input.head_coach_id] : []);
+      await this.setCategoryCoachesTx(
+        client,
+        input.school_id,
+        id,
+        headIds,
+        input.assistant_coach_ids
+      );
+      const [detailed] = await this.hydrateCategoriesWithDetails(client, [category]);
+      return detailed;
+    });
   }
 
   public async updateCategory(
@@ -1441,59 +1595,55 @@ export class PostgresRepository implements AcademyRepository {
     patch: UpdateCategoryInput
   ): Promise<CategoryWithDetails | null> {
     if (!isUuid(categoryId)) return null;
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const existingRes = await client.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
-          categoryId,
-        ]);
-        if (!existingRes.rows[0]) return null;
-        const category = mapCategory(existingRes.rows[0]);
+    return this.withUserTx(async (client) => {
+      const existingRes = await client.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
+        categoryId,
+      ]);
+      if (!existingRes.rows[0]) return null;
+      const category = mapCategory(existingRes.rows[0]);
 
-        const fields: string[] = [];
-        const values: unknown[] = [category.id];
-        let idx = 2;
+      const fields: string[] = [];
+      const values: unknown[] = [category.id];
+      let idx = 2;
 
-        if (patch.name !== undefined) {
-          fields.push(`name = $${idx++}`);
-          values.push(patch.name);
-        }
-        if (patch.age_group !== undefined) {
-          fields.push(`age_group = $${idx++}`);
-          values.push(patch.age_group);
-        }
-        if (patch.active !== undefined) {
-          fields.push(`active = $${idx++}`);
-          values.push(patch.active);
-        }
-        if (patch.season_id !== undefined) {
-          fields.push(`season_id = $${idx++}`);
-          values.push(patch.season_id);
-        }
-        fields.push('updated_at = NOW()');
+      if (patch.name !== undefined) {
+        fields.push(`name = $${idx++}`);
+        values.push(patch.name);
+      }
+      if (patch.age_group !== undefined) {
+        fields.push(`age_group = $${idx++}`);
+        values.push(patch.age_group);
+      }
+      if (patch.active !== undefined) {
+        fields.push(`active = $${idx++}`);
+        values.push(patch.active);
+      }
+      if (patch.season_id !== undefined) {
+        fields.push(`season_id = $${idx++}`);
+        values.push(patch.season_id);
+      }
+      fields.push('updated_at = NOW()');
 
-        const updatedRes = await client.query(
-          `UPDATE public.categories SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-          values
+      const updatedRes = await client.query(
+        `UPDATE public.categories SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      const updatedCat = mapCategory(updatedRes.rows[0]);
+
+      if (patch.head_coach_ids !== undefined || patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
+        const headIds = patch.head_coach_ids ?? (patch.head_coach_id !== undefined ? (patch.head_coach_id ? [patch.head_coach_id] : []) : undefined);
+        await this.setCategoryCoachesTx(
+          client,
+          updatedCat.school_id,
+          updatedCat.id,
+          headIds ?? [],
+          patch.assistant_coach_ids ?? []
         );
-        const updatedCat = mapCategory(updatedRes.rows[0]);
+      }
 
-        if (patch.head_coach_ids !== undefined || patch.head_coach_id !== undefined || patch.assistant_coach_ids !== undefined) {
-          const headIds = patch.head_coach_ids ?? (patch.head_coach_id !== undefined ? (patch.head_coach_id ? [patch.head_coach_id] : []) : undefined);
-          await this.setCategoryCoachesTx(
-            client,
-            updatedCat.school_id,
-            updatedCat.id,
-            headIds ?? [],
-            patch.assistant_coach_ids ?? []
-          );
-        }
-
-        const [detailed] = await this.hydrateCategoriesWithDetails(client, [updatedCat]);
-        return detailed;
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      const [detailed] = await this.hydrateCategoriesWithDetails(client, [updatedCat]);
+      return detailed;
+    });
   }
 
   private async hydratePlayersWithDetails(
@@ -1610,80 +1760,86 @@ export class PostgresRepository implements AcademyRepository {
       );
     }
 
-    const res = await this.pool.query(
-      `SELECT p.*
-       FROM public.players p
-       LEFT JOIN public.categories c ON c.id = p.category_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY p.created_at ASC`,
-      params
-    );
-    return this.hydratePlayersWithDetails(this.pool, res.rows.map(mapPlayer));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT p.*
+         FROM public.players p
+         LEFT JOIN public.categories c ON c.id = p.category_id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY p.created_at ASC`,
+        params
+      );
+      return this.hydratePlayersWithDetails(db, res.rows.map(mapPlayer));
+    });
+  }
+
+  private async getPlayerByIdTx(db: QueryableDb, playerId: string): Promise<Player | null> {
+    if (!isUuid(playerId)) return null;
+    const res = await db.query('SELECT * FROM public.players WHERE id = $1 LIMIT 1', [playerId]);
+    return res.rows[0] ? mapPlayer(res.rows[0]) : null;
   }
 
   public async getPlayerById(playerId: string): Promise<Player | null> {
     if (!isUuid(playerId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.players WHERE id = $1 LIMIT 1', [playerId]);
-    return res.rows[0] ? mapPlayer(res.rows[0]) : null;
+    return this.withUserDb((db) => this.getPlayerByIdTx(db, playerId));
   }
 
   public async getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null> {
-    const player = await this.getPlayerById(playerId);
-    if (!player) return null;
-    const [detailed] = await this.hydratePlayersWithDetails(this.pool, [player]);
-    return detailed ?? null;
+    if (!isUuid(playerId)) return null;
+    return this.withUserDb(async (db) => {
+      const player = await this.getPlayerByIdTx(db, playerId);
+      if (!player) return null;
+      const [detailed] = await this.hydratePlayersWithDetails(db, [player]);
+      return detailed ?? null;
+    });
   }
 
   public async createPlayer(input: CreatePlayerInput): Promise<PlayerWithDetails> {
-    try {
-      return await withPgTransaction(this.pool, async (client) => {
-        const playerId = crypto.randomUUID();
-        const playerRes = await client.query(
-          `INSERT INTO public.players (
-             id, school_id, category_id, first_name, last_name, date_of_birth,
-             gender, position, dominant_foot, joined_date, status, notes, is_demo
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE)
-           RETURNING *`,
-          [
-            playerId,
-            input.school_id,
-            input.category_id,
-            input.first_name,
-            input.last_name,
-            input.date_of_birth,
-            input.gender,
-            input.position,
-            input.dominant_foot,
-            input.joined_date,
-            input.status,
-            input.notes,
-          ]
-        );
-        const player = mapPlayer(playerRes.rows[0]);
+    return this.withUserTx(async (client) => {
+      const playerId = crypto.randomUUID();
+      const playerRes = await client.query(
+        `INSERT INTO public.players (
+           id, school_id, category_id, first_name, last_name, date_of_birth,
+           gender, position, dominant_foot, joined_date, status, notes, is_demo
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE)
+         RETURNING *`,
+        [
+          playerId,
+          input.school_id,
+          input.category_id,
+          input.first_name,
+          input.last_name,
+          input.date_of_birth,
+          input.gender,
+          input.position,
+          input.dominant_foot,
+          input.joined_date,
+          input.status,
+          input.notes,
+        ]
+      );
+      const player = mapPlayer(playerRes.rows[0]);
 
-        await client.query(
-          `INSERT INTO public.player_category_history (
-             id, school_id, player_id, category_id, season_id, valid_from, valid_to, notes
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)`,
-          [
-            crypto.randomUUID(),
-            input.school_id,
-            playerId,
-            input.category_id,
-            input.season_id,
-            input.joined_date,
-            `Početna registracija u ${input.category_name}`,
-          ]
-        );
+      await client.query(
+        `INSERT INTO public.player_category_history (
+           id, school_id, player_id, category_id, season_id, valid_from, valid_to, notes
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, NULL, $7)`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          playerId,
+          input.category_id,
+          input.season_id,
+          input.joined_date,
+          `Početna registracija u ${input.category_name}`,
+        ]
+      );
 
-        const [detailed] = await this.hydratePlayersWithDetails(client, [player]);
-        return detailed;
-      });
-    } catch (err) {
-      translatePgError(err);
-    }
+      const [detailed] = await this.hydratePlayersWithDetails(client, [player]);
+      return detailed;
+    });
   }
 
   public async updatePlayer(playerId: string, patch: UpdatePlayerInput): Promise<PlayerWithDetails | null> {
@@ -1730,13 +1886,15 @@ export class PostgresRepository implements AcademyRepository {
     }
     fields.push('updated_at = NOW()');
 
-    const res = await this.pool.query(
-      `UPDATE public.players SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-      values
-    );
-    if (!res.rows[0]) return null;
-    const [detailed] = await this.hydratePlayersWithDetails(this.pool, [mapPlayer(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `UPDATE public.players SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      if (!res.rows[0]) return null;
+      const [detailed] = await this.hydratePlayersWithDetails(db, [mapPlayer(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async changePlayerCategory(
@@ -1744,7 +1902,7 @@ export class PostgresRepository implements AcademyRepository {
     input: ChangePlayerCategoryInput
   ): Promise<PlayerWithDetails | null> {
     if (!isUuid(playerId) || !isUuid(input.new_category_id)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.withUserTx(async (client) => {
       const pRes = await client.query('SELECT * FROM public.players WHERE id = $1 LIMIT 1', [playerId]);
       if (!pRes.rows[0]) return null;
       const player = mapPlayer(pRes.rows[0]);
@@ -1754,6 +1912,9 @@ export class PostgresRepository implements AcademyRepository {
       ]);
       if (!cRes.rows[0]) return null;
       const targetCat = mapCategory(cRes.rows[0]);
+      if (targetCat.school_id !== player.school_id) {
+        throw new RepositoryError(403, 'Forbidden: Target category belongs to another school');
+      }
 
       await client.query(
         `UPDATE public.player_category_history
@@ -1789,7 +1950,8 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
-  public async getPlayerAttendanceHistory(
+  private async getPlayerAttendanceHistoryTx(
+    db: QueryableDb,
     playerId: string,
     schoolId: string,
     seasonId?: string
@@ -1803,7 +1965,7 @@ export class PostgresRepository implements AcademyRepository {
       params.push(seasonId);
     }
 
-    const res = await this.pool.query(
+    const res = await db.query(
       `SELECT ar.id, ar.training_session_id, ts.title AS training_title, ts.session_date,
               ar.category_id, COALESCE(c.name, '') AS category_name,
               ar.season_id, COALESCE(s.name, '') AS season_name,
@@ -1833,6 +1995,18 @@ export class PostgresRepository implements AcademyRepository {
           : Number(r.training_rating),
       notes: String(r.notes ?? ''),
     }));
+  }
+
+  public async getPlayerAttendanceHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerAttendanceHistoryItem[]> {
+    if (!isUuid(playerId) || !isUuid(schoolId)) return [];
+    if (seasonId && !isUuid(seasonId)) return [];
+    return this.withUserDb((db) =>
+      this.getPlayerAttendanceHistoryTx(db, playerId, schoolId, seasonId)
+    );
   }
 
   private async getTrainingAttendanceRosterTx(
@@ -1888,21 +2062,32 @@ export class PostgresRepository implements AcademyRepository {
     const catIds = Array.from(new Set(trainings.map((t) => t.category_id)));
     const seasonIds = Array.from(new Set(trainings.map((t) => t.season_id)));
     const coachIds = Array.from(new Set(trainings.map((t) => t.coach_id)));
+    const useStaffRpc = this.shouldUseStaffProfileRpc();
 
     const [catRes, seasonRes, coachRes, catCoachRes, attRes, activePlayersRes] = await Promise.all([
       db.query('SELECT id, name, age_group FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
-        coachIds,
-      ]),
-      db.query(
-        `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
-         FROM public.coach_category_assignments cca
-         JOIN public.users u ON u.id = cca.user_id
-         WHERE cca.category_id = ANY($1::uuid[])
-         ORDER BY CASE WHEN cca.assignment_role = 'HEAD_COACH' THEN 0 ELSE 1 END, u.last_name ASC, u.first_name ASC`,
-        [catIds]
-      ),
+      useStaffRpc
+        ? Promise.resolve({ rows: [] as Record<string, unknown>[] })
+        : db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
+            coachIds,
+          ]),
+      useStaffRpc
+        ? db.query(
+            `SELECT category_id, user_id, assignment_role
+             FROM public.coach_category_assignments
+             WHERE category_id = ANY($1::uuid[])
+             ORDER BY CASE WHEN assignment_role = 'HEAD_COACH' THEN 0 ELSE 1 END`,
+            [catIds]
+          )
+        : db.query(
+            `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
+             FROM public.coach_category_assignments cca
+             JOIN public.users u ON u.id = cca.user_id
+             WHERE cca.category_id = ANY($1::uuid[])
+             ORDER BY CASE WHEN cca.assignment_role = 'HEAD_COACH' THEN 0 ELSE 1 END, u.last_name ASC, u.first_name ASC`,
+            [catIds]
+          ),
       db.query(
         `SELECT training_session_id, player_id, status, training_rating
          FROM public.attendance_records
@@ -1918,26 +2103,58 @@ export class PostgresRepository implements AcademyRepository {
       ),
     ]);
 
+    const staffMap = useStaffRpc
+      ? await this.fetchStaffProfiles(db, [
+          ...coachIds,
+          ...catCoachRes.rows.map((r) => String(r.user_id)),
+        ])
+      : null;
+
     const catMap = new Map(
       catRes.rows.map((r) => [String(r.id), { name: String(r.name), age_group: String(r.age_group) }])
     );
     const seasonMap = new Map(seasonRes.rows.map((r) => [String(r.id), String(r.name)]));
-    const coachMap = new Map(
-      coachRes.rows.map((r) => [String(r.id), `${String(r.first_name)} ${String(r.last_name)}`])
-    );
+    const coachMap = new Map<string, string>();
+    if (staffMap) {
+      for (const cid of coachIds) {
+        const staff = staffMap.get(cid);
+        if (staff) {
+          coachMap.set(cid, `${staff.first_name} ${staff.last_name}`);
+        }
+      }
+    } else {
+      for (const r of coachRes.rows) {
+        coachMap.set(String(r.id), `${String(r.first_name)} ${String(r.last_name)}`);
+      }
+    }
 
     const catCoachesMap = new Map<string, CategoryCoachInfo[]>();
     for (const row of catCoachRes.rows) {
       const cid = String(row.category_id);
+      const uid = String(row.user_id);
+      const staff = staffMap?.get(uid);
+      if (useStaffRpc && !staff) continue;
       const list = catCoachesMap.get(cid) ?? [];
       list.push({
-        user_id: String(row.user_id),
-        first_name: String(row.first_name),
-        last_name: String(row.last_name),
-        email: String(row.email),
+        user_id: uid,
+        first_name: staff ? staff.first_name : String(row.first_name),
+        last_name: staff ? staff.last_name : String(row.last_name),
+        email: staff ? staff.email : String(row.email),
         assignment_role: String(row.assignment_role) as CoachAssignmentRole,
       });
       catCoachesMap.set(cid, list);
+    }
+
+    if (useStaffRpc) {
+      for (const list of catCoachesMap.values()) {
+        list.sort((a, b) => {
+          const roleOrder =
+            (a.assignment_role === CoachAssignmentRole.HEAD_COACH ? 0 : 1) -
+            (b.assignment_role === CoachAssignmentRole.HEAD_COACH ? 0 : 1);
+          if (roleOrder !== 0) return roleOrder;
+          return a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name);
+        });
+      }
     }
 
     const activePlayersByCat = new Map<string, Set<string>>();
@@ -2068,13 +2285,15 @@ export class PostgresRepository implements AcademyRepository {
     }
 
     const orderDir = filters.sortDir === 'asc' ? 'ASC' : 'DESC';
-    const res = await this.pool.query(
-      `SELECT * FROM public.training_sessions
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY session_date ${orderDir}, start_time ${orderDir}`,
-      params
-    );
-    const hydrated = await this.hydrateTrainingsWithDetails(this.pool, res.rows.map(mapTraining));
+    const hydrated = await this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT * FROM public.training_sessions
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY session_date ${orderDir}, start_time ${orderDir}`,
+        params
+      );
+      return this.hydrateTrainingsWithDetails(db, res.rows.map(mapTraining));
+    });
 
     const q = filters.search?.trim().toLowerCase() ?? '';
     if (!q) return hydrated;
@@ -2111,73 +2330,118 @@ export class PostgresRepository implements AcademyRepository {
       catFilterTrainings = ' AND ts.category_id = ANY($2::uuid[])';
     }
 
-    const res = await this.pool.query(
-      `SELECT DISTINCT u.id, u.first_name, u.last_name
-       FROM public.users u
-       WHERE u.school_id = $1
-         AND (
-           u.id IN (
-             SELECT cca.user_id
+    return this.withUserDb(async (db) => {
+      if (this.shouldUseStaffProfileRpc()) {
+        const idRes = await db.query(
+          `SELECT DISTINCT user_id FROM (
+             SELECT cca.user_id AS user_id
              FROM public.coach_category_assignments cca
              WHERE cca.school_id = $1${catFilterAssignments}
-           )
-           OR u.id IN (
-             SELECT ts.coach_id
+             UNION
+             SELECT ts.coach_id AS user_id
              FROM public.training_sessions ts
              WHERE ts.school_id = $1${catFilterTrainings}
-           )
-         )
-       ORDER BY u.first_name ASC, u.last_name ASC`,
-      params
-    );
+           ) coach_ids`,
+          params
+        );
+        const ids = idRes.rows.map((r) => String(r.user_id));
+        const staffMap = await this.fetchStaffProfiles(db, ids);
+        return ids
+          .map((uid) => {
+            const staff = staffMap.get(uid);
+            if (!staff) return null;
+            return {
+              user_id: uid,
+              first_name: staff.first_name,
+              last_name: staff.last_name,
+            };
+          })
+          .filter((item): item is { user_id: string; first_name: string; last_name: string } => item !== null)
+          .sort((a, b) => a.first_name.localeCompare(b.first_name) || a.last_name.localeCompare(b.last_name))
+          .map((item) => ({
+            user_id: item.user_id,
+            name: `${item.first_name} ${item.last_name}`,
+          }));
+      }
 
-    return res.rows.map((r) => ({
-      user_id: String(r.id),
-      name: `${String(r.first_name)} ${String(r.last_name)}`,
-    }));
+      const res = await db.query(
+        `SELECT DISTINCT u.id, u.first_name, u.last_name
+         FROM public.users u
+         WHERE u.school_id = $1
+           AND (
+             u.id IN (
+               SELECT cca.user_id
+               FROM public.coach_category_assignments cca
+               WHERE cca.school_id = $1${catFilterAssignments}
+             )
+             OR u.id IN (
+               SELECT ts.coach_id
+               FROM public.training_sessions ts
+               WHERE ts.school_id = $1${catFilterTrainings}
+             )
+           )
+         ORDER BY u.first_name ASC, u.last_name ASC`,
+        params
+      );
+
+      return res.rows.map((r) => ({
+        user_id: String(r.id),
+        name: `${String(r.first_name)} ${String(r.last_name)}`,
+      }));
+    });
   }
 
-  public async getTrainingById(trainingId: string): Promise<TrainingSession | null> {
+  private async getTrainingByIdTx(db: QueryableDb, trainingId: string): Promise<TrainingSession | null> {
     if (!isUuid(trainingId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1', [
+    const res = await db.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1', [
       trainingId,
     ]);
     return res.rows[0] ? mapTraining(res.rows[0]) : null;
   }
 
+  public async getTrainingById(trainingId: string): Promise<TrainingSession | null> {
+    if (!isUuid(trainingId)) return null;
+    return this.withUserDb((db) => this.getTrainingByIdTx(db, trainingId));
+  }
+
   public async getTrainingDetailsById(trainingId: string): Promise<TrainingSessionWithDetails | null> {
-    const training = await this.getTrainingById(trainingId);
-    if (!training) return null;
-    const [detailed] = await this.hydrateTrainingsWithDetails(this.pool, [training]);
-    return detailed ?? null;
+    if (!isUuid(trainingId)) return null;
+    return this.withUserDb(async (db) => {
+      const training = await this.getTrainingByIdTx(db, trainingId);
+      if (!training) return null;
+      const [detailed] = await this.hydrateTrainingsWithDetails(db, [training]);
+      return detailed ?? null;
+    });
   }
 
   public async createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails> {
-    const res = await this.pool.query(
-      `INSERT INTO public.training_sessions (
-         id, school_id, category_id, season_id, coach_id, title, session_date,
-         start_time, end_time, location, focus_area, status, notes, is_demo
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, FALSE)
-       RETURNING *`,
-      [
-        crypto.randomUUID(),
-        input.school_id,
-        input.category_id,
-        input.season_id,
-        input.coach_id,
-        input.title,
-        input.session_date,
-        input.start_time,
-        input.end_time,
-        input.location,
-        input.focus_area,
-        input.status,
-        input.notes,
-      ]
-    );
-    const [detailed] = await this.hydrateTrainingsWithDetails(this.pool, [mapTraining(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `INSERT INTO public.training_sessions (
+           id, school_id, category_id, season_id, coach_id, title, session_date,
+           start_time, end_time, location, focus_area, status, notes, is_demo
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, FALSE)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          input.category_id,
+          input.season_id,
+          input.coach_id,
+          input.title,
+          input.session_date,
+          input.start_time,
+          input.end_time,
+          input.location,
+          input.focus_area,
+          input.status,
+          input.notes,
+        ]
+      );
+      const [detailed] = await this.hydrateTrainingsWithDetails(db, [mapTraining(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async updateTraining(
@@ -2223,34 +2487,41 @@ export class PostgresRepository implements AcademyRepository {
     }
     fields.push('updated_at = NOW()');
 
-    const res = await this.pool.query(
-      `UPDATE public.training_sessions SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-      values
-    );
-    if (!res.rows[0]) return null;
-    const [detailed] = await this.hydrateTrainingsWithDetails(this.pool, [mapTraining(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `UPDATE public.training_sessions SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      if (!res.rows[0]) return null;
+      const [detailed] = await this.hydrateTrainingsWithDetails(db, [mapTraining(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async deleteTraining(trainingId: string): Promise<boolean> {
     if (!isUuid(trainingId)) return false;
-    const res = await this.pool.query(
-      'DELETE FROM public.training_sessions WHERE id = $1 RETURNING id',
-      [trainingId]
-    );
-    return (res.rowCount ?? 0) > 0;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        'DELETE FROM public.training_sessions WHERE id = $1 RETURNING id',
+        [trainingId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    });
   }
 
   public async getTrainingAttendance(
     trainingId: string
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
-    const training = await this.getTrainingById(trainingId);
-    if (!training) return null;
-    const [detailedList, roster] = await Promise.all([
-      this.hydrateTrainingsWithDetails(this.pool, [training]),
-      this.getTrainingAttendanceRosterTx(this.pool, training),
-    ]);
-    return { training: detailedList[0], roster };
+    if (!isUuid(trainingId)) return null;
+    return this.withUserDb(async (db) => {
+      const training = await this.getTrainingByIdTx(db, trainingId);
+      if (!training) return null;
+      const [detailedList, roster] = await Promise.all([
+        this.hydrateTrainingsWithDetails(db, [training]),
+        this.getTrainingAttendanceRosterTx(db, training),
+      ]);
+      return { training: detailedList[0], roster };
+    });
   }
 
   public async upsertTrainingAttendance(
@@ -2258,12 +2529,41 @@ export class PostgresRepository implements AcademyRepository {
     input: UpsertAttendanceInput
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
     if (!isUuid(trainingId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.withUserTx(async (client) => {
       const trRes = await client.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1', [
         trainingId,
       ]);
       if (!trRes.rows[0]) return null;
       let training = mapTraining(trRes.rows[0]);
+
+      for (const entry of input.entries) {
+        if (!isUuid(entry.player_id)) {
+          throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+        }
+        const pRes = await client.query(
+          'SELECT id, school_id, category_id FROM public.players WHERE id = $1 LIMIT 1',
+          [entry.player_id]
+        );
+        if (!pRes.rows[0]) {
+          throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+        }
+        const playerSchoolId = String(pRes.rows[0].school_id);
+        const playerCategoryId = String(pRes.rows[0].category_id);
+        if (playerSchoolId !== training.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Player belongs to another school');
+        }
+        if (playerCategoryId !== training.category_id) {
+          const existingRes = await client.query(
+            `SELECT 1 FROM public.attendance_records
+             WHERE training_session_id = $1 AND player_id = $2 AND school_id = $3
+             LIMIT 1`,
+            [training.id, entry.player_id, training.school_id]
+          );
+          if (existingRes.rows.length === 0) {
+            throw new RepositoryError(403, 'Forbidden: Player does not belong to this training category');
+          }
+        }
+      }
 
       for (const entry of input.entries) {
         await client.query(
@@ -2296,14 +2596,25 @@ export class PostgresRepository implements AcademyRepository {
       }
 
       if (input.mark_completed && training.status !== TrainingStatus.CANCELLED) {
-        const updRes = await client.query(
-          `UPDATE public.training_sessions
-           SET status = 'completed', updated_at = NOW()
-           WHERE id = $1
-           RETURNING *`,
-          [training.id]
-        );
-        training = mapTraining(updRes.rows[0]);
+        const rlsCtx = getCurrentRlsContext();
+        if (rlsCtx?.role === UserRole.ASSISTANT_COACH) {
+          const updRes = await client.query(
+            'SELECT * FROM public.complete_training_session_from_attendance($1)',
+            [training.id]
+          );
+          if (updRes.rows[0]) {
+            training = mapTraining(updRes.rows[0]);
+          }
+        } else {
+          const updRes = await client.query(
+            `UPDATE public.training_sessions
+             SET status = 'completed', updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [training.id]
+          );
+          training = mapTraining(updRes.rows[0]);
+        }
       }
 
       const [detailedList, roster] = await Promise.all([
@@ -2324,13 +2635,13 @@ export class PostgresRepository implements AcademyRepository {
     const seasonIds = Array.from(new Set(evals.map((e) => e.season_id)));
     const userIds = Array.from(new Set(evals.map((e) => e.evaluator_user_id)));
 
-    const [pRes, cRes, sRes, uRes] = await Promise.all([
+    const [pRes, cRes, sRes, staffMap] = await Promise.all([
       db.query('SELECT id, first_name, last_name, position FROM public.players WHERE id = ANY($1::uuid[])', [
         playerIds,
       ]),
       db.query('SELECT id, name FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [userIds]),
+      this.fetchStaffProfiles(db, userIds, false),
     ]);
 
     const pMap = new Map(
@@ -2345,12 +2656,10 @@ export class PostgresRepository implements AcademyRepository {
     );
     const cMap = new Map(cRes.rows.map((r) => [String(r.id), String(r.name)]));
     const sMap = new Map(sRes.rows.map((r) => [String(r.id), String(r.name)]));
-    const uMap = new Map(
-      uRes.rows.map((r) => [String(r.id), `${String(r.first_name)} ${String(r.last_name)}`])
-    );
 
     return evals.map((ev) => {
       const p = pMap.get(ev.player_id);
+      const staff = staffMap.get(ev.evaluator_user_id);
       return {
         ...ev,
         player_first_name: p?.first_name ?? '',
@@ -2358,9 +2667,24 @@ export class PostgresRepository implements AcademyRepository {
         player_position: p?.position ?? PlayerPosition.MF,
         category_name: cMap.get(ev.category_id) ?? '',
         season_name: sMap.get(ev.season_id) ?? '',
-        evaluator_name: uMap.get(ev.evaluator_user_id) ?? '',
+        evaluator_name: staff ? `${staff.first_name} ${staff.last_name}` : '',
       };
     });
+  }
+
+  private async listPlayerEvaluationsTx(
+    db: QueryableDb,
+    playerId: string,
+    schoolId: string
+  ): Promise<PlayerEvaluationWithDetails[]> {
+    if (!isUuid(playerId) || !isUuid(schoolId)) return [];
+    const res = await db.query(
+      `SELECT * FROM public.player_evaluations
+       WHERE player_id = $1 AND school_id = $2
+       ORDER BY evaluation_date DESC`,
+      [playerId, schoolId]
+    );
+    return this.hydrateEvaluationsWithDetails(db, res.rows.map(mapEvaluation));
   }
 
   public async listPlayerEvaluations(
@@ -2368,13 +2692,7 @@ export class PostgresRepository implements AcademyRepository {
     schoolId: string
   ): Promise<PlayerEvaluationWithDetails[]> {
     if (!isUuid(playerId) || !isUuid(schoolId)) return [];
-    const res = await this.pool.query(
-      `SELECT * FROM public.player_evaluations
-       WHERE player_id = $1 AND school_id = $2
-       ORDER BY evaluation_date DESC`,
-      [playerId, schoolId]
-    );
-    return this.hydrateEvaluationsWithDetails(this.pool, res.rows.map(mapEvaluation));
+    return this.withUserDb((db) => this.listPlayerEvaluationsTx(db, playerId, schoolId));
   }
 
   public async listEvaluations(
@@ -2414,59 +2732,65 @@ export class PostgresRepository implements AcademyRepository {
       params.push(filters.playerId);
     }
 
-    const res = await this.pool.query(
-      `SELECT ev.*
-       FROM public.player_evaluations ev
-       LEFT JOIN public.players p ON p.id = ev.player_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY ev.evaluation_date DESC`,
-      params
-    );
-    return this.hydrateEvaluationsWithDetails(this.pool, res.rows.map(mapEvaluation));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT ev.*
+         FROM public.player_evaluations ev
+         LEFT JOIN public.players p ON p.id = ev.player_id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY ev.evaluation_date DESC`,
+        params
+      );
+      return this.hydrateEvaluationsWithDetails(db, res.rows.map(mapEvaluation));
+    });
   }
 
   public async getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null> {
     if (!isUuid(evaluationId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.player_evaluations WHERE id = $1 LIMIT 1', [
-      evaluationId,
-    ]);
-    return res.rows[0] ? mapEvaluation(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT * FROM public.player_evaluations WHERE id = $1 LIMIT 1', [
+        evaluationId,
+      ]);
+      return res.rows[0] ? mapEvaluation(res.rows[0]) : null;
+    });
   }
 
   public async createEvaluation(input: CreateEvaluationInput): Promise<PlayerEvaluationWithDetails> {
-    const res = await this.pool.query(
-      `INSERT INTO public.player_evaluations (
-         id, school_id, player_id, category_id, season_id, evaluator_user_id,
-         evaluation_date, period_label, technical_rating, tactical_rating,
-         physical_rating, mental_rating, base_rating, comment_adjustment,
-         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE)
-       RETURNING *`,
-      [
-        crypto.randomUUID(),
-        input.school_id,
-        input.player_id,
-        input.category_id,
-        input.season_id,
-        input.evaluator_user_id,
-        input.evaluation_date,
-        input.period_label,
-        input.technical_rating,
-        input.tactical_rating,
-        input.physical_rating,
-        input.mental_rating,
-        input.base_rating,
-        input.comment_adjustment,
-        input.remark_tags,
-        input.overall_rating,
-        input.strengths,
-        input.improvement_areas,
-        input.notes,
-      ]
-    );
-    const [detailed] = await this.hydrateEvaluationsWithDetails(this.pool, [mapEvaluation(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `INSERT INTO public.player_evaluations (
+           id, school_id, player_id, category_id, season_id, evaluator_user_id,
+           evaluation_date, period_label, technical_rating, tactical_rating,
+           physical_rating, mental_rating, base_rating, comment_adjustment,
+           remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          input.player_id,
+          input.category_id,
+          input.season_id,
+          input.evaluator_user_id,
+          input.evaluation_date,
+          input.period_label,
+          input.technical_rating,
+          input.tactical_rating,
+          input.physical_rating,
+          input.mental_rating,
+          input.base_rating,
+          input.comment_adjustment,
+          input.remark_tags,
+          input.overall_rating,
+          input.strengths,
+          input.improvement_areas,
+          input.notes,
+        ]
+      );
+      const [detailed] = await this.hydrateEvaluationsWithDetails(db, [mapEvaluation(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async updateEvaluation(
@@ -2474,7 +2798,7 @@ export class PostgresRepository implements AcademyRepository {
     patch: UpdateEvaluationInput
   ): Promise<PlayerEvaluationWithDetails | null> {
     if (!isUuid(evaluationId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.withUserTx(async (client) => {
       const existingRes = await client.query(
         'SELECT * FROM public.player_evaluations WHERE id = $1 LIMIT 1',
         [evaluationId]
@@ -2542,13 +2866,13 @@ export class PostgresRepository implements AcademyRepository {
     const seasonIds = Array.from(new Set(plans.map((p) => p.season_id)));
     const userIds = Array.from(new Set(plans.map((p) => p.created_by_user_id)));
 
-    const [pRes, cRes, sRes, uRes] = await Promise.all([
+    const [pRes, cRes, sRes, staffMap] = await Promise.all([
       db.query('SELECT id, first_name, last_name, position FROM public.players WHERE id = ANY($1::uuid[])', [
         playerIds,
       ]),
       db.query('SELECT id, name FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [userIds]),
+      this.fetchStaffProfiles(db, userIds, false),
     ]);
 
     const pMap = new Map(
@@ -2563,12 +2887,10 @@ export class PostgresRepository implements AcademyRepository {
     );
     const cMap = new Map(cRes.rows.map((r) => [String(r.id), String(r.name)]));
     const sMap = new Map(sRes.rows.map((r) => [String(r.id), String(r.name)]));
-    const uMap = new Map(
-      uRes.rows.map((r) => [String(r.id), `${String(r.first_name)} ${String(r.last_name)}`])
-    );
 
     return plans.map((plan) => {
       const p = pMap.get(plan.player_id);
+      const staff = staffMap.get(plan.created_by_user_id);
       return {
         ...plan,
         player_first_name: p?.first_name ?? '',
@@ -2576,9 +2898,24 @@ export class PostgresRepository implements AcademyRepository {
         player_position: p?.position ?? PlayerPosition.MF,
         category_name: cMap.get(plan.category_id) ?? '',
         season_name: sMap.get(plan.season_id) ?? '',
-        created_by_name: uMap.get(plan.created_by_user_id) ?? '',
+        created_by_name: staff ? `${staff.first_name} ${staff.last_name}` : '',
       };
     });
+  }
+
+  private async listPlayerDevelopmentPlansTx(
+    db: QueryableDb,
+    playerId: string,
+    schoolId: string
+  ): Promise<DevelopmentPlanWithDetails[]> {
+    if (!isUuid(playerId) || !isUuid(schoolId)) return [];
+    const res = await db.query(
+      `SELECT * FROM public.development_plans
+       WHERE player_id = $1 AND school_id = $2
+       ORDER BY created_at DESC`,
+      [playerId, schoolId]
+    );
+    return this.hydrateDevelopmentPlansWithDetails(db, res.rows.map(mapDevelopmentPlan));
   }
 
   public async listPlayerDevelopmentPlans(
@@ -2586,13 +2923,7 @@ export class PostgresRepository implements AcademyRepository {
     schoolId: string
   ): Promise<DevelopmentPlanWithDetails[]> {
     if (!isUuid(playerId) || !isUuid(schoolId)) return [];
-    const res = await this.pool.query(
-      `SELECT * FROM public.development_plans
-       WHERE player_id = $1 AND school_id = $2
-       ORDER BY created_at DESC`,
-      [playerId, schoolId]
-    );
-    return this.hydrateDevelopmentPlansWithDetails(this.pool, res.rows.map(mapDevelopmentPlan));
+    return this.withUserDb((db) => this.listPlayerDevelopmentPlansTx(db, playerId, schoolId));
   }
 
   public async listDevelopmentPlans(
@@ -2637,23 +2968,27 @@ export class PostgresRepository implements AcademyRepository {
       params.push(filters.status);
     }
 
-    const res = await this.pool.query(
-      `SELECT dp.*
-       FROM public.development_plans dp
-       LEFT JOIN public.players p ON p.id = dp.player_id
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY dp.updated_at DESC`,
-      params
-    );
-    return this.hydrateDevelopmentPlansWithDetails(this.pool, res.rows.map(mapDevelopmentPlan));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT dp.*
+         FROM public.development_plans dp
+         LEFT JOIN public.players p ON p.id = dp.player_id
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY dp.updated_at DESC`,
+        params
+      );
+      return this.hydrateDevelopmentPlansWithDetails(db, res.rows.map(mapDevelopmentPlan));
+    });
   }
 
   public async getDevelopmentPlanById(planId: string): Promise<DevelopmentPlan | null> {
     if (!isUuid(planId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.development_plans WHERE id = $1 LIMIT 1', [
-      planId,
-    ]);
-    return res.rows[0] ? mapDevelopmentPlan(res.rows[0]) : null;
+    return this.withUserDb(async (db) => {
+      const res = await db.query('SELECT * FROM public.development_plans WHERE id = $1 LIMIT 1', [
+        planId,
+      ]);
+      return res.rows[0] ? mapDevelopmentPlan(res.rows[0]) : null;
+    });
   }
 
   public async createDevelopmentPlan(
@@ -2661,35 +2996,37 @@ export class PostgresRepository implements AcademyRepository {
   ): Promise<DevelopmentPlanWithDetails> {
     const progressPercent =
       input.status === DevelopmentPlanStatus.ACHIEVED ? 100 : input.progress_percent;
-    const res = await this.pool.query(
-      `INSERT INTO public.development_plans (
-         id, school_id, player_id, category_id, season_id, created_by_user_id,
-         title, focus_area, target_date, status, progress_percent,
-         goal_description, action_steps, coach_feedback, is_demo
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE)
-       RETURNING *`,
-      [
-        crypto.randomUUID(),
-        input.school_id,
-        input.player_id,
-        input.category_id,
-        input.season_id,
-        input.created_by_user_id,
-        input.title,
-        input.focus_area,
-        input.target_date,
-        input.status,
-        progressPercent,
-        input.goal_description,
-        input.action_steps,
-        input.coach_feedback,
-      ]
-    );
-    const [detailed] = await this.hydrateDevelopmentPlansWithDetails(this.pool, [
-      mapDevelopmentPlan(res.rows[0]),
-    ]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `INSERT INTO public.development_plans (
+           id, school_id, player_id, category_id, season_id, created_by_user_id,
+           title, focus_area, target_date, status, progress_percent,
+           goal_description, action_steps, coach_feedback, is_demo
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          input.player_id,
+          input.category_id,
+          input.season_id,
+          input.created_by_user_id,
+          input.title,
+          input.focus_area,
+          input.target_date,
+          input.status,
+          progressPercent,
+          input.goal_description,
+          input.action_steps,
+          input.coach_feedback,
+        ]
+      );
+      const [detailed] = await this.hydrateDevelopmentPlansWithDetails(db, [
+        mapDevelopmentPlan(res.rows[0]),
+      ]);
+      return detailed;
+    });
   }
 
   public async updateDevelopmentPlan(
@@ -2697,7 +3034,7 @@ export class PostgresRepository implements AcademyRepository {
     patch: UpdateDevelopmentPlanInput
   ): Promise<DevelopmentPlanWithDetails | null> {
     if (!isUuid(planId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.withUserTx(async (client) => {
       const existingRes = await client.query(
         'SELECT * FROM public.development_plans WHERE id = $1 LIMIT 1',
         [planId]
@@ -2743,7 +3080,8 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
-  public async getPlayerMatchHistory(
+  private async getPlayerMatchHistoryTx(
+    db: QueryableDb,
     playerId: string,
     schoolId: string,
     seasonId?: string
@@ -2757,7 +3095,7 @@ export class PostgresRepository implements AcademyRepository {
       params.push(seasonId);
     }
 
-    const res = await this.pool.query(
+    const res = await db.query(
       `SELECT ma.*, m.opponent, m.competition, m.match_date, m.is_home, m.status AS match_status,
               m.goals_for, m.goals_against, COALESCE(c.name, '') AS category_name,
               COALESCE(s.name, '') AS season_name
@@ -2794,6 +3132,18 @@ export class PostgresRepository implements AcademyRepository {
       red_cards: Number(r.red_cards ?? 0),
       notes: String(r.notes ?? ''),
     }));
+  }
+
+  public async getPlayerMatchHistory(
+    playerId: string,
+    schoolId: string,
+    seasonId?: string
+  ): Promise<PlayerMatchHistoryItem[]> {
+    if (!isUuid(playerId) || !isUuid(schoolId)) return [];
+    if (seasonId && !isUuid(seasonId)) return [];
+    return this.withUserDb((db) =>
+      this.getPlayerMatchHistoryTx(db, playerId, schoolId, seasonId)
+    );
   }
 
   private async getMatchRosterTx(db: QueryableDb, match: MatchSession): Promise<MatchRosterItem[]> {
@@ -2846,21 +3196,16 @@ export class PostgresRepository implements AcademyRepository {
     const seasonIds = Array.from(new Set(matches.map((m) => m.season_id)));
     const coachIds = Array.from(new Set(matches.map((m) => m.coach_id)));
 
-    const [catRes, seasonRes, coachRes] = await Promise.all([
+    const [catRes, seasonRes, staffMap] = await Promise.all([
       db.query('SELECT id, name, age_group FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
-        coachIds,
-      ]),
+      this.fetchStaffProfiles(db, coachIds, false),
     ]);
 
     const catMap = new Map(
       catRes.rows.map((r) => [String(r.id), { name: String(r.name), age_group: String(r.age_group) }])
     );
     const seasonMap = new Map(seasonRes.rows.map((r) => [String(r.id), String(r.name)]));
-    const coachMap = new Map(
-      coachRes.rows.map((r) => [String(r.id), `${String(r.first_name)} ${String(r.last_name)}`])
-    );
 
     const results: MatchSessionWithDetails[] = [];
     for (const match of matches) {
@@ -2877,12 +3222,13 @@ export class PostgresRepository implements AcademyRepository {
         totalAssists += item.appearance.assists;
       }
       const cat = catMap.get(match.category_id);
+      const staff = staffMap.get(match.coach_id);
       results.push({
         ...match,
         category_name: cat?.name ?? '',
         age_group: cat?.age_group ?? '',
         season_name: seasonMap.get(match.season_id) ?? '',
-        coach_name: coachMap.get(match.coach_id) ?? '',
+        coach_name: staff ? `${staff.first_name} ${staff.last_name}` : '',
         stats_summary: {
           total_players: roster.length,
           appearances_recorded: appearancesRecorded,
@@ -2930,56 +3276,68 @@ export class PostgresRepository implements AcademyRepository {
       params.push(filters.status);
     }
 
-    const res = await this.pool.query(
-      `SELECT * FROM public.matches
-       WHERE ${conditions.join(' AND ')}
-       ORDER BY match_date DESC, kickoff_time DESC`,
-      params
-    );
-    return this.hydrateMatchesWithDetails(this.pool, res.rows.map(mapMatch));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT * FROM public.matches
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY match_date DESC, kickoff_time DESC`,
+        params
+      );
+      return this.hydrateMatchesWithDetails(db, res.rows.map(mapMatch));
+    });
+  }
+
+  private async getMatchByIdTx(db: QueryableDb, matchId: string): Promise<MatchSession | null> {
+    if (!isUuid(matchId)) return null;
+    const res = await db.query('SELECT * FROM public.matches WHERE id = $1 LIMIT 1', [matchId]);
+    return res.rows[0] ? mapMatch(res.rows[0]) : null;
   }
 
   public async getMatchById(matchId: string): Promise<MatchSession | null> {
     if (!isUuid(matchId)) return null;
-    const res = await this.pool.query('SELECT * FROM public.matches WHERE id = $1 LIMIT 1', [matchId]);
-    return res.rows[0] ? mapMatch(res.rows[0]) : null;
+    return this.withUserDb((db) => this.getMatchByIdTx(db, matchId));
   }
 
   public async getMatchDetailsById(matchId: string): Promise<MatchSessionWithDetails | null> {
-    const match = await this.getMatchById(matchId);
-    if (!match) return null;
-    const [detailed] = await this.hydrateMatchesWithDetails(this.pool, [match]);
-    return detailed ?? null;
+    if (!isUuid(matchId)) return null;
+    return this.withUserDb(async (db) => {
+      const match = await this.getMatchByIdTx(db, matchId);
+      if (!match) return null;
+      const [detailed] = await this.hydrateMatchesWithDetails(db, [match]);
+      return detailed ?? null;
+    });
   }
 
   public async createMatch(input: CreateMatchInput): Promise<MatchSessionWithDetails> {
-    const res = await this.pool.query(
-      `INSERT INTO public.matches (
-         id, school_id, category_id, season_id, coach_id, opponent, competition,
-         match_date, kickoff_time, location, is_home, status, goals_for, goals_against, notes, is_demo
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE)
-       RETURNING *`,
-      [
-        crypto.randomUUID(),
-        input.school_id,
-        input.category_id,
-        input.season_id,
-        input.coach_id,
-        input.opponent,
-        input.competition,
-        input.match_date,
-        input.kickoff_time,
-        input.location,
-        input.is_home,
-        input.status,
-        input.goals_for,
-        input.goals_against,
-        input.notes,
-      ]
-    );
-    const [detailed] = await this.hydrateMatchesWithDetails(this.pool, [mapMatch(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `INSERT INTO public.matches (
+           id, school_id, category_id, season_id, coach_id, opponent, competition,
+           match_date, kickoff_time, location, is_home, status, goals_for, goals_against, notes, is_demo
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE)
+         RETURNING *`,
+        [
+          crypto.randomUUID(),
+          input.school_id,
+          input.category_id,
+          input.season_id,
+          input.coach_id,
+          input.opponent,
+          input.competition,
+          input.match_date,
+          input.kickoff_time,
+          input.location,
+          input.is_home,
+          input.status,
+          input.goals_for,
+          input.goals_against,
+          input.notes,
+        ]
+      );
+      const [detailed] = await this.hydrateMatchesWithDetails(db, [mapMatch(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async updateMatch(matchId: string, patch: UpdateMatchInput): Promise<MatchSessionWithDetails | null> {
@@ -3030,25 +3388,30 @@ export class PostgresRepository implements AcademyRepository {
     }
     fields.push('updated_at = NOW()');
 
-    const res = await this.pool.query(
-      `UPDATE public.matches SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-      values
-    );
-    if (!res.rows[0]) return null;
-    const [detailed] = await this.hydrateMatchesWithDetails(this.pool, [mapMatch(res.rows[0])]);
-    return detailed;
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `UPDATE public.matches SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+        values
+      );
+      if (!res.rows[0]) return null;
+      const [detailed] = await this.hydrateMatchesWithDetails(db, [mapMatch(res.rows[0])]);
+      return detailed;
+    });
   }
 
   public async getMatchAppearances(
     matchId: string
   ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null> {
-    const match = await this.getMatchById(matchId);
-    if (!match) return null;
-    const [detailedList, roster] = await Promise.all([
-      this.hydrateMatchesWithDetails(this.pool, [match]),
-      this.getMatchRosterTx(this.pool, match),
-    ]);
-    return { match: detailedList[0], roster };
+    if (!isUuid(matchId)) return null;
+    return this.withUserDb(async (db) => {
+      const match = await this.getMatchByIdTx(db, matchId);
+      if (!match) return null;
+      const [detailedList, roster] = await Promise.all([
+        this.hydrateMatchesWithDetails(db, [match]),
+        this.getMatchRosterTx(db, match),
+      ]);
+      return { match: detailedList[0], roster };
+    });
   }
 
   public async upsertMatchAppearances(
@@ -3056,10 +3419,39 @@ export class PostgresRepository implements AcademyRepository {
     input: UpsertMatchAppearancesInput
   ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null> {
     if (!isUuid(matchId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.withUserTx(async (client) => {
       const mRes = await client.query('SELECT * FROM public.matches WHERE id = $1 LIMIT 1', [matchId]);
       if (!mRes.rows[0]) return null;
       let match = mapMatch(mRes.rows[0]);
+
+      for (const entry of input.entries) {
+        if (!isUuid(entry.player_id)) {
+          throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+        }
+        const pRes = await client.query(
+          'SELECT id, school_id, category_id FROM public.players WHERE id = $1 LIMIT 1',
+          [entry.player_id]
+        );
+        if (!pRes.rows[0]) {
+          throw new RepositoryError(404, `Player ${entry.player_id} not found`);
+        }
+        const playerSchoolId = String(pRes.rows[0].school_id);
+        const playerCategoryId = String(pRes.rows[0].category_id);
+        if (playerSchoolId !== match.school_id) {
+          throw new RepositoryError(403, 'Forbidden: Player belongs to another school');
+        }
+        if (playerCategoryId !== match.category_id) {
+          const existingRes = await client.query(
+            `SELECT 1 FROM public.match_appearances
+             WHERE match_id = $1 AND player_id = $2 AND school_id = $3
+             LIMIT 1`,
+            [match.id, entry.player_id, match.school_id]
+          );
+          if (existingRes.rows.length === 0) {
+            throw new RepositoryError(403, 'Forbidden: Player does not belong to this match category');
+          }
+        }
+      }
 
       for (const entry of input.entries) {
         await client.query(
@@ -3099,27 +3491,42 @@ export class PostgresRepository implements AcademyRepository {
         );
       }
 
-      const fields: string[] = [];
-      const values: unknown[] = [match.id];
-      let idx = 2;
-      if (input.goals_for !== undefined) {
-        fields.push(`goals_for = $${idx++}`);
-        values.push(input.goals_for);
-      }
-      if (input.goals_against !== undefined) {
-        fields.push(`goals_against = $${idx++}`);
-        values.push(input.goals_against);
-      }
-      if (input.mark_completed && match.status !== MatchStatus.CANCELLED) {
-        fields.push(`status = 'completed'`);
-      }
-      if (fields.length > 0) {
-        fields.push('updated_at = NOW()');
+      const shouldComplete = Boolean(input.mark_completed && match.status !== MatchStatus.CANCELLED);
+      const rlsCtx = getCurrentRlsContext();
+      if (
+        rlsCtx?.role === UserRole.ASSISTANT_COACH &&
+        (input.goals_for !== undefined || input.goals_against !== undefined || shouldComplete)
+      ) {
         const updRes = await client.query(
-          `UPDATE public.matches SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
-          values
+          'SELECT * FROM public.complete_match_from_appearances($1, $2::smallint, $3::smallint, $4::boolean)',
+          [match.id, input.goals_for ?? null, input.goals_against ?? null, shouldComplete]
         );
-        match = mapMatch(updRes.rows[0]);
+        if (updRes.rows[0]) {
+          match = mapMatch(updRes.rows[0]);
+        }
+      } else {
+        const fields: string[] = [];
+        const values: unknown[] = [match.id];
+        let idx = 2;
+        if (input.goals_for !== undefined) {
+          fields.push(`goals_for = $${idx++}`);
+          values.push(input.goals_for);
+        }
+        if (input.goals_against !== undefined) {
+          fields.push(`goals_against = $${idx++}`);
+          values.push(input.goals_against);
+        }
+        if (shouldComplete) {
+          fields.push(`status = 'completed'`);
+        }
+        if (fields.length > 0) {
+          fields.push('updated_at = NOW()');
+          const updRes = await client.query(
+            `UPDATE public.matches SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
+            values
+          );
+          match = mapMatch(updRes.rows[0]);
+        }
       }
 
       const [detailedList, roster] = await Promise.all([
@@ -3134,323 +3541,325 @@ export class PostgresRepository implements AcademyRepository {
     schoolId: string,
     opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
   ): Promise<AnalyticsOverview> {
-    const { assignedCatIds, seasonId, categoryId } = opts;
-    const [seasonsRes, catsRes, playersRes, trRes, attRes, matchRes, appRes, evalRes, planRes] =
-      await Promise.all([
-        this.pool.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.training_sessions WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.matches WHERE school_id = $1', [schoolId]),
-        this.pool.query(
-          'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
-          [schoolId]
-        ),
-        this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
-      ]);
+    return this.withUserDb(async (db) => {
+      const { assignedCatIds, seasonId, categoryId } = opts;
+      const [seasonsRes, catsRes, playersRes, trRes, attRes, matchRes, appRes, evalRes, planRes] =
+        await Promise.all([
+          db.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.training_sessions WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.matches WHERE school_id = $1', [schoolId]),
+          db.query(
+            'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
+            [schoolId]
+          ),
+          db.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
+          db.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
+        ]);
 
-    const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
-    const allCategories = catsRes.rows.map(mapCategory);
-    const allPlayers = playersRes.rows.map(mapPlayer);
-    const playerMap = new Map(allPlayers.map((p) => [p.id, p]));
-    const catMap = new Map(allCategories.map((c) => [c.id, c]));
-    const allEvals = evalRes.rows.map(mapEvaluation);
+      const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
+      const allCategories = catsRes.rows.map(mapCategory);
+      const allPlayers = playersRes.rows.map(mapPlayer);
+      const playerMap = new Map(allPlayers.map((p) => [p.id, p]));
+      const catMap = new Map(allCategories.map((c) => [c.id, c]));
+      const allEvals = evalRes.rows.map(mapEvaluation);
 
-    const scopedCategories = allCategories.filter((c) => {
-      if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
-      if (seasonId && c.season_id !== seasonId) return false;
-      if (categoryId && c.id !== categoryId) return false;
-      return true;
-    });
-    const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
+      const scopedCategories = allCategories.filter((c) => {
+        if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
+        if (seasonId && c.season_id !== seasonId) return false;
+        if (categoryId && c.id !== categoryId) return false;
+        return true;
+      });
+      const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
 
-    const scopedPlayers = allPlayers.filter((p) => scopedCatIds.has(p.category_id));
-    const scopedTrainings = trRes.rows
-      .map(mapTraining)
-      .filter((tr) => scopedCatIds.has(tr.category_id) && (!seasonId || tr.season_id === seasonId));
-    const scopedAttendance = attRes.rows
-      .map(mapAttendance)
-      .filter((a) => scopedCatIds.has(a.category_id) && (!seasonId || a.season_id === seasonId));
-    const scopedMatches = matchRes.rows
-      .map(mapMatch)
-      .filter((m) => scopedCatIds.has(m.category_id) && (!seasonId || m.season_id === seasonId));
-    const scopedEvaluations = allEvals.filter(
-      (ev) => scopedCatIds.has(ev.category_id) && (!seasonId || ev.season_id === seasonId)
-    );
-    const scopedPlans = planRes.rows
-      .map(mapDevelopmentPlan)
-      .filter((dp) => scopedCatIds.has(dp.category_id) && (!seasonId || dp.season_id === seasonId));
+      const scopedPlayers = allPlayers.filter((p) => scopedCatIds.has(p.category_id));
+      const scopedTrainings = trRes.rows
+        .map(mapTraining)
+        .filter((tr) => scopedCatIds.has(tr.category_id) && (!seasonId || tr.season_id === seasonId));
+      const scopedAttendance = attRes.rows
+        .map(mapAttendance)
+        .filter((a) => scopedCatIds.has(a.category_id) && (!seasonId || a.season_id === seasonId));
+      const scopedMatches = matchRes.rows
+        .map(mapMatch)
+        .filter((m) => scopedCatIds.has(m.category_id) && (!seasonId || m.season_id === seasonId));
+      const scopedEvaluations = allEvals.filter(
+        (ev) => scopedCatIds.has(ev.category_id) && (!seasonId || ev.season_id === seasonId)
+      );
+      const scopedPlans = planRes.rows
+        .map(mapDevelopmentPlan)
+        .filter((dp) => scopedCatIds.has(dp.category_id) && (!seasonId || dp.season_id === seasonId));
 
-    const presentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.PRESENT).length;
-    const lateCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.LATE).length;
-    const excusedCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.EXCUSED).length;
-    const absentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.ABSENT).length;
-    const attendanceRate =
-      scopedAttendance.length > 0
-        ? Math.round(((presentCount + lateCount) / scopedAttendance.length) * 100)
-        : null;
-    const ratedAttendance = scopedAttendance.filter((a) => a.training_rating !== null);
-    const round1 = (val: number) => Number(val.toFixed(1));
-    const avgAttendanceTrainingRating =
-      ratedAttendance.length > 0
-        ? round1(
-            ratedAttendance.reduce((s, a) => s + (a.training_rating ?? 0), 0) / ratedAttendance.length
-          )
-        : null;
+      const presentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.PRESENT).length;
+      const lateCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.LATE).length;
+      const excusedCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.EXCUSED).length;
+      const absentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.ABSENT).length;
+      const attendanceRate =
+        scopedAttendance.length > 0
+          ? Math.round(((presentCount + lateCount) / scopedAttendance.length) * 100)
+          : null;
+      const ratedAttendance = scopedAttendance.filter((a) => a.training_rating !== null);
+      const round1 = (val: number) => Number(val.toFixed(1));
+      const avgAttendanceTrainingRating =
+        ratedAttendance.length > 0
+          ? round1(
+              ratedAttendance.reduce((s, a) => s + (a.training_rating ?? 0), 0) / ratedAttendance.length
+            )
+          : null;
 
-    const reasons: Record<AbsenceReason, number> = {
-      [AbsenceReason.NONE]: 0,
-      [AbsenceReason.ILLNESS]: 0,
-      [AbsenceReason.INJURY]: 0,
-      [AbsenceReason.SCHOOL_OBLIGATIONS]: 0,
-      [AbsenceReason.FAMILY]: 0,
-      [AbsenceReason.OTHER]: 0,
-    };
-    for (const rec of scopedAttendance) {
-      reasons[rec.absence_reason] = (reasons[rec.absence_reason] ?? 0) + 1;
-    }
-
-    const completedMatches = scopedMatches.filter((m) => m.status === MatchStatus.COMPLETED);
-    let wins = 0;
-    let draws = 0;
-    let losses = 0;
-    let goalsFor = 0;
-    let goalsAgainst = 0;
-    for (const m of completedMatches) {
-      if (m.goals_for !== null && m.goals_against !== null) {
-        goalsFor += m.goals_for;
-        goalsAgainst += m.goals_against;
-        if (m.goals_for > m.goals_against) wins += 1;
-        else if (m.goals_for === m.goals_against) draws += 1;
-        else losses += 1;
+      const reasons: Record<AbsenceReason, number> = {
+        [AbsenceReason.NONE]: 0,
+        [AbsenceReason.ILLNESS]: 0,
+        [AbsenceReason.INJURY]: 0,
+        [AbsenceReason.SCHOOL_OBLIGATIONS]: 0,
+        [AbsenceReason.FAMILY]: 0,
+        [AbsenceReason.OTHER]: 0,
+      };
+      for (const rec of scopedAttendance) {
+        reasons[rec.absence_reason] = (reasons[rec.absence_reason] ?? 0) + 1;
       }
-    }
 
-    const evalCount = scopedEvaluations.length;
-    const evalAvg =
-      evalCount > 0
-        ? {
-            technical: round1(scopedEvaluations.reduce((s, e) => s + e.technical_rating, 0) / evalCount),
-            tactical: round1(scopedEvaluations.reduce((s, e) => s + e.tactical_rating, 0) / evalCount),
-            physical: round1(scopedEvaluations.reduce((s, e) => s + e.physical_rating, 0) / evalCount),
-            mental: round1(scopedEvaluations.reduce((s, e) => s + e.mental_rating, 0) / evalCount),
-            overall: round1(scopedEvaluations.reduce((s, e) => s + e.overall_rating, 0) / evalCount),
-          }
-        : { technical: null, tactical: null, physical: null, mental: null, overall: null };
-
-    const remarksByCode: Record<EvaluationRemarkCode, number> = {
-      [EvaluationRemarkCode.WORK_ETHIC]: 0,
-      [EvaluationRemarkCode.TEAM_PLAY]: 0,
-      [EvaluationRemarkCode.DISCIPLINE_FOCUS]: 0,
-      [EvaluationRemarkCode.GAME_IMPACT]: 0,
-      [EvaluationRemarkCode.LACK_OF_FOCUS]: 0,
-      [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: 0,
-      [EvaluationRemarkCode.EFFORT_DROP]: 0,
-      [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: 0,
-    };
-    let totalPositiveRemarks = 0;
-    let totalNegativeRemarks = 0;
-    let totalAdjustmentSum = 0;
-    for (const ev of scopedEvaluations) {
-      totalAdjustmentSum += ev.comment_adjustment;
-      for (const code of ev.remark_tags) {
-        remarksByCode[code] = (remarksByCode[code] ?? 0) + 1;
-        if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-          totalPositiveRemarks += 1;
-        } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-          totalNegativeRemarks += 1;
+      const completedMatches = scopedMatches.filter((m) => m.status === MatchStatus.COMPLETED);
+      let wins = 0;
+      let draws = 0;
+      let losses = 0;
+      let goalsFor = 0;
+      let goalsAgainst = 0;
+      for (const m of completedMatches) {
+        if (m.goals_for !== null && m.goals_against !== null) {
+          goalsFor += m.goals_for;
+          goalsAgainst += m.goals_against;
+          if (m.goals_for > m.goals_against) wins += 1;
+          else if (m.goals_for === m.goals_against) draws += 1;
+          else losses += 1;
         }
       }
-    }
-    const netAdjustmentAvg = evalCount > 0 ? round1(totalAdjustmentSum / evalCount) : null;
 
-    const activePlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length;
-    const achievedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length;
-    const pausedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.PAUSED).length;
-    const planCompletionRate =
-      scopedPlans.length > 0 ? Math.round((achievedPlans / scopedPlans.length) * 100) : null;
+      const evalCount = scopedEvaluations.length;
+      const evalAvg =
+        evalCount > 0
+          ? {
+              technical: round1(scopedEvaluations.reduce((s, e) => s + e.technical_rating, 0) / evalCount),
+              tactical: round1(scopedEvaluations.reduce((s, e) => s + e.tactical_rating, 0) / evalCount),
+              physical: round1(scopedEvaluations.reduce((s, e) => s + e.physical_rating, 0) / evalCount),
+              mental: round1(scopedEvaluations.reduce((s, e) => s + e.mental_rating, 0) / evalCount),
+              overall: round1(scopedEvaluations.reduce((s, e) => s + e.overall_rating, 0) / evalCount),
+            }
+          : { technical: null, tactical: null, physical: null, mental: null, overall: null };
 
-    const categoryBreakdown: AnalyticsCategoryBreakdown[] = scopedCategories
-      .map((cat) => {
-        const season = seasonMap.get(cat.season_id);
-        const catPlayers = scopedPlayers.filter((p) => p.category_id === cat.id);
-        const catTrainings = scopedTrainings.filter((tr) => tr.category_id === cat.id);
-        const catAtt = scopedAttendance.filter((a) => a.category_id === cat.id);
-        const catAttPresent = catAtt.filter(
-          (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
-        ).length;
-        const catRatedAtt = catAtt.filter((a) => a.training_rating !== null);
-        const catMatches = scopedMatches.filter((m) => m.category_id === cat.id);
-        const catCompletedMatches = catMatches.filter((m) => m.status === MatchStatus.COMPLETED);
-        let cWins = 0;
-        let cDraws = 0;
-        let cLosses = 0;
-        let cGoalsFor = 0;
-        let cGoalsAgainst = 0;
-        for (const m of catCompletedMatches) {
-          if (m.goals_for !== null && m.goals_against !== null) {
-            cGoalsFor += m.goals_for;
-            cGoalsAgainst += m.goals_against;
-            if (m.goals_for > m.goals_against) cWins += 1;
-            else if (m.goals_for === m.goals_against) cDraws += 1;
-            else cLosses += 1;
+      const remarksByCode: Record<EvaluationRemarkCode, number> = {
+        [EvaluationRemarkCode.WORK_ETHIC]: 0,
+        [EvaluationRemarkCode.TEAM_PLAY]: 0,
+        [EvaluationRemarkCode.DISCIPLINE_FOCUS]: 0,
+        [EvaluationRemarkCode.GAME_IMPACT]: 0,
+        [EvaluationRemarkCode.LACK_OF_FOCUS]: 0,
+        [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: 0,
+        [EvaluationRemarkCode.EFFORT_DROP]: 0,
+        [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: 0,
+      };
+      let totalPositiveRemarks = 0;
+      let totalNegativeRemarks = 0;
+      let totalAdjustmentSum = 0;
+      for (const ev of scopedEvaluations) {
+        totalAdjustmentSum += ev.comment_adjustment;
+        for (const code of ev.remark_tags) {
+          remarksByCode[code] = (remarksByCode[code] ?? 0) + 1;
+          if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+            totalPositiveRemarks += 1;
+          } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+            totalNegativeRemarks += 1;
           }
         }
-        const catEvals = scopedEvaluations.filter((e) => e.category_id === cat.id);
-        let catPositive = 0;
-        let catNegative = 0;
-        for (const ev of catEvals) {
-          for (const code of ev.remark_tags) {
-            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-              catPositive += 1;
-            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-              catNegative += 1;
+      }
+      const netAdjustmentAvg = evalCount > 0 ? round1(totalAdjustmentSum / evalCount) : null;
+
+      const activePlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length;
+      const achievedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length;
+      const pausedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.PAUSED).length;
+      const planCompletionRate =
+        scopedPlans.length > 0 ? Math.round((achievedPlans / scopedPlans.length) * 100) : null;
+
+      const categoryBreakdown: AnalyticsCategoryBreakdown[] = scopedCategories
+        .map((cat) => {
+          const season = seasonMap.get(cat.season_id);
+          const catPlayers = scopedPlayers.filter((p) => p.category_id === cat.id);
+          const catTrainings = scopedTrainings.filter((tr) => tr.category_id === cat.id);
+          const catAtt = scopedAttendance.filter((a) => a.category_id === cat.id);
+          const catAttPresent = catAtt.filter(
+            (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
+          ).length;
+          const catRatedAtt = catAtt.filter((a) => a.training_rating !== null);
+          const catMatches = scopedMatches.filter((m) => m.category_id === cat.id);
+          const catCompletedMatches = catMatches.filter((m) => m.status === MatchStatus.COMPLETED);
+          let cWins = 0;
+          let cDraws = 0;
+          let cLosses = 0;
+          let cGoalsFor = 0;
+          let cGoalsAgainst = 0;
+          for (const m of catCompletedMatches) {
+            if (m.goals_for !== null && m.goals_against !== null) {
+              cGoalsFor += m.goals_for;
+              cGoalsAgainst += m.goals_against;
+              if (m.goals_for > m.goals_against) cWins += 1;
+              else if (m.goals_for === m.goals_against) cDraws += 1;
+              else cLosses += 1;
             }
           }
-        }
-        const catPlans = scopedPlans.filter((p) => p.category_id === cat.id);
-        return {
-          category_id: cat.id,
-          category_name: cat.name,
-          age_group: cat.age_group,
-          season_id: cat.season_id,
-          season_name: season?.name ?? '',
-          player_count: catPlayers.length,
-          training_count: catTrainings.length,
-          completed_training_count: catTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
-            .length,
-          attendance_rate: catAtt.length > 0 ? Math.round((catAttPresent / catAtt.length) * 100) : null,
-          avg_training_rating:
-            catRatedAtt.length > 0
-              ? round1(catRatedAtt.reduce((s, a) => s + (a.training_rating ?? 0), 0) / catRatedAtt.length)
-              : null,
-          match_count: catMatches.length,
-          completed_match_count: catCompletedMatches.length,
-          wins: cWins,
-          draws: cDraws,
-          losses: cLosses,
-          goals_for: cGoalsFor,
-          goals_against: cGoalsAgainst,
-          evaluation_count: catEvals.length,
-          avg_overall_rating:
-            catEvals.length > 0
-              ? round1(catEvals.reduce((s, e) => s + e.overall_rating, 0) / catEvals.length)
-              : null,
-          positive_remarks_count: catPositive,
-          negative_remarks_count: catNegative,
-          active_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length,
-          achieved_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length,
+          const catEvals = scopedEvaluations.filter((e) => e.category_id === cat.id);
+          let catPositive = 0;
+          let catNegative = 0;
+          for (const ev of catEvals) {
+            for (const code of ev.remark_tags) {
+              if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+                catPositive += 1;
+              } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+                catNegative += 1;
+              }
+            }
+          }
+          const catPlans = scopedPlans.filter((p) => p.category_id === cat.id);
+          return {
+            category_id: cat.id,
+            category_name: cat.name,
+            age_group: cat.age_group,
+            season_id: cat.season_id,
+            season_name: season?.name ?? '',
+            player_count: catPlayers.length,
+            training_count: catTrainings.length,
+            completed_training_count: catTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
+              .length,
+            attendance_rate: catAtt.length > 0 ? Math.round((catAttPresent / catAtt.length) * 100) : null,
+            avg_training_rating:
+              catRatedAtt.length > 0
+                ? round1(catRatedAtt.reduce((s, a) => s + (a.training_rating ?? 0), 0) / catRatedAtt.length)
+                : null,
+            match_count: catMatches.length,
+            completed_match_count: catCompletedMatches.length,
+            wins: cWins,
+            draws: cDraws,
+            losses: cLosses,
+            goals_for: cGoalsFor,
+            goals_against: cGoalsAgainst,
+            evaluation_count: catEvals.length,
+            avg_overall_rating:
+              catEvals.length > 0
+                ? round1(catEvals.reduce((s, e) => s + e.overall_rating, 0) / catEvals.length)
+                : null,
+            positive_remarks_count: catPositive,
+            negative_remarks_count: catNegative,
+            active_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length,
+            achieved_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length,
+          };
+        })
+        .sort((a, b) => b.season_name.localeCompare(a.season_name) || a.category_name.localeCompare(b.category_name));
+
+      const scopedMatchAppearances = appRes.rows
+        .map(mapMatchAppearance)
+        .filter((app) => scopedCatIds.has(app.category_id) && (!seasonId || app.season_id === seasonId));
+
+      const contribMap = new Map<
+        string,
+        { appearances: number; minutes_played: number; goals: number; assists: number }
+      >();
+      for (const app of scopedMatchAppearances) {
+        const current = contribMap.get(app.player_id) ?? {
+          appearances: 0,
+          minutes_played: 0,
+          goals: 0,
+          assists: 0,
         };
-      })
-      .sort((a, b) => b.season_name.localeCompare(a.season_name) || a.category_name.localeCompare(b.category_name));
-
-    const scopedMatchAppearances = appRes.rows
-      .map(mapMatchAppearance)
-      .filter((app) => scopedCatIds.has(app.category_id) && (!seasonId || app.season_id === seasonId));
-
-    const contribMap = new Map<
-      string,
-      { appearances: number; minutes_played: number; goals: number; assists: number }
-    >();
-    for (const app of scopedMatchAppearances) {
-      const current = contribMap.get(app.player_id) ?? {
-        appearances: 0,
-        minutes_played: 0,
-        goals: 0,
-        assists: 0,
-      };
-      current.appearances += 1;
-      current.minutes_played += app.minutes_played;
-      current.goals += app.goals;
-      current.assists += app.assists;
-      contribMap.set(app.player_id, current);
-    }
-
-    const latestEvalByPlayer = new Map<string, PlayerEvaluation>();
-    for (const ev of [...allEvals].sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))) {
-      if (!latestEvalByPlayer.has(ev.player_id)) {
-        latestEvalByPlayer.set(ev.player_id, ev);
+        current.appearances += 1;
+        current.minutes_played += app.minutes_played;
+        current.goals += app.goals;
+        current.assists += app.assists;
+        contribMap.set(app.player_id, current);
       }
-    }
 
-    const topContributors: AnalyticsTopContributor[] = Array.from(contribMap.entries())
-      .map(([playerId, stats]) => {
-        const player = playerMap.get(playerId);
-        if (!player) return null;
-        const cat = catMap.get(player.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const latestEval = latestEvalByPlayer.get(player.id);
-        return {
-          player_id: player.id,
-          first_name: player.first_name,
-          last_name: player.last_name,
-          category_name: cat?.name ?? '',
-          season_name: season?.name ?? '',
-          position: player.position,
-          appearances: stats.appearances,
-          minutes_played: stats.minutes_played,
-          goals: stats.goals,
-          assists: stats.assists,
-          latest_overall_rating: latestEval ? latestEval.overall_rating : null,
-        };
-      })
-      .filter((item): item is AnalyticsTopContributor => item !== null)
-      .sort(
-        (a, b) =>
-          b.goals + b.assists - (a.goals + a.assists) ||
-          b.minutes_played - a.minutes_played ||
-          b.appearances - a.appearances
-      )
-      .slice(0, 10);
+      const latestEvalByPlayer = new Map<string, PlayerEvaluation>();
+      for (const ev of [...allEvals].sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))) {
+        if (!latestEvalByPlayer.has(ev.player_id)) {
+          latestEvalByPlayer.set(ev.player_id, ev);
+        }
+      }
 
-    return {
-      scope_season_id: seasonId ?? null,
-      scope_category_id: categoryId ?? null,
-      summary: {
-        active_players: scopedPlayers.filter((p) => p.status === PlayerStatus.ACTIVE).length,
-        total_players: scopedPlayers.length,
-        training_count: scopedTrainings.length,
-        completed_training_count: scopedTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
-          .length,
-        attendance_rate: attendanceRate,
-        match_count: scopedMatches.length,
-        completed_match_count: completedMatches.length,
-        wins,
-        draws,
-        losses,
-        goals_for: goalsFor,
-        goals_against: goalsAgainst,
-        evaluation_count: evalCount,
-        avg_overall_rating: evalAvg.overall,
-        positive_remarks_count: totalPositiveRemarks,
-        negative_remarks_count: totalNegativeRemarks,
-        active_plans_count: activePlans,
-        achieved_plans_count: achievedPlans,
-        paused_plans_count: pausedPlans,
-        plan_completion_rate: planCompletionRate,
-      },
-      evaluation_averages: evalAvg,
-      remarks_summary: {
-        total_positive: totalPositiveRemarks,
-        total_negative: totalNegativeRemarks,
-        net_adjustment_avg: netAdjustmentAvg,
-        by_code: remarksByCode,
-      },
-      attendance_breakdown: {
-        total_records: scopedAttendance.length,
-        present: presentCount,
-        late: lateCount,
-        excused: excusedCount,
-        absent: absentCount,
-        rated_records: ratedAttendance.length,
-        avg_training_rating: avgAttendanceTrainingRating,
-        reasons,
-      },
-      category_breakdown: categoryBreakdown,
-      top_contributors: topContributors,
-    };
+      const topContributors: AnalyticsTopContributor[] = Array.from(contribMap.entries())
+        .map(([playerId, stats]) => {
+          const player = playerMap.get(playerId);
+          if (!player) return null;
+          const cat = catMap.get(player.category_id);
+          const season = cat ? seasonMap.get(cat.season_id) : undefined;
+          const latestEval = latestEvalByPlayer.get(player.id);
+          return {
+            player_id: player.id,
+            first_name: player.first_name,
+            last_name: player.last_name,
+            category_name: cat?.name ?? '',
+            season_name: season?.name ?? '',
+            position: player.position,
+            appearances: stats.appearances,
+            minutes_played: stats.minutes_played,
+            goals: stats.goals,
+            assists: stats.assists,
+            latest_overall_rating: latestEval ? latestEval.overall_rating : null,
+          };
+        })
+        .filter((item): item is AnalyticsTopContributor => item !== null)
+        .sort(
+          (a, b) =>
+            b.goals + b.assists - (a.goals + a.assists) ||
+            b.minutes_played - a.minutes_played ||
+            b.appearances - a.appearances
+        )
+        .slice(0, 10);
+
+      return {
+        scope_season_id: seasonId ?? null,
+        scope_category_id: categoryId ?? null,
+        summary: {
+          active_players: scopedPlayers.filter((p) => p.status === PlayerStatus.ACTIVE).length,
+          total_players: scopedPlayers.length,
+          training_count: scopedTrainings.length,
+          completed_training_count: scopedTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
+            .length,
+          attendance_rate: attendanceRate,
+          match_count: scopedMatches.length,
+          completed_match_count: completedMatches.length,
+          wins,
+          draws,
+          losses,
+          goals_for: goalsFor,
+          goals_against: goalsAgainst,
+          evaluation_count: evalCount,
+          avg_overall_rating: evalAvg.overall,
+          positive_remarks_count: totalPositiveRemarks,
+          negative_remarks_count: totalNegativeRemarks,
+          active_plans_count: activePlans,
+          achieved_plans_count: achievedPlans,
+          paused_plans_count: pausedPlans,
+          plan_completion_rate: planCompletionRate,
+        },
+        evaluation_averages: evalAvg,
+        remarks_summary: {
+          total_positive: totalPositiveRemarks,
+          total_negative: totalNegativeRemarks,
+          net_adjustment_avg: netAdjustmentAvg,
+          by_code: remarksByCode,
+        },
+        attendance_breakdown: {
+          total_records: scopedAttendance.length,
+          present: presentCount,
+          late: lateCount,
+          excused: excusedCount,
+          absent: absentCount,
+          rated_records: ratedAttendance.length,
+          avg_training_rating: avgAttendanceTrainingRating,
+          reasons,
+        },
+        category_breakdown: categoryBreakdown,
+        top_contributors: topContributors,
+      };
+    });
   }
 
   public async buildReportPreview(
@@ -3463,261 +3872,292 @@ export class PostgresRepository implements AcademyRepository {
       categoryId?: string;
     }
   ): Promise<ReportPreview> {
-    const { type, language, assignedCatIds, seasonId, categoryId } = opts;
-    const [school, seasonsRes, catsRes, playersRes, attRes, evalRes, planRes, appRes] = await Promise.all([
-      this.getSchoolById(schoolId),
-      this.pool.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
-      this.pool.query(
-        'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
-        [schoolId]
-      ),
-    ]);
+    return this.withUserDb(async (db) => {
+      const { type, language, assignedCatIds, seasonId, categoryId } = opts;
+      const [school, seasonsRes, catsRes, playersRes, attRes, evalRes, planRes, appRes] = await Promise.all([
+        this.getSchoolByIdTx(db, schoolId),
+        db.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
+        db.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
+        db.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
+        db.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
+        db.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
+        db.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
+        db.query(
+          'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
+          [schoolId]
+        ),
+      ]);
 
-    const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
-    const allCategories = catsRes.rows.map(mapCategory);
-    const catMap = new Map(allCategories.map((c) => [c.id, c]));
+      const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
+      const allCategories = catsRes.rows.map(mapCategory);
+      const catMap = new Map(allCategories.map((c) => [c.id, c]));
 
-    const seasonObj = seasonId ? seasonMap.get(seasonId) : undefined;
-    const categoryObj = categoryId ? catMap.get(categoryId) : undefined;
+      const seasonObj = seasonId ? seasonMap.get(seasonId) : undefined;
+      const categoryObj = categoryId ? catMap.get(categoryId) : undefined;
 
-    const seasonLabel = seasonObj ? seasonObj.name : language === 'hr' ? 'Sve sezone' : 'All seasons';
-    const categoryLabel = categoryObj
-      ? categoryObj.name
-      : language === 'hr'
-        ? 'Sve kategorije'
-        : 'All categories';
+      const seasonLabel = seasonObj ? seasonObj.name : language === 'hr' ? 'Sve sezone' : 'All seasons';
+      const categoryLabel = categoryObj
+        ? categoryObj.name
+        : language === 'hr'
+          ? 'Sve kategorije'
+          : 'All categories';
 
-    const scopedCategories = allCategories.filter((c) => {
-      if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
-      if (seasonId && c.season_id !== seasonId) return false;
-      if (categoryId && c.id !== categoryId) return false;
-      return true;
-    });
-    const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
-
-    const scopedPlayers = playersRes.rows
-      .map(mapPlayer)
-      .filter((p) => scopedCatIds.has(p.category_id))
-      .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name));
-
-    const hr = language === 'hr';
-
-    if (type === ReportType.ATTENDANCE) {
-      const allAttendance = attRes.rows.map(mapAttendance);
-      const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Evidencija',
-            'Prisutan',
-            'Kasni',
-            'Opravdano',
-            'Odsutan',
-            'Prisutnost %',
-            'Pros. ocjena treninga',
-          ]
-        : [
-            'Player',
-            'Category',
-            'Season',
-            'Records',
-            'Present',
-            'Late',
-            'Excused',
-            'Absent',
-            'Attendance %',
-            'Avg Training Rating',
-          ];
-
-      const rows = scopedPlayers.map((p) => {
-        const cat = catMap.get(p.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const records = allAttendance.filter(
-          (a) =>
-            a.player_id === p.id &&
-            (!seasonId || a.season_id === seasonId) &&
-            (!categoryId || a.category_id === categoryId)
-        );
-        const present = records.filter((r) => r.status === AttendanceStatus.PRESENT).length;
-        const late = records.filter((r) => r.status === AttendanceStatus.LATE).length;
-        const excused = records.filter((r) => r.status === AttendanceStatus.EXCUSED).length;
-        const absent = records.filter((r) => r.status === AttendanceStatus.ABSENT).length;
-        const rate = records.length > 0 ? Math.round(((present + late) / records.length) * 100) : 0;
-        const rated = records.filter((r) => r.training_rating !== null);
-        const avgTrainingRating =
-          rated.length > 0
-            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(1)}/5`
-            : '—';
-        return [
-          `${p.first_name} ${p.last_name}`,
-          cat?.name ?? '',
-          season?.name ?? '',
-          records.length,
-          present,
-          late,
-          excused,
-          absent,
-          records.length > 0 ? `${rate}%` : '—',
-          avgTrainingRating,
-        ];
+      const scopedCategories = allCategories.filter((c) => {
+        if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
+        if (seasonId && c.season_id !== seasonId) return false;
+        if (categoryId && c.id !== categoryId) return false;
+        return true;
       });
-      return {
-        type,
-        generated_at: new Date().toISOString(),
-        school_name: school?.name ?? '',
-        season_label: seasonLabel,
-        category_label: categoryLabel,
-        columns,
-        rows,
-      };
-    }
+      const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
 
-    if (type === ReportType.PERFORMANCE) {
-      const allEvals = evalRes.rows.map(mapEvaluation);
-      const allPlans = planRes.rows.map(mapDevelopmentPlan);
-      const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Broj ocjena',
-            'Tehnika',
-            'Taktika',
-            'Fizika',
-            'Mentalno',
-            'Osnovna',
-            'Korekcija',
-            'Ukupno',
-            'Pohvale',
-            'Opomene',
-            'Aktivni planovi',
-            'Ostvareni planovi',
-          ]
-        : [
-            'Player',
-            'Category',
-            'Season',
-            'Evaluations',
-            'Technical',
-            'Tactical',
-            'Physical',
-            'Mental',
-            'Base Avg',
-            'Adjustment',
-            'Overall Avg',
-            'Praises',
-            'Warnings',
-            'Active Plans',
-            'Achieved Plans',
+      const scopedPlayers = playersRes.rows
+        .map(mapPlayer)
+        .filter((p) => scopedCatIds.has(p.category_id))
+        .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name));
+
+      const hr = language === 'hr';
+
+      if (type === ReportType.ATTENDANCE) {
+        const allAttendance = attRes.rows.map(mapAttendance);
+        const columns = hr
+          ? [
+              'Igrač',
+              'Kategorija',
+              'Sezona',
+              'Evidencija',
+              'Prisutan',
+              'Kasni',
+              'Opravdano',
+              'Odsutan',
+              'Prisutnost %',
+              'Pros. ocjena treninga',
+            ]
+          : [
+              'Player',
+              'Category',
+              'Season',
+              'Records',
+              'Present',
+              'Late',
+              'Excused',
+              'Absent',
+              'Attendance %',
+              'Avg Training Rating',
+            ];
+
+        const rows = scopedPlayers.map((p) => {
+          const cat = catMap.get(p.category_id);
+          const season = cat ? seasonMap.get(cat.season_id) : undefined;
+          const records = allAttendance.filter(
+            (a) =>
+              a.player_id === p.id &&
+              (!seasonId || a.season_id === seasonId) &&
+              (!categoryId || a.category_id === categoryId)
+          );
+          const present = records.filter((r) => r.status === AttendanceStatus.PRESENT).length;
+          const late = records.filter((r) => r.status === AttendanceStatus.LATE).length;
+          const excused = records.filter((r) => r.status === AttendanceStatus.EXCUSED).length;
+          const absent = records.filter((r) => r.status === AttendanceStatus.ABSENT).length;
+          const rate = records.length > 0 ? Math.round(((present + late) / records.length) * 100) : 0;
+          const rated = records.filter((r) => r.training_rating !== null);
+          const avgTrainingRating =
+            rated.length > 0
+              ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(1)}/5`
+              : '—';
+          return [
+            `${p.first_name} ${p.last_name}`,
+            cat?.name ?? '',
+            season?.name ?? '',
+            records.length,
+            present,
+            late,
+            excused,
+            absent,
+            records.length > 0 ? `${rate}%` : '—',
+            avgTrainingRating,
           ];
+        });
+        return {
+          type,
+          generated_at: new Date().toISOString(),
+          school_name: school?.name ?? '',
+          season_label: seasonLabel,
+          category_label: categoryLabel,
+          columns,
+          rows,
+        };
+      }
 
-      const rows = scopedPlayers.map((p) => {
-        const cat = catMap.get(p.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const evals = allEvals.filter(
-          (ev) =>
-            ev.player_id === p.id &&
-            (!seasonId || ev.season_id === seasonId) &&
-            (!categoryId || ev.category_id === categoryId)
-        );
-        const plans = allPlans.filter(
-          (dp) =>
-            dp.player_id === p.id &&
-            (!seasonId || dp.season_id === seasonId) &&
-            (!categoryId || dp.category_id === categoryId)
-        );
-        const avg = (getter: (e: PlayerEvaluation) => number) =>
-          evals.length > 0
-            ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(1))
-            : '—';
-        const adjAvgNum =
-          evals.length > 0
-            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(1))
-            : null;
-        const adjFormatted =
-          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(1)}` : adjAvgNum.toFixed(1);
-        let praiseCount = 0;
-        let warningCount = 0;
-        for (const ev of evals) {
-          for (const code of ev.remark_tags) {
-            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-              praiseCount += 1;
-            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-              warningCount += 1;
+      if (type === ReportType.PERFORMANCE) {
+        const allEvals = evalRes.rows.map(mapEvaluation);
+        const allPlans = planRes.rows.map(mapDevelopmentPlan);
+        const columns = hr
+          ? [
+              'Igrač',
+              'Kategorija',
+              'Sezona',
+              'Broj ocjena',
+              'Tehnika',
+              'Taktika',
+              'Fizika',
+              'Mentalno',
+              'Osnovna',
+              'Korekcija',
+              'Ukupno',
+              'Pohvale',
+              'Opomene',
+              'Aktivni planovi',
+              'Ostvareni planovi',
+            ]
+          : [
+              'Player',
+              'Category',
+              'Season',
+              'Evaluations',
+              'Technical',
+              'Tactical',
+              'Physical',
+              'Mental',
+              'Base Avg',
+              'Adjustment',
+              'Overall Avg',
+              'Praises',
+              'Warnings',
+              'Active Plans',
+              'Achieved Plans',
+            ];
+
+        const rows = scopedPlayers.map((p) => {
+          const cat = catMap.get(p.category_id);
+          const season = cat ? seasonMap.get(cat.season_id) : undefined;
+          const evals = allEvals.filter(
+            (ev) =>
+              ev.player_id === p.id &&
+              (!seasonId || ev.season_id === seasonId) &&
+              (!categoryId || ev.category_id === categoryId)
+          );
+          const plans = allPlans.filter(
+            (dp) =>
+              dp.player_id === p.id &&
+              (!seasonId || dp.season_id === seasonId) &&
+              (!categoryId || dp.category_id === categoryId)
+          );
+          const avg = (getter: (e: PlayerEvaluation) => number) =>
+            evals.length > 0
+              ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(1))
+              : '—';
+          const adjAvgNum =
+            evals.length > 0
+              ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(1))
+              : null;
+          const adjFormatted =
+            adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(1)}` : adjAvgNum.toFixed(1);
+          let praiseCount = 0;
+          let warningCount = 0;
+          for (const ev of evals) {
+            for (const code of ev.remark_tags) {
+              if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
+                praiseCount += 1;
+              } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
+                warningCount += 1;
+              }
             }
           }
-        }
-        return [
-          `${p.first_name} ${p.last_name}`,
-          cat?.name ?? '',
-          season?.name ?? '',
-          evals.length,
-          avg((e) => e.technical_rating),
-          avg((e) => e.tactical_rating),
-          avg((e) => e.physical_rating),
-          avg((e) => e.mental_rating),
-          avg((e) => e.base_rating),
-          adjFormatted,
-          avg((e) => e.overall_rating),
-          praiseCount,
-          warningCount,
-          plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACTIVE).length,
-          plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACHIEVED).length,
-        ];
-      });
-      return {
-        type,
-        generated_at: new Date().toISOString(),
-        school_name: school?.name ?? '',
-        season_label: seasonLabel,
-        category_label: categoryLabel,
-        columns,
-        rows,
-      };
-    }
+          return [
+            `${p.first_name} ${p.last_name}`,
+            cat?.name ?? '',
+            season?.name ?? '',
+            evals.length,
+            avg((e) => e.technical_rating),
+            avg((e) => e.tactical_rating),
+            avg((e) => e.physical_rating),
+            avg((e) => e.mental_rating),
+            avg((e) => e.base_rating),
+            adjFormatted,
+            avg((e) => e.overall_rating),
+            praiseCount,
+            warningCount,
+            plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACTIVE).length,
+            plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACHIEVED).length,
+          ];
+        });
+        return {
+          type,
+          generated_at: new Date().toISOString(),
+          school_name: school?.name ?? '',
+          season_label: seasonLabel,
+          category_label: categoryLabel,
+          columns,
+          rows,
+        };
+      }
 
-    if (type === ReportType.MATCHES) {
-      const allApps = appRes.rows.map(mapMatchAppearance);
+      if (type === ReportType.MATCHES) {
+        const allApps = appRes.rows.map(mapMatchAppearance);
+        const columns = hr
+          ? [
+              'Igrač',
+              'Kategorija',
+              'Sezona',
+              'Nastupi',
+              'Početnih 11',
+              'Minute',
+              'Golovi',
+              'Asistencije',
+              'Žuti',
+              'Crveni',
+            ]
+          : ['Player', 'Category', 'Season', 'Appearances', 'Starts', 'Minutes', 'Goals', 'Assists', 'Yellow', 'Red'];
+        const rows = scopedPlayers.map((p) => {
+          const cat = catMap.get(p.category_id);
+          const season = cat ? seasonMap.get(cat.season_id) : undefined;
+          const apps = allApps.filter(
+            (app) =>
+              app.player_id === p.id &&
+              (!seasonId || app.season_id === seasonId) &&
+              (!categoryId || app.category_id === categoryId)
+          );
+          return [
+            `${p.first_name} ${p.last_name}`,
+            cat?.name ?? '',
+            season?.name ?? '',
+            apps.length,
+            apps.filter((a) => a.started).length,
+            apps.reduce((s, a) => s + a.minutes_played, 0),
+            apps.reduce((s, a) => s + a.goals, 0),
+            apps.reduce((s, a) => s + a.assists, 0),
+            apps.reduce((s, a) => s + a.yellow_cards, 0),
+            apps.reduce((s, a) => s + a.red_cards, 0),
+          ];
+        });
+        return {
+          type,
+          generated_at: new Date().toISOString(),
+          school_name: school?.name ?? '',
+          season_label: seasonLabel,
+          category_label: categoryLabel,
+          columns,
+          rows,
+        };
+      }
+
+      // ROSTER
       const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Nastupi',
-            'Početnih 11',
-            'Minute',
-            'Golovi',
-            'Asistencije',
-            'Žuti',
-            'Crveni',
-          ]
-        : ['Player', 'Category', 'Season', 'Appearances', 'Starts', 'Minutes', 'Goals', 'Assists', 'Yellow', 'Red'];
+        ? ['Ime', 'Prezime', 'Datum rođenja', 'Pozicija', 'Noga', 'Status', 'Kategorija', 'Sezona', 'Datum dolaska']
+        : ['First Name', 'Last Name', 'Date of Birth', 'Position', 'Foot', 'Status', 'Category', 'Season', 'Joined Date'];
       const rows = scopedPlayers.map((p) => {
         const cat = catMap.get(p.category_id);
         const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const apps = allApps.filter(
-          (app) =>
-            app.player_id === p.id &&
-            (!seasonId || app.season_id === seasonId) &&
-            (!categoryId || app.category_id === categoryId)
-        );
         return [
-          `${p.first_name} ${p.last_name}`,
+          p.first_name,
+          p.last_name,
+          p.date_of_birth,
+          p.position,
+          p.dominant_foot,
+          p.status,
           cat?.name ?? '',
           season?.name ?? '',
-          apps.length,
-          apps.filter((a) => a.started).length,
-          apps.reduce((s, a) => s + a.minutes_played, 0),
-          apps.reduce((s, a) => s + a.goals, 0),
-          apps.reduce((s, a) => s + a.assists, 0),
-          apps.reduce((s, a) => s + a.yellow_cards, 0),
-          apps.reduce((s, a) => s + a.red_cards, 0),
+          p.joined_date,
         ];
       });
       return {
@@ -3729,44 +4169,18 @@ export class PostgresRepository implements AcademyRepository {
         columns,
         rows,
       };
-    }
-
-    // ROSTER
-    const columns = hr
-      ? ['Ime', 'Prezime', 'Datum rođenja', 'Pozicija', 'Noga', 'Status', 'Kategorija', 'Sezona', 'Datum dolaska']
-      : ['First Name', 'Last Name', 'Date of Birth', 'Position', 'Foot', 'Status', 'Category', 'Season', 'Joined Date'];
-    const rows = scopedPlayers.map((p) => {
-      const cat = catMap.get(p.category_id);
-      const season = cat ? seasonMap.get(cat.season_id) : undefined;
-      return [
-        p.first_name,
-        p.last_name,
-        p.date_of_birth,
-        p.position,
-        p.dominant_foot,
-        p.status,
-        cat?.name ?? '',
-        season?.name ?? '',
-        p.joined_date,
-      ];
     });
-    return {
-      type,
-      generated_at: new Date().toISOString(),
-      school_name: school?.name ?? '',
-      season_label: seasonLabel,
-      category_label: categoryLabel,
-      columns,
-      rows,
-    };
   }
 
-  private async buildParentChildProfile(detailed: PlayerWithDetails): Promise<ParentChildProfile> {
+  private async buildParentChildProfileTx(
+    db: QueryableDb,
+    detailed: PlayerWithDetails
+  ): Promise<ParentChildProfile> {
     const [attendanceHistory, evaluations, developmentPlans, matchHistory] = await Promise.all([
-      this.getPlayerAttendanceHistory(detailed.id, detailed.school_id),
-      this.listPlayerEvaluations(detailed.id, detailed.school_id),
-      this.listPlayerDevelopmentPlans(detailed.id, detailed.school_id),
-      this.getPlayerMatchHistory(detailed.id, detailed.school_id),
+      this.getPlayerAttendanceHistoryTx(db, detailed.id, detailed.school_id),
+      this.listPlayerEvaluationsTx(db, detailed.id, detailed.school_id),
+      this.listPlayerDevelopmentPlansTx(db, detailed.id, detailed.school_id),
+      this.getPlayerMatchHistoryTx(db, detailed.id, detailed.school_id),
     ]);
 
     const attTotal = attendanceHistory.length;
@@ -3838,22 +4252,29 @@ export class PostgresRepository implements AcademyRepository {
     schoolId: string
   ): Promise<ParentChildProfile[]> {
     if (!isUuid(parentUserId) || !isUuid(schoolId)) return [];
-    const res = await this.pool.query(
-      `SELECT p.*
-       FROM public.parent_player_links ppl
-       JOIN public.players p ON p.id = ppl.player_id
-       WHERE ppl.parent_user_id = $1 AND ppl.school_id = $2 AND p.school_id = $2
-       ORDER BY p.last_name ASC, p.first_name ASC`,
-      [parentUserId, schoolId]
-    );
-    if (res.rows.length === 0) return [];
-    const detailedList = await this.hydratePlayersWithDetails(this.pool, res.rows.map(mapPlayer));
-    return Promise.all(detailedList.map((d) => this.buildParentChildProfile(d)));
+    return this.withUserDb(async (db) => {
+      const res = await db.query(
+        `SELECT p.*
+         FROM public.parent_player_links ppl
+         JOIN public.players p ON p.id = ppl.player_id
+         WHERE ppl.parent_user_id = $1 AND ppl.school_id = $2 AND p.school_id = $2
+         ORDER BY p.last_name ASC, p.first_name ASC`,
+        [parentUserId, schoolId]
+      );
+      if (res.rows.length === 0) return [];
+      const detailedList = await this.hydratePlayersWithDetails(db, res.rows.map(mapPlayer));
+      return Promise.all(detailedList.map((d) => this.buildParentChildProfileTx(db, d)));
+    });
   }
 
   public async getParentChildProfileByPlayerId(playerId: string): Promise<ParentChildProfile | null> {
-    const detailed = await this.getPlayerDetailsById(playerId);
-    if (!detailed) return null;
-    return this.buildParentChildProfile(detailed);
+    if (!isUuid(playerId)) return null;
+    return this.withUserDb(async (db) => {
+      const player = await this.getPlayerByIdTx(db, playerId);
+      if (!player) return null;
+      const [detailed] = await this.hydratePlayersWithDetails(db, [player]);
+      if (!detailed) return null;
+      return this.buildParentChildProfileTx(db, detailed);
+    });
   }
 }
