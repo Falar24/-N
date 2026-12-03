@@ -52,6 +52,7 @@ import {
   type TrainingSessionWithDetails,
   type User,
 } from '../../shared/types.ts';
+import { computeTrainingDurationMinutes } from '../../shared/training-dates.ts';
 import { hashPassword } from '../security/auth.ts';
 
 export class AcademyDataStore {
@@ -289,12 +290,38 @@ export class AcademyDataStore {
       }
     }
 
+    const categoryCoaches: CategoryCoachInfo[] = [];
+    for (const assignment of this.coachAssignments.values()) {
+      if (assignment.category_id !== training.category_id || assignment.school_id !== training.school_id) continue;
+      const assignedCoach = this.users.get(assignment.user_id);
+      if (!assignedCoach || assignedCoach.school_id !== training.school_id) continue;
+      categoryCoaches.push({
+        user_id: assignedCoach.id,
+        first_name: assignedCoach.first_name,
+        last_name: assignedCoach.last_name,
+        email: assignedCoach.email,
+        assignment_role: assignment.assignment_role,
+      });
+    }
+    categoryCoaches.sort(
+      (a, b) =>
+        (a.assignment_role === b.assignment_role
+          ? 0
+          : a.assignment_role === CoachAssignmentRole.HEAD_COACH
+            ? -1
+            : 1) ||
+        a.last_name.localeCompare(b.last_name) ||
+        a.first_name.localeCompare(b.first_name)
+    );
+
     return {
       ...training,
       category_name: category?.name ?? '',
       age_group: category?.age_group ?? '',
       season_name: season?.name ?? '',
       coach_name: coach ? `${coach.first_name} ${coach.last_name}` : '',
+      duration_minutes: computeTrainingDurationMinutes(training.start_time, training.end_time),
+      category_coaches: categoryCoaches,
       attendance_summary: {
         total_players: roster.length,
         recorded,

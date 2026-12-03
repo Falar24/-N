@@ -65,8 +65,6 @@ function AuthenticatedWorkspace() {
         ? 'dashboard'
         : (activeSection === 'categories' ||
               activeSection === 'players' ||
-              activeSection === 'trainings' ||
-              activeSection === 'attendance' ||
               activeSection === 'performance' ||
               activeSection === 'development' ||
               activeSection === 'matches' ||

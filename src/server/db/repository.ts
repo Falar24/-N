@@ -32,6 +32,7 @@ import type {
   ReportType,
   School,
   Season,
+  TrainingCoachOption,
   TrainingFocus,
   TrainingSession,
   TrainingSessionWithDetails,
@@ -200,6 +201,19 @@ export interface UpdateTrainingInput {
   focus_area?: TrainingFocus;
   status?: TrainingStatus;
   notes?: string;
+}
+
+export interface ListTrainingsFilters {
+  assignedCatIds: Set<string> | null;
+  categoryId?: string;
+  seasonId?: string;
+  status?: string;
+  focusArea?: string;
+  coachId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  sortDir?: 'asc' | 'desc';
 }
 
 export interface UpsertAttendanceEntry {
@@ -414,17 +428,17 @@ export interface AcademyRepository {
   ): Promise<PlayerAttendanceHistoryItem[]>;
   listTrainings(
     schoolId: string,
-    filters: {
-      assignedCatIds: Set<string> | null;
-      categoryId?: string;
-      seasonId?: string;
-      status?: string;
-    }
+    filters: ListTrainingsFilters
   ): Promise<TrainingSessionWithDetails[]>;
+  listTrainingCoachOptions(
+    schoolId: string,
+    assignedCatIds: Set<string> | null
+  ): Promise<TrainingCoachOption[]>;
   getTrainingById(trainingId: string): Promise<TrainingSession | null>;
   getTrainingDetailsById(trainingId: string): Promise<TrainingSessionWithDetails | null>;
   createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails>;
   updateTraining(trainingId: string, patch: UpdateTrainingInput): Promise<TrainingSessionWithDetails | null>;
+  deleteTraining(trainingId: string): Promise<boolean>;
   getTrainingAttendance(
     trainingId: string
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null>;

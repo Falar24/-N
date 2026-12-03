@@ -266,7 +266,50 @@ export interface TrainingSessionWithDetails extends TrainingSession {
   age_group: string;
   season_name: string;
   coach_name: string;
+  duration_minutes: number;
+  category_coaches: CategoryCoachInfo[];
   attendance_summary: TrainingAttendanceSummary;
+}
+
+export const TrainingPeriodType = {
+  DAY: 'day',
+  WEEK: 'week',
+  MONTH: 'month',
+  QUARTER: 'quarter',
+  HALF_YEAR: 'half_year',
+  YEAR: 'year',
+  SEASON: 'season',
+  CUSTOM: 'custom',
+  ALL: 'all',
+} as const;
+export type TrainingPeriodType = (typeof TrainingPeriodType)[keyof typeof TrainingPeriodType];
+
+export interface TrainingsPeriodSummary {
+  total_trainings: number;
+  completed_trainings: number;
+  scheduled_trainings: number;
+  cancelled_trainings: number;
+  total_duration_minutes: number;
+  avg_duration_minutes: number;
+  total_present: number;
+  total_absent: number;
+  total_recorded: number;
+  attendance_rate: number | null;
+}
+
+export interface TrainingCoachOption {
+  user_id: string;
+  name: string;
+}
+
+export interface TrainingListResponse {
+  trainings: TrainingSessionWithDetails[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: TrainingsPeriodSummary;
+  available_coaches: TrainingCoachOption[];
 }
 
 export interface AttendanceRecord {

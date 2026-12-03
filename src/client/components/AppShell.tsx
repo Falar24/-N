@@ -63,8 +63,12 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
         { id: 'school', label: isSuperadmin ? t.nav.schoolsPlatform : t.nav.school, icon: Building2 },
         ...(canManageUsers ? [{ id: 'users' as NavSection, label: t.nav.users, icon: Users }] : []),
-        ...(!isSuperadmin
+        ...(isSuperadmin
           ? [
+              { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
+              { id: 'attendance' as NavSection, label: t.nav.attendance, icon: ClipboardCheck },
+            ]
+          : [
               { id: 'categories' as NavSection, label: t.nav.categories, icon: FolderKanban },
               { id: 'players' as NavSection, label: t.nav.players, icon: UserSquare2 },
               { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
@@ -74,8 +78,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
               { id: 'matches' as NavSection, label: t.nav.matches, icon: Trophy },
               { id: 'analytics' as NavSection, label: t.nav.analytics, icon: BarChart3 },
               { id: 'reports' as NavSection, label: t.nav.reports, icon: FileSpreadsheet },
-            ]
-          : []),
+            ]),
         { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
@@ -90,7 +93,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
   const mobileBottomIds: NavSection[] = isParent
     ? ['dashboard', 'settings']
     : isSuperadmin
-      ? ['dashboard', 'school', 'users', 'settings']
+      ? ['dashboard', 'school', 'trainings', 'users']
       : ['dashboard', 'trainings', 'attendance', 'analytics'];
   const mobileBottomItems = mobileBottomIds
     .map((id) => primaryNav.find((item) => item.id === id))

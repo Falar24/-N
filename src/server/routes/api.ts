@@ -17,6 +17,7 @@ import {
   TrainingStatus,
   UserRole,
 } from '../../shared/types.ts';
+import { computeTrainingsSummary } from '../../shared/training-dates.ts';
 import type {
   AcademyRepository,
   UpsertAttendanceEntry,
@@ -1185,9 +1186,79 @@ export function createApiRouter(
       const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
       if (!scopedSchoolId) return;
 
-      const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
-      const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
-      const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const categoryIdFilter =
+        typeof req.query.categoryId === 'string' && req.query.categoryId.trim() && req.query.categoryId !== 'ALL'
+          ? req.query.categoryId.trim()
+          : undefined;
+      const seasonIdFilter =
+        typeof req.query.seasonId === 'string' && req.query.seasonId.trim() && req.query.seasonId !== 'ALL'
+          ? req.query.seasonId.trim()
+          : undefined;
+      const statusFilter =
+        typeof req.query.status === 'string' && req.query.status.trim() && req.query.status !== 'ALL'
+          ? req.query.status.trim()
+          : undefined;
+      const focusAreaFilter =
+        typeof req.query.focusArea === 'string' && req.query.focusArea.trim() && req.query.focusArea !== 'ALL'
+          ? req.query.focusArea.trim()
+          : undefined;
+      const coachIdFilter =
+        typeof req.query.coachId === 'string' && req.query.coachId.trim() && req.query.coachId !== 'ALL'
+          ? req.query.coachId.trim()
+          : undefined;
+      const dateFromFilter =
+        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
+          ? req.query.dateFrom.trim()
+          : undefined;
+      const dateToFilter =
+        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
+          ? req.query.dateTo.trim()
+          : undefined;
+      const searchFilter =
+        typeof req.query.search === 'string' && req.query.search.trim()
+          ? req.query.search.trim().slice(0, 120)
+          : undefined;
+      const sortDirParam =
+        typeof req.query.sortDir === 'string' && req.query.sortDir.trim()
+          ? req.query.sortDir.trim().toLowerCase()
+          : 'desc';
+
+      if (sortDirParam !== 'asc' && sortDirParam !== 'desc') {
+        return res.status(400).json({ error: 'Invalid sortDir (expected asc or desc)' });
+      }
+      if (statusFilter && !VALID_TRAINING_STATUSES.has(statusFilter)) {
+        return res.status(400).json({ error: 'Invalid training status filter' });
+      }
+      if (focusAreaFilter && !VALID_TRAINING_FOCUSES.has(focusAreaFilter)) {
+        return res.status(400).json({ error: 'Invalid focusArea filter' });
+      }
+      if (dateFromFilter && !isValidDateString(dateFromFilter)) {
+        return res.status(400).json({ error: 'Invalid dateFrom format (expected YYYY-MM-DD)' });
+      }
+      if (dateToFilter && !isValidDateString(dateToFilter)) {
+        return res.status(400).json({ error: 'Invalid dateTo format (expected YYYY-MM-DD)' });
+      }
+
+      const rawPage = typeof req.query.page === 'string' && req.query.page.trim() ? req.query.page.trim() : undefined;
+      const rawPageSize =
+        typeof req.query.pageSize === 'string' && req.query.pageSize.trim() ? req.query.pageSize.trim() : undefined;
+
+      let page = 1;
+      let pageSize: number | null = null;
+      if (rawPage !== undefined) {
+        const parsedPage = Number.parseInt(rawPage, 10);
+        if (!Number.isFinite(parsedPage) || parsedPage < 1 || String(parsedPage) !== rawPage) {
+          return res.status(400).json({ error: 'Invalid page parameter' });
+        }
+        page = parsedPage;
+      }
+      if (rawPageSize !== undefined) {
+        const parsedSize = Number.parseInt(rawPageSize, 10);
+        if (!Number.isFinite(parsedSize) || parsedSize < 1 || parsedSize > 100 || String(parsedSize) !== rawPageSize) {
+          return res.status(400).json({ error: 'Invalid pageSize parameter (1-100)' });
+        }
+        pageSize = parsedSize;
+      }
 
       const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
       const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
@@ -1202,14 +1273,59 @@ export function createApiRouter(
         }
       }
 
-      const trainings = await repo.listTrainings(scopedSchoolId, {
-        assignedCatIds,
-        categoryId: categoryIdFilter,
-        seasonId: seasonIdFilter,
-        status: statusFilter,
-      });
+      if (seasonIdFilter) {
+        const season = await repo.getSeasonById(seasonIdFilter);
+        if (season && season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school' });
+        }
+      }
 
-      return res.json({ trainings });
+      if (coachIdFilter) {
+        const coach = await repo.findUserById(coachIdFilter);
+        if (coach && coach.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Coach belongs to another school' });
+        }
+      }
+
+      const [allMatchingTrainings, availableCoaches] = await Promise.all([
+        repo.listTrainings(scopedSchoolId, {
+          assignedCatIds,
+          categoryId: categoryIdFilter,
+          seasonId: seasonIdFilter,
+          status: statusFilter,
+          focusArea: focusAreaFilter,
+          coachId: coachIdFilter,
+          dateFrom: dateFromFilter,
+          dateTo: dateToFilter,
+          search: searchFilter,
+          sortDir: sortDirParam,
+        }),
+        repo.listTrainingCoachOptions(scopedSchoolId, assignedCatIds),
+      ]);
+
+      const summary = computeTrainingsSummary(allMatchingTrainings);
+      const total = allMatchingTrainings.length;
+
+      let paginatedTrainings = allMatchingTrainings;
+      let resolvedPageSize = total > 0 ? total : 20;
+      let totalPages = total > 0 ? 1 : 0;
+
+      if (pageSize !== null || rawPage !== undefined) {
+        resolvedPageSize = pageSize ?? 20;
+        totalPages = total === 0 ? 0 : Math.ceil(total / resolvedPageSize);
+        const startIdx = (page - 1) * resolvedPageSize;
+        paginatedTrainings = allMatchingTrainings.slice(startIdx, startIdx + resolvedPageSize);
+      }
+
+      return res.json({
+        trainings: paginatedTrainings,
+        total,
+        page,
+        page_size: resolvedPageSize,
+        total_pages: totalPages,
+        summary,
+        available_coaches: availableCoaches,
+      });
     })
   );
 
@@ -1326,6 +1442,23 @@ export function createApiRouter(
       });
 
       return res.json({ training: updated });
+    })
+  );
+
+  router.delete(
+    '/trainings/:id',
+    auth,
+    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
+      const training = await repo.getTrainingById(req.params.id);
+      if (!training) {
+        return res.status(404).json({ error: 'Training session not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
+
+      await repo.deleteTraining(training.id);
+      return res.json({ success: true, id: training.id });
     })
   );
 

@@ -30,6 +30,7 @@ import {
   type ReportType,
   type School,
   type Season,
+  type TrainingCoachOption,
   type TrainingSession,
   type TrainingSessionWithDetails,
   type User,
@@ -47,6 +48,7 @@ import {
   type CreateSeasonInput,
   type CreateTrainingInput,
   type CreateUserInput,
+  type ListTrainingsFilters,
   type SchoolWithCounts,
   type UpdateCategoryInput,
   type UpdateDevelopmentPlanInput,
@@ -796,24 +798,88 @@ export class InMemoryRepository implements AcademyRepository {
 
   public async listTrainings(
     schoolId: string,
-    filters: {
-      assignedCatIds: Set<string> | null;
-      categoryId?: string;
-      seasonId?: string;
-      status?: string;
-    }
+    filters: ListTrainingsFilters
   ): Promise<TrainingSessionWithDetails[]> {
-    return Array.from(this.store.trainingSessions.values())
+    const sortDir = filters.sortDir === 'asc' ? 'asc' : 'desc';
+    const q = filters.search?.trim().toLowerCase() ?? '';
+
+    const items = Array.from(this.store.trainingSessions.values())
       .filter((tr) => {
         if (tr.school_id !== schoolId) return false;
         if (filters.assignedCatIds && !filters.assignedCatIds.has(tr.category_id)) return false;
         if (filters.categoryId && tr.category_id !== filters.categoryId) return false;
         if (filters.seasonId && tr.season_id !== filters.seasonId) return false;
         if (filters.status && tr.status !== filters.status) return false;
+        if (filters.focusArea && tr.focus_area !== filters.focusArea) return false;
+        if (filters.dateFrom && tr.session_date < filters.dateFrom) return false;
+        if (filters.dateTo && tr.session_date > filters.dateTo) return false;
         return true;
       })
-      .sort((a, b) => b.session_date.localeCompare(a.session_date) || b.start_time.localeCompare(a.start_time))
-      .map((tr) => this.store.getTrainingWithDetails(tr));
+      .map((tr) => this.store.getTrainingWithDetails(tr))
+      .filter((tr) => {
+        if (filters.coachId) {
+          const matchesLead = tr.coach_id === filters.coachId;
+          const matchesCategoryCoach = tr.category_coaches.some(
+            (c) => c.user_id === filters.coachId
+          );
+          if (!matchesLead && !matchesCategoryCoach) return false;
+        }
+        if (q) {
+          const coachNames = tr.category_coaches
+            .map((c) => `${c.first_name} ${c.last_name}`.toLowerCase())
+            .join(' ');
+          const matchesSearch =
+            tr.title.toLowerCase().includes(q) ||
+            tr.location.toLowerCase().includes(q) ||
+            tr.notes.toLowerCase().includes(q) ||
+            tr.category_name.toLowerCase().includes(q) ||
+            tr.season_name.toLowerCase().includes(q) ||
+            tr.coach_name.toLowerCase().includes(q) ||
+            coachNames.includes(q);
+          if (!matchesSearch) return false;
+        }
+        return true;
+      });
+
+    items.sort((a, b) => {
+      const cmp =
+        a.session_date.localeCompare(b.session_date) ||
+        a.start_time.localeCompare(b.start_time);
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    return items;
+  }
+
+  public async listTrainingCoachOptions(
+    schoolId: string,
+    assignedCatIds: Set<string> | null
+  ): Promise<TrainingCoachOption[]> {
+    const coachMap = new Map<string, TrainingCoachOption>();
+
+    for (const assignment of this.store.coachAssignments.values()) {
+      if (assignment.school_id !== schoolId) continue;
+      if (assignedCatIds && !assignedCatIds.has(assignment.category_id)) continue;
+      const user = this.store.users.get(assignment.user_id);
+      if (!user || user.school_id !== schoolId) continue;
+      coachMap.set(user.id, {
+        user_id: user.id,
+        name: `${user.first_name} ${user.last_name}`,
+      });
+    }
+
+    for (const tr of this.store.trainingSessions.values()) {
+      if (tr.school_id !== schoolId) continue;
+      if (assignedCatIds && !assignedCatIds.has(tr.category_id)) continue;
+      const user = this.store.users.get(tr.coach_id);
+      if (!user || user.school_id !== schoolId) continue;
+      coachMap.set(user.id, {
+        user_id: user.id,
+        name: `${user.first_name} ${user.last_name}`,
+      });
+    }
+
+    return Array.from(coachMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'hr'));
   }
 
   public async getTrainingById(trainingId: string): Promise<TrainingSession | null> {
@@ -868,6 +934,18 @@ export class InMemoryRepository implements AcademyRepository {
     training.updated_at = new Date().toISOString();
 
     return this.store.getTrainingWithDetails(training);
+  }
+
+  public async deleteTraining(trainingId: string): Promise<boolean> {
+    const existing = this.store.trainingSessions.get(trainingId);
+    if (!existing) return false;
+    this.store.trainingSessions.delete(trainingId);
+    for (const [attId, rec] of this.store.attendanceRecords.entries()) {
+      if (rec.training_session_id === trainingId) {
+        this.store.attendanceRecords.delete(attId);
+      }
+    }
+    return true;
   }
 
   public async getTrainingAttendance(

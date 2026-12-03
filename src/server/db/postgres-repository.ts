@@ -42,10 +42,12 @@ import {
   type ReportPreview,
   type School,
   type Season,
+  type TrainingCoachOption,
   type TrainingSession,
   type TrainingSessionWithDetails,
   type User,
 } from '../../shared/types.ts';
+import { computeTrainingDurationMinutes } from '../../shared/training-dates.ts';
 import { withPgTransaction, type PgConnectionLike, type QueryableDb } from './postgres.ts';
 import {
   RepositoryError,
@@ -60,6 +62,7 @@ import {
   type CreateSeasonInput,
   type CreateTrainingInput,
   type CreateUserInput,
+  type ListTrainingsFilters,
   type SchoolWithCounts,
   type UpdateCategoryInput,
   type UpdateDevelopmentPlanInput,
@@ -1881,17 +1884,38 @@ export class PostgresRepository implements AcademyRepository {
     trainings: TrainingSession[]
   ): Promise<TrainingSessionWithDetails[]> {
     if (trainings.length === 0) return [];
-    const results: TrainingSessionWithDetails[] = [];
+    const trainingIds = Array.from(new Set(trainings.map((t) => t.id)));
     const catIds = Array.from(new Set(trainings.map((t) => t.category_id)));
     const seasonIds = Array.from(new Set(trainings.map((t) => t.season_id)));
     const coachIds = Array.from(new Set(trainings.map((t) => t.coach_id)));
 
-    const [catRes, seasonRes, coachRes] = await Promise.all([
+    const [catRes, seasonRes, coachRes, catCoachRes, attRes, activePlayersRes] = await Promise.all([
       db.query('SELECT id, name, age_group FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
       db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
         coachIds,
       ]),
+      db.query(
+        `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
+         FROM public.coach_category_assignments cca
+         JOIN public.users u ON u.id = cca.user_id
+         WHERE cca.category_id = ANY($1::uuid[])
+         ORDER BY CASE WHEN cca.assignment_role = 'HEAD_COACH' THEN 0 ELSE 1 END, u.last_name ASC, u.first_name ASC`,
+        [catIds]
+      ),
+      db.query(
+        `SELECT training_session_id, player_id, status, training_rating
+         FROM public.attendance_records
+         WHERE training_session_id = ANY($1::uuid[])`,
+        [trainingIds]
+      ),
+      db.query(
+        `SELECT id, category_id, school_id
+         FROM public.players
+         WHERE category_id = ANY($1::uuid[])
+           AND status IN ('active', 'injured')`,
+        [catIds]
+      ),
     ]);
 
     const catMap = new Map(
@@ -1902,8 +1926,54 @@ export class PostgresRepository implements AcademyRepository {
       coachRes.rows.map((r) => [String(r.id), `${String(r.first_name)} ${String(r.last_name)}`])
     );
 
-    for (const training of trainings) {
-      const roster = await this.getTrainingAttendanceRosterTx(db, training);
+    const catCoachesMap = new Map<string, CategoryCoachInfo[]>();
+    for (const row of catCoachRes.rows) {
+      const cid = String(row.category_id);
+      const list = catCoachesMap.get(cid) ?? [];
+      list.push({
+        user_id: String(row.user_id),
+        first_name: String(row.first_name),
+        last_name: String(row.last_name),
+        email: String(row.email),
+        assignment_role: String(row.assignment_role) as CoachAssignmentRole,
+      });
+      catCoachesMap.set(cid, list);
+    }
+
+    const activePlayersByCat = new Map<string, Set<string>>();
+    for (const row of activePlayersRes.rows) {
+      const key = `${String(row.school_id)}:${String(row.category_id)}`;
+      const set = activePlayersByCat.get(key) ?? new Set<string>();
+      set.add(String(row.id));
+      activePlayersByCat.set(key, set);
+    }
+
+    const attByTraining = new Map<
+      string,
+      Array<{ player_id: string; status: AttendanceStatus; training_rating: number | null }>
+    >();
+    for (const row of attRes.rows) {
+      const tid = String(row.training_session_id);
+      const list = attByTraining.get(tid) ?? [];
+      list.push({
+        player_id: String(row.player_id),
+        status: String(row.status) as AttendanceStatus,
+        training_rating:
+          row.training_rating === null || row.training_rating === undefined
+            ? null
+            : Number(row.training_rating),
+      });
+      attByTraining.set(tid, list);
+    }
+
+    return trainings.map((training) => {
+      const records = attByTraining.get(training.id) ?? [];
+      const activeKey = `${training.school_id}:${training.category_id}`;
+      const rosterPlayerIds = new Set(activePlayersByCat.get(activeKey) ?? []);
+      for (const rec of records) {
+        rosterPlayerIds.add(rec.player_id);
+      }
+
       let recorded = 0;
       let present = 0;
       let late = 0;
@@ -1912,28 +1982,29 @@ export class PostgresRepository implements AcademyRepository {
       let ratedCount = 0;
       let ratingSum = 0;
 
-      for (const item of roster) {
-        if (!item.record) continue;
+      for (const rec of records) {
         recorded += 1;
-        if (item.record.status === AttendanceStatus.PRESENT) present += 1;
-        else if (item.record.status === AttendanceStatus.LATE) late += 1;
-        else if (item.record.status === AttendanceStatus.ABSENT) absent += 1;
-        else if (item.record.status === AttendanceStatus.EXCUSED) excused += 1;
-        if (item.record.training_rating !== null) {
+        if (rec.status === AttendanceStatus.PRESENT) present += 1;
+        else if (rec.status === AttendanceStatus.LATE) late += 1;
+        else if (rec.status === AttendanceStatus.ABSENT) absent += 1;
+        else if (rec.status === AttendanceStatus.EXCUSED) excused += 1;
+        if (rec.training_rating !== null) {
           ratedCount += 1;
-          ratingSum += item.record.training_rating;
+          ratingSum += rec.training_rating;
         }
       }
 
       const cat = catMap.get(training.category_id);
-      results.push({
+      return {
         ...training,
         category_name: cat?.name ?? '',
         age_group: cat?.age_group ?? '',
         season_name: seasonMap.get(training.season_id) ?? '',
         coach_name: coachMap.get(training.coach_id) ?? '',
+        duration_minutes: computeTrainingDurationMinutes(training.start_time, training.end_time),
+        category_coaches: catCoachesMap.get(training.category_id) ?? [],
         attendance_summary: {
-          total_players: roster.length,
+          total_players: rosterPlayerIds.size,
           recorded,
           present,
           late,
@@ -1942,20 +2013,13 @@ export class PostgresRepository implements AcademyRepository {
           rated_count: ratedCount,
           avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(1)) : null,
         },
-      });
-    }
-
-    return results;
+      };
+    });
   }
 
   public async listTrainings(
     schoolId: string,
-    filters: {
-      assignedCatIds: Set<string> | null;
-      categoryId?: string;
-      seasonId?: string;
-      status?: string;
-    }
+    filters: ListTrainingsFilters
   ): Promise<TrainingSessionWithDetails[]> {
     if (!isUuid(schoolId)) return [];
     const conditions = ['school_id = $1'];
@@ -1982,14 +2046,95 @@ export class PostgresRepository implements AcademyRepository {
       conditions.push(`status = $${idx++}`);
       params.push(filters.status);
     }
+    if (filters.focusArea) {
+      conditions.push(`focus_area = $${idx++}`);
+      params.push(filters.focusArea);
+    }
+    if (filters.dateFrom) {
+      conditions.push(`session_date >= $${idx++}::date`);
+      params.push(filters.dateFrom);
+    }
+    if (filters.dateTo) {
+      conditions.push(`session_date <= $${idx++}::date`);
+      params.push(filters.dateTo);
+    }
+    if (filters.coachId) {
+      if (!isUuid(filters.coachId)) return [];
+      const coachParamIdx = idx++;
+      params.push(filters.coachId);
+      conditions.push(
+        `(coach_id = $${coachParamIdx} OR category_id IN (SELECT category_id FROM public.coach_category_assignments WHERE school_id = $1 AND user_id = $${coachParamIdx}))`
+      );
+    }
 
+    const orderDir = filters.sortDir === 'asc' ? 'ASC' : 'DESC';
     const res = await this.pool.query(
       `SELECT * FROM public.training_sessions
        WHERE ${conditions.join(' AND ')}
-       ORDER BY session_date DESC, start_time DESC`,
+       ORDER BY session_date ${orderDir}, start_time ${orderDir}`,
       params
     );
-    return this.hydrateTrainingsWithDetails(this.pool, res.rows.map(mapTraining));
+    const hydrated = await this.hydrateTrainingsWithDetails(this.pool, res.rows.map(mapTraining));
+
+    const q = filters.search?.trim().toLowerCase() ?? '';
+    if (!q) return hydrated;
+
+    return hydrated.filter((tr) => {
+      const coachNames = tr.category_coaches
+        .map((c) => `${c.first_name} ${c.last_name}`.toLowerCase())
+        .join(' ');
+      return (
+        tr.title.toLowerCase().includes(q) ||
+        tr.location.toLowerCase().includes(q) ||
+        tr.notes.toLowerCase().includes(q) ||
+        tr.category_name.toLowerCase().includes(q) ||
+        tr.season_name.toLowerCase().includes(q) ||
+        tr.coach_name.toLowerCase().includes(q) ||
+        coachNames.includes(q)
+      );
+    });
+  }
+
+  public async listTrainingCoachOptions(
+    schoolId: string,
+    assignedCatIds: Set<string> | null
+  ): Promise<TrainingCoachOption[]> {
+    if (!isUuid(schoolId)) return [];
+    const params: unknown[] = [schoolId];
+    let catFilterAssignments = '';
+    let catFilterTrainings = '';
+    if (assignedCatIds) {
+      const catIds = Array.from(assignedCatIds).filter(isUuid);
+      if (catIds.length === 0) return [];
+      params.push(catIds);
+      catFilterAssignments = ' AND cca.category_id = ANY($2::uuid[])';
+      catFilterTrainings = ' AND ts.category_id = ANY($2::uuid[])';
+    }
+
+    const res = await this.pool.query(
+      `SELECT DISTINCT u.id, u.first_name, u.last_name
+       FROM public.users u
+       WHERE u.school_id = $1
+         AND (
+           u.id IN (
+             SELECT cca.user_id
+             FROM public.coach_category_assignments cca
+             WHERE cca.school_id = $1${catFilterAssignments}
+           )
+           OR u.id IN (
+             SELECT ts.coach_id
+             FROM public.training_sessions ts
+             WHERE ts.school_id = $1${catFilterTrainings}
+           )
+         )
+       ORDER BY u.first_name ASC, u.last_name ASC`,
+      params
+    );
+
+    return res.rows.map((r) => ({
+      user_id: String(r.id),
+      name: `${String(r.first_name)} ${String(r.last_name)}`,
+    }));
   }
 
   public async getTrainingById(trainingId: string): Promise<TrainingSession | null> {
@@ -2085,6 +2230,15 @@ export class PostgresRepository implements AcademyRepository {
     if (!res.rows[0]) return null;
     const [detailed] = await this.hydrateTrainingsWithDetails(this.pool, [mapTraining(res.rows[0])]);
     return detailed;
+  }
+
+  public async deleteTraining(trainingId: string): Promise<boolean> {
+    if (!isUuid(trainingId)) return false;
+    const res = await this.pool.query(
+      'DELETE FROM public.training_sessions WHERE id = $1 RETURNING id',
+      [trainingId]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   public async getTrainingAttendance(
