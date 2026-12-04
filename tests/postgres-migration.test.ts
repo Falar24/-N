@@ -126,6 +126,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0004_multiple_head_coaches.sql',
     '0006_matches_tournaments.sql',
     '0007_scoring_and_discipline.sql',
+    '0008_semester_baseline_evaluation.sql',
   ]);
 
   const secondRun = await runMigrations(pool);
@@ -313,4 +314,14 @@ test('PostgreSQL and in-memory reads expose the same normalized sports scores', 
     assert.equal(pgResult?.overall_rating, memoryResult?.overall_rating);
     assert.equal(pgResult?.comment_adjustment, memoryResult?.comment_adjustment);
   }
+});
+
+test('Semester migration adds scoped dates, a unique snapshot, and server-only writes without a backfill', async () => {
+  const sql = await fs.readFile(path.join(process.cwd(), 'supabase/migrations/0008_semester_baseline_evaluation.sql'), 'utf8');
+  assert.match(sql, /PRIMARY KEY \(school_id, season_id, kind, player_id\)/);
+  assert.match(sql, /AFTER INSERT ON public\.player_evaluations/);
+  assert.match(sql, /ON CONFLICT \(school_id, season_id, kind, player_id\) DO NOTHING/);
+  assert.match(sql, /semester_baselines ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /FOREIGN KEY \(training_id, school_id, category_id, season_id\)/);
+  assert.doesNotMatch(sql, /CREATE POLICY .* FOR (INSERT|UPDATE|ALL)/);
 });

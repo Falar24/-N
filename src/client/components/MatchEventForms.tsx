@@ -104,7 +104,7 @@ type EvaluationDraft = Record<typeof abilities[number], string> & { notes: strin
 const emptyDraft: EvaluationDraft = { technical: '', tactical: '', physical: '', mental: '', notes: '' };
 
 export function EventEvaluations({ event, players, onClose }: {
-  event: { id: string; type: 'match' | 'tournament' | 'training'; name: string; date: string; categoryId: string; seasonId: string; playerIds?: string[] };
+  event: { id: string; type: 'match' | 'tournament'; name: string; date: string; categoryId: string; seasonId: string; playerIds?: string[] };
   players: Pick<PlayerWithDetails, 'id' | 'first_name' | 'last_name' | 'category_id'>[];
   onClose: () => void;
 }) {
@@ -116,7 +116,7 @@ export function EventEvaluations({ event, players, onClose }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const foreignKey = event.type === 'match' ? 'match_id' : event.type === 'training' ? 'training_id' : 'tournament_id';
+  const foreignKey = event.type === 'match' ? 'match_id' : 'tournament_id';
 
   useEffect(() => {
     let active = true;

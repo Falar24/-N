@@ -1,4 +1,4 @@
-import { EventEvaluations } from './MatchEventForms.tsx';
+import { TrainingEvaluationEditor } from './TrainingEvaluationEditor.tsx';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
 import { ratingChoices } from '../../shared/scoring.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -419,10 +419,7 @@ export function TrainingDetailPanel({
           <button type="button" className="min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm" onClick={() => setScoringTab('evaluations')}>{t.matchEvents.evaluations}</button>
         </div>
         {scoringTab === 'discipline' && <EventDisciplinePanel key={training.id} type="training" eventId={training.id} onClose={() => setScoringTab(null)} />}
-        {scoringTab === 'evaluations' && <EventEvaluations key={training.id}
-          event={{ id: training.id, type: 'training', name: training.title, date: training.session_date,
-            categoryId: training.category_id, seasonId: training.season_id, playerIds: roster.map((item) => item.player_id) }}
-          players={roster.map((item) => ({ id: item.player_id, first_name: item.first_name, last_name: item.last_name, category_id: training.category_id }))}
+        {scoringTab === 'evaluations' && <TrainingEvaluationEditor key={training.id} training={training}
           onClose={() => setScoringTab(null)} />}
       </>}
       {error && (

@@ -26,6 +26,12 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 - [x] Evidencija klasifikacije, povijest promjena, verzije pravila škole i periodično izvješće s CSV-om.
 - [ ] Nakon odobrenja provjeriti migraciju 0007 i RLS na PostgreSQL-u sa sintetičkim podacima.
 
+## Početna evaluacija polusezone
+- [x] Definicija polusezona u postavkama škole i jedinstvena, auditirana početna evaluacija.
+- [x] Prijedlog početnih ocjena i skupna potvrda detaljnih evaluacija prisutnih igrača.
+- [x] Usporedba s potvrđenim treninzima, prosjekom polusezone i posljednjom detaljnom evaluacijom.
+- [ ] Nakon odobrenja provjeriti migraciju 0008 i RLS na neprodukcijskom PostgreSQL-u.
+
 ## Obvezno prije stvarnih podataka djece
 - [ ] Uskladiti stanje migracija i konfiguracije s aktualnim kodom; istražiti prethodne auth/TLS regresije.
 - [ ] Zasebno dovršiti sigurnosnu fazu 2: autentikacija, session, RBAC, izolacija škola/kategorija, RLS, TLS, tajne i sigurnost produkcijskog okruženja. Ne primjenjivati stari patch naslijepo.

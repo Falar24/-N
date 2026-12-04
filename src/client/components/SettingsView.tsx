@@ -1,3 +1,4 @@
+import { SemesterSettingsPanel } from './SemesterPanels.tsx';
 import { ScoringRulesPanel } from './ScoringPanels.tsx';
 import React from 'react';
 import { Globe, ShieldCheck, User } from 'lucide-react';
@@ -15,7 +16,7 @@ export function SettingsView() {
         <p className="text-sm text-slate-600 mt-1">{t.settings.subtitle}</p>
       </div>
 
-      {user.role === 'SCHOOL_ADMIN' && <ScoringRulesPanel />}
+      {user.role === 'SCHOOL_ADMIN' && <><ScoringRulesPanel /><SemesterSettingsPanel /></>}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Account Details */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">

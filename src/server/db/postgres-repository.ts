@@ -1,3 +1,4 @@
+import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
 import type { Tournament, MatchEventFields } from '../../shared/match-events.ts';
@@ -1190,6 +1191,53 @@ export class PostgresRepository implements AcademyRepository {
     }
   }
 
+  public async listSemesters(schoolId: string, seasonId: string): Promise<SeasonSemester[]> {
+    const result = await this.pool.query(
+      'SELECT * FROM public.season_semesters WHERE school_id = $1 AND season_id = $2 ORDER BY start_date', [schoolId, seasonId]);
+    return result.rows.map((row) => ({ ...row, start_date: toDateStr(row.start_date), end_date: toDateStr(row.end_date) } as SeasonSemester));
+  }
+
+  public async saveSemester(semester: SeasonSemester) {
+    try {
+      await this.pool.query(
+        `INSERT INTO public.season_semesters (school_id, season_id, kind, start_date, end_date) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (school_id, season_id, kind) DO UPDATE SET start_date = EXCLUDED.start_date, end_date = EXCLUDED.end_date`,
+        [semester.school_id, semester.season_id, semester.kind, semester.start_date, semester.end_date]);
+      return semester;
+    } catch (error) {
+      const pgError = error as { code?: string; message?: string };
+      if (pgError.code === '23514') throw new RepositoryError(409, pgError.message ?? 'Invalid semester dates');
+      throw error;
+    }
+  }
+
+  private mapSemesterBaseline(row: Record<string, unknown>): SemesterBaseline {
+    return { ...row, training_date: toDateStr(row.training_date), overall_rating: Number(row.overall_rating), sport_adjustment: Number(row.sport_adjustment) } as SemesterBaseline;
+  }
+
+  public async listSemesterBaselines(schoolId: string, filters: { seasonId?: string; playerId?: string; kind?: SemesterKind }) {
+    const result = await this.pool.query(
+      `SELECT * FROM public.semester_baselines WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)
+       AND ($3::uuid IS NULL OR player_id = $3) AND ($4::text IS NULL OR kind = $4) ORDER BY training_date DESC`,
+      [schoolId, filters.seasonId ?? null, filters.playerId ?? null, filters.kind ?? null]);
+    return result.rows.map((row) => this.mapSemesterBaseline(row));
+  }
+
+  public async correctSemesterBaseline(scope: Pick<SemesterBaseline, 'school_id' | 'season_id' | 'kind' | 'player_id'>,
+    change: Omit<BaselineCorrection, 'previous'>, overall: number) {
+    const { technical_rating, tactical_rating, physical_rating, mental_rating } = change.ratings;
+    const result = await this.pool.query(
+      `UPDATE public.semester_baselines b SET
+         history = b.history || jsonb_build_array($10::jsonb || jsonb_build_object('previous',
+           jsonb_build_object('technical_rating', b.technical_rating, 'tactical_rating', b.tactical_rating,
+             'physical_rating', b.physical_rating, 'mental_rating', b.mental_rating))),
+         technical_rating = $5, tactical_rating = $6, physical_rating = $7, mental_rating = $8, overall_rating = $9
+       WHERE school_id = $1 AND season_id = $2 AND kind = $3 AND player_id = $4 RETURNING *`,
+      [scope.school_id, scope.season_id, scope.kind, scope.player_id, technical_rating,
+        tactical_rating, physical_rating, mental_rating, overall, JSON.stringify(change)]);
+    return result.rows[0] ? this.mapSemesterBaseline(result.rows[0]) : null;
+  }
+
   public async listSeasons(schoolId: string): Promise<Season[]> {
     if (!isUuid(schoolId)) return [];
     const res = await this.pool.query(
@@ -2246,7 +2294,12 @@ export class PostgresRepository implements AcademyRepository {
     const res = await this.pool.query(
       `UPDATE public.training_sessions SET ${fields.join(', ')} WHERE id = $1 RETURNING *`,
       values
-    );
+    ).catch((error: { code?: string; message?: string }) => {
+      if (error.code === '23514' && error.message === 'Baseline training date is fixed') {
+        throw new RepositoryError(409, error.message);
+      }
+      throw error;
+    });
     if (!res.rows[0]) return null;
     const [detailed] = await this.hydrateTrainingsWithDetails(this.pool, [mapTraining(res.rows[0])]);
     return detailed;
@@ -2467,6 +2520,7 @@ export class PostgresRepository implements AcademyRepository {
       categoryId?: string;
       seasonId?: string;
       playerId?: string;
+      trainingId?: string;
     }
   ): Promise<PlayerEvaluationWithDetails[]> {
     if (!isUuid(schoolId)) return [];
@@ -2490,6 +2544,11 @@ export class PostgresRepository implements AcademyRepository {
       if (!isUuid(filters.seasonId)) return [];
       conditions.push(`ev.season_id = $${idx++}`);
       params.push(filters.seasonId);
+    }
+    if (filters.trainingId) {
+      if (!isUuid(filters.trainingId)) return [];
+      conditions.push(`ev.training_id = $${idx++}`);
+      params.push(filters.trainingId);
     }
     if (filters.playerId) {
       if (!isUuid(filters.playerId)) return [];
@@ -2551,7 +2610,12 @@ export class PostgresRepository implements AcademyRepository {
         input.tournament_id ?? null,
         input.training_id ?? null,
       ]
-    );
+    ).catch((error: { code?: string; message?: string }) => {
+      if (error.code === '23514' && error.message === 'Training evaluation requires confirmed attendance') {
+        throw new RepositoryError(400, error.message);
+      }
+      throw error;
+    });
     if (!res.rows[0]) throw new RepositoryError(409, 'An evaluation already exists for this player and event');
     const [detailed] = await this.hydrateEvaluationsWithDetails(this.pool, [mapEvaluation(res.rows[0])]);
     return detailed;
