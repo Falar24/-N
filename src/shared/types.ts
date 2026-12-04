@@ -1,3 +1,4 @@
+import type { EvaluationEventFields, MatchEventFields } from './match-events.ts';
 export const UserRole = {
   SUPERADMIN: 'SUPERADMIN',
   SCHOOL_ADMIN: 'SCHOOL_ADMIN',
@@ -445,7 +446,7 @@ export const EVALUATION_REMARK_CATALOG: Record<
   },
 };
 
-export interface PlayerEvaluation {
+export interface PlayerEvaluation extends EvaluationEventFields {
   id: string;
   school_id: string;
   player_id: string;
@@ -508,7 +509,7 @@ export interface DevelopmentPlanWithDetails extends DevelopmentPlan {
   created_by_name: string;
 }
 
-export interface MatchSession {
+export interface MatchSession extends MatchEventFields {
   id: string;
   school_id: string;
   category_id: string;
@@ -530,6 +531,7 @@ export interface MatchSession {
 }
 
 export interface MatchSummaryStats {
+  recorded_performance?: ReturnType<typeof import('./match-events.ts').summarizeAppearances>;
   total_players: number;
   appearances_recorded: number;
   players_played: number;
@@ -546,6 +548,7 @@ export interface MatchSessionWithDetails extends MatchSession {
 }
 
 export interface MatchAppearance {
+  unknown_stats?: ('minutes_played' | 'goals' | 'assists')[];
   id: string;
   school_id: string;
   match_id: string;
@@ -575,6 +578,8 @@ export interface MatchRosterItem {
 }
 
 export interface PlayerMatchHistoryItem {
+  tournament_id?: string | null;
+  unknown_stats?: ('minutes_played' | 'goals' | 'assists')[];
   id: string;
   match_id: string;
   opponent: string;

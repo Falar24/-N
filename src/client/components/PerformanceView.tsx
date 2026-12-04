@@ -1,3 +1,5 @@
+import { evaluationSource } from '../../shared/match-events.ts';
+import { eventInput } from './MatchEventForms.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Edit2, Plus, X } from 'lucide-react';
 import {
@@ -28,6 +30,7 @@ export function PerformanceView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [sourceFilter, setSourceFilter] = useState<ReturnType<typeof evaluationSource> | 'all'>('all');
   const [seasonFilter, setSeasonFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [playerFilter, setPlayerFilter] = useState('ALL');
@@ -138,12 +141,13 @@ export function PerformanceView() {
 
   const filteredEvaluations = useMemo(() => {
     return evaluations.filter((ev) => {
+      if (sourceFilter !== 'all' && evaluationSource(ev) !== sourceFilter) return false;
       if (seasonFilter !== 'ALL' && ev.season_id !== seasonFilter) return false;
       if (categoryFilter !== 'ALL' && ev.category_id !== categoryFilter) return false;
       if (playerFilter !== 'ALL' && ev.player_id !== playerFilter) return false;
       return true;
     });
-  }, [evaluations, seasonFilter, categoryFilter, playerFilter]);
+  }, [evaluations, seasonFilter, categoryFilter, playerFilter, sourceFilter]);
 
   // Group evaluations by date so multiple coaches on the same day do not distort the timeline.
   const progressPoints = useMemo(() => {
@@ -341,6 +345,13 @@ export function PerformanceView() {
             </option>
           ))}
         </select>
+        <label className="text-sm">{t.matchEvents.source}
+          <select className={eventInput} value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}>
+            {(Object.keys(t.matchEvents.sources) as (typeof sourceFilter)[]).map((source) =>
+              <option key={source} value={source}>{t.matchEvents.sources[source]}</option>)}
+          </select>
+        </label>
       </div>
 
       {error && (

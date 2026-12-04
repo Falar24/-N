@@ -14,6 +14,12 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 - [x] Prikaz postojećih razvojnih ciljeva filtrira se po odabranom igraču i koristi spremljeni postotak ostvarenja.
 - [ ] Pregled i odobrenje vlasnika prije spajanja ili objave.
 
+## Utakmice i turniri
+- [x] Dodane vrste natjecanja, trajanje, turnirski pozivi, faze i raspucavanja.
+- [x] Dodane evaluacije redovnih utakmica i cijelih turnira te filtri izvora u Performansama i Individualnom razvoju.
+- [x] Dodani statistika po vrsti događaja i filtri razdoblja i igrača.
+- [ ] Provjeriti migraciju 0006 i RLS na zasebnoj bazi sa sintetičkim podacima, zatim odobriti redoslijed migracije i objave.
+
 ## Obvezno prije stvarnih podataka djece
 - [ ] Uskladiti stanje migracija i konfiguracije s aktualnim kodom; istražiti prethodne auth/TLS regresije.
 - [ ] Zasebno dovršiti sigurnosnu fazu 2: autentikacija, session, RBAC, izolacija škola/kategorija, RLS, TLS, tajne i sigurnost produkcijskog okruženja. Ne primjenjivati stari patch naslijepo.

@@ -1,3 +1,4 @@
+import { summarizeAppearances } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
 import {
   AbsenceReason,
@@ -493,6 +494,7 @@ export class AcademyDataStore {
         players_played: playersPlayed,
         total_goals: totalGoals,
         total_assists: totalAssists,
+        recorded_performance: summarizeAppearances(roster.flatMap((item) => item.appearance ? [item.appearance] : [])),
       },
     };
   }
@@ -527,6 +529,8 @@ export class AcademyDataStore {
         played: app.played,
         started: app.started,
         minutes_played: app.minutes_played,
+        unknown_stats: app.unknown_stats,
+        tournament_id: match.tournament_id,
         goals: app.goals,
         assists: app.assists,
         yellow_cards: app.yellow_cards,

@@ -1,3 +1,5 @@
+import { summarizeAppearances } from '../../shared/match-events.ts';
+import type { Tournament, MatchEventFields } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
 import {
   AbsenceReason,
@@ -249,6 +251,8 @@ function mapEvaluation(row: Record<string, unknown>): PlayerEvaluation {
     season_id: String(row.season_id),
     evaluator_user_id: String(row.evaluator_user_id),
     evaluation_date: toDateStr(row.evaluation_date),
+    match_id: row.match_id ? String(row.match_id) : null,
+    tournament_id: row.tournament_id ? String(row.tournament_id) : null,
     period_label: String(row.period_label),
     technical_rating: Number(row.technical_rating),
     tactical_rating: Number(row.tactical_rating),
@@ -297,6 +301,12 @@ function mapMatch(row: Record<string, unknown>): MatchSession {
     season_id: String(row.season_id),
     coach_id: String(row.coach_id),
     opponent: String(row.opponent),
+    tournament_id: row.tournament_id ? String(row.tournament_id) : null,
+    competition_type: row.competition_type as MatchEventFields['competition_type'],
+    stage: row.stage as MatchEventFields['stage'],
+    duration_minutes: row.duration_minutes == null ? null : Number(row.duration_minutes),
+    penalties_for: row.penalties_for == null ? null : Number(row.penalties_for),
+    penalties_against: row.penalties_against == null ? null : Number(row.penalties_against),
     competition: String(row.competition ?? ''),
     match_date: toDateStr(row.match_date),
     kickoff_time: String(row.kickoff_time),
@@ -323,6 +333,7 @@ function mapMatchAppearance(row: Record<string, unknown>): MatchAppearance {
     season_id: String(row.season_id),
     played: Boolean(row.played),
     started: Boolean(row.started),
+    unknown_stats: Array.isArray(row.unknown_stats) ? row.unknown_stats : [],
     minutes_played: Number(row.minutes_played ?? 0),
     goals: Number(row.goals ?? 0),
     assists: Number(row.assists ?? 0),
@@ -2396,7 +2407,7 @@ export class PostgresRepository implements AcademyRepository {
       if (catIds.length === 0) return [];
       const arrParam = `$${idx++}::uuid[]`;
       params.push(catIds);
-      conditions.push(`(ev.category_id = ANY(${arrParam}) OR p.category_id = ANY(${arrParam}))`);
+      conditions.push(`(ev.category_id = ANY(${arrParam}) OR (ev.match_id IS NULL AND ev.tournament_id IS NULL AND p.category_id = ANY(${arrParam})))`);
     }
     if (filters.categoryId) {
       if (!isUuid(filters.categoryId)) return [];
@@ -2439,9 +2450,10 @@ export class PostgresRepository implements AcademyRepository {
          id, school_id, player_id, category_id, season_id, evaluator_user_id,
          evaluation_date, period_label, technical_rating, tactical_rating,
          physical_rating, mental_rating, base_rating, comment_adjustment,
-         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo
+         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, match_id, tournament_id
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, $21)
+       ON CONFLICT DO NOTHING
        RETURNING *`,
       [
         crypto.randomUUID(),
@@ -2463,8 +2475,11 @@ export class PostgresRepository implements AcademyRepository {
         input.strengths,
         input.improvement_areas,
         input.notes,
+        input.match_id ?? null,
+        input.tournament_id ?? null,
       ]
     );
+    if (!res.rows[0]) throw new RepositoryError(409, 'An evaluation already exists for this player and event');
     const [detailed] = await this.hydrateEvaluationsWithDetails(this.pool, [mapEvaluation(res.rows[0])]);
     return detailed;
   }
@@ -2758,7 +2773,7 @@ export class PostgresRepository implements AcademyRepository {
     }
 
     const res = await this.pool.query(
-      `SELECT ma.*, m.opponent, m.competition, m.match_date, m.is_home, m.status AS match_status,
+      `SELECT ma.*, m.opponent, m.competition, m.tournament_id, m.match_date, m.is_home, m.status AS match_status,
               m.goals_for, m.goals_against, COALESCE(c.name, '') AS category_name,
               COALESCE(s.name, '') AS season_name
        FROM public.match_appearances ma
@@ -2787,6 +2802,8 @@ export class PostgresRepository implements AcademyRepository {
       season_name: String(r.season_name),
       played: Boolean(r.played),
       started: Boolean(r.started),
+      tournament_id: r.tournament_id ? String(r.tournament_id) : null,
+      unknown_stats: Array.isArray(r.unknown_stats) ? r.unknown_stats : [],
       minutes_played: Number(r.minutes_played ?? 0),
       goals: Number(r.goals ?? 0),
       assists: Number(r.assists ?? 0),
@@ -2889,10 +2906,57 @@ export class PostgresRepository implements AcademyRepository {
           players_played: playersPlayed,
           total_goals: totalGoals,
           total_assists: totalAssists,
+          recorded_performance: summarizeAppearances(roster.flatMap((item) => item.appearance ? [item.appearance] : [])),
         },
       });
     }
     return results;
+  }
+
+  private async readTournaments(db: QueryableDb, where: string, values: unknown[]): Promise<Tournament[]> {
+    const result = await db.query(
+      `SELECT t.*, ARRAY(SELECT player_id FROM public.tournament_players p
+        WHERE p.tournament_id = t.id ORDER BY player_id) AS player_ids
+       FROM public.tournaments t WHERE ${where} ORDER BY start_date DESC, name`, values
+    );
+    return result.rows.map((row) => ({
+      ...row,
+      start_date: toDateStr(row.start_date),
+      end_date: toDateStr(row.end_date),
+    } as Tournament));
+  }
+
+  public listTournaments(schoolId: string, assignedCatIds: Set<string> | null) {
+    return this.readTournaments(this.pool, 'school_id = $1 AND ($2::uuid[] IS NULL OR category_id = ANY($2))',
+      [schoolId, assignedCatIds ? [...assignedCatIds] : null]);
+  }
+
+  public async getTournament(id: string) {
+    if (!isUuid(id)) return null;
+    return (await this.readTournaments(this.pool, 'id = $1', [id]))[0] ?? null;
+  }
+
+  public async saveTournament(tournament: Tournament): Promise<Tournament> {
+    const t = tournament;
+    return withPgTransaction(this.pool, async (db) => {
+      await db.query(`INSERT INTO public.tournaments (
+        id, school_id, category_id, season_id, name, organizer, location, start_date, end_date,
+        participant_count, duration_minutes, placement, status, notes
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name, organizer = EXCLUDED.organizer, location = EXCLUDED.location,
+        start_date = EXCLUDED.start_date, end_date = EXCLUDED.end_date,
+        participant_count = EXCLUDED.participant_count, duration_minutes = EXCLUDED.duration_minutes,
+        placement = EXCLUDED.placement, status = EXCLUDED.status, notes = EXCLUDED.notes`,
+      [t.id, t.school_id, t.category_id, t.season_id, t.name, t.organizer, t.location,
+        t.start_date, t.end_date, t.participant_count, t.duration_minutes, t.placement, t.status, t.notes]);
+      await db.query('DELETE FROM public.tournament_players WHERE tournament_id = $1 AND NOT (player_id = ANY($2::uuid[]))', [t.id, t.player_ids]);
+      await db.query(`INSERT INTO public.tournament_players (tournament_id, school_id, category_id, season_id, player_id)
+        SELECT $1, $2, $3, $4, player_id FROM unnest($5::uuid[]) AS invited(player_id)
+        WHERE NOT EXISTS (SELECT 1 FROM public.tournament_players p WHERE p.tournament_id = $1 AND p.player_id = invited.player_id)
+        ON CONFLICT DO NOTHING`, [t.id, t.school_id, t.category_id, t.season_id, t.player_ids]);
+      return t;
+    });
   }
 
   public async listMatches(
@@ -2956,9 +3020,10 @@ export class PostgresRepository implements AcademyRepository {
     const res = await this.pool.query(
       `INSERT INTO public.matches (
          id, school_id, category_id, season_id, coach_id, opponent, competition,
-         match_date, kickoff_time, location, is_home, status, goals_for, goals_against, notes, is_demo
+         match_date, kickoff_time, location, is_home, status, goals_for, goals_against, notes, is_demo,
+         tournament_id, competition_type, stage, duration_minutes, penalties_for, penalties_against
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE, $16, $17, $18, $19, $20, $21)
        RETURNING *`,
       [
         crypto.randomUUID(),
@@ -2976,6 +3041,12 @@ export class PostgresRepository implements AcademyRepository {
         input.goals_for,
         input.goals_against,
         input.notes,
+        input.tournament_id ?? null,
+        input.competition_type ?? null,
+        input.stage ?? null,
+        input.duration_minutes ?? null,
+        input.penalties_for ?? null,
+        input.penalties_against ?? null,
       ]
     );
     const [detailed] = await this.hydrateMatchesWithDetails(this.pool, [mapMatch(res.rows[0])]);
@@ -2987,6 +3058,13 @@ export class PostgresRepository implements AcademyRepository {
     const fields: string[] = [];
     const values: unknown[] = [matchId];
     let idx = 2;
+
+    for (const field of ['competition_type', 'stage', 'duration_minutes', 'penalties_for', 'penalties_against'] as const) {
+      if (patch[field] !== undefined) {
+        fields.push(`${field} = $${idx++}`);
+        values.push(patch[field]);
+      }
+    }
 
     if (patch.opponent !== undefined) {
       fields.push(`opponent = $${idx++}`);
@@ -3065,9 +3143,9 @@ export class PostgresRepository implements AcademyRepository {
         await client.query(
           `INSERT INTO public.match_appearances (
              id, school_id, match_id, player_id, category_id, season_id,
-             played, started, minutes_played, goals, assists, yellow_cards, red_cards, notes, recorded_by_user_id
+             played, started, minutes_played, goals, assists, yellow_cards, red_cards, notes, recorded_by_user_id, unknown_stats
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
            ON CONFLICT (match_id, player_id) DO UPDATE SET
              played = EXCLUDED.played,
              started = EXCLUDED.started,
@@ -3077,6 +3155,7 @@ export class PostgresRepository implements AcademyRepository {
              yellow_cards = EXCLUDED.yellow_cards,
              red_cards = EXCLUDED.red_cards,
              notes = EXCLUDED.notes,
+             unknown_stats = EXCLUDED.unknown_stats,
              recorded_by_user_id = EXCLUDED.recorded_by_user_id,
              updated_at = NOW()`,
           [
@@ -3095,6 +3174,7 @@ export class PostgresRepository implements AcademyRepository {
             entry.red_cards,
             entry.notes,
             input.recorded_by_user_id,
+            entry.unknown_stats ?? [],
           ]
         );
       }
@@ -3109,6 +3189,11 @@ export class PostgresRepository implements AcademyRepository {
       if (input.goals_against !== undefined) {
         fields.push(`goals_against = $${idx++}`);
         values.push(input.goals_against);
+      }
+      if (match.penalties_for != null &&
+        ((input.goals_for !== undefined && input.goals_for !== match.goals_for) ||
+         (input.goals_against !== undefined && input.goals_against !== match.goals_against))) {
+        fields.push('penalties_for = NULL', 'penalties_against = NULL');
       }
       if (input.mark_completed && match.status !== MatchStatus.CANCELLED) {
         fields.push(`status = 'completed'`);

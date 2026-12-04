@@ -1584,3 +1584,81 @@ test('24. Training attendance performance ratings (1-5), comments, normalization
     await ctx.close();
   }
 });
+
+test('Tournament fixtures, optional stats and evaluations stay scoped and unique', async () => {
+  const ctx = await startTestServer();
+  try {
+    async function login(email: string) {
+      const result = await api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST', body: { email, password: 'DemoPass2026!' },
+      });
+      assert.equal(result.status, 200);
+      return result.json.token as string;
+    }
+    const token = await login('admin@demo-skola.hr');
+    const other = await login('admin@demo-jug.hr');
+    const assistant = await login('pomocni.trener@demo-skola.hr');
+    const write = (path: string, body: unknown, as = token, method = 'POST') =>
+      api(ctx.baseUrl, path, { method, token: as, body });
+    const details = {
+      name: 'Turnir tri dana', category_id: 'cat-demo-a-26-u11', organizer: 'Škola', location: 'Teren',
+      start_date: '2026-12-10', end_date: '2026-12-12', participant_count: 8, duration_minutes: 20,
+      status: 'scheduled', player_ids: ['player-demo-3'],
+    };
+    assert.equal((await write('/api/tournaments', details, assistant)).status, 403);
+    assert.equal((await write('/api/tournaments', { ...details, player_ids: ['not-a-player'] })).status, 403);
+    const created = await write('/api/tournaments', details);
+    assert.equal(created.status, 201);
+    const event = created.json.tournament;
+    assert.deepEqual(event.player_ids, ['player-demo-3']);
+    assert.equal((await api(ctx.baseUrl, '/api/tournaments', { token: other })).json.tournaments.length, 0);
+    assert.equal((await write(`/api/tournaments/${event.id}`, details, other, 'PATCH')).status, 403);
+    const fixture = {
+      category_id: details.category_id, opponent: 'Gosti', match_date: '2026-12-11', kickoff_time: '10:00',
+    };
+    const game = { ...fixture, tournament_id: event.id, stage: 'placement' };
+    assert.equal((await write('/api/matches', { ...game, match_date: '2026-12-13' })).status, 400);
+    assert.equal((await write('/api/matches', game, other)).status, 403);
+    const match = await write('/api/matches', game);
+    assert.equal(match.status, 201);
+    assert.equal(match.json.match.duration_minutes, 20);
+    const matchId = match.json.match.id;
+    assert.equal(match.json.match.stats_summary.players_played, 0);
+    assert.equal((await write(`/api/matches/${matchId}`, {
+      goals_for: 1, goals_against: 0, penalties_for: 4, penalties_against: 3,
+    }, token, 'PATCH')).status, 400);
+    const scored = await write(`/api/matches/${matchId}`, {
+      status: 'completed', goals_for: 1, goals_against: 1, penalties_for: 4, penalties_against: 3,
+    }, token, 'PATCH');
+    assert.equal(scored.status, 200);
+    assert.equal(scored.json.match.penalties_for, 4);
+    const appearances = await write(`/api/matches/${matchId}/appearances`, { entries: [{ player_id: 'player-demo-3', played: true, goals: 0 }] });
+    assert.equal(appearances.status, 200);
+    assert.deepEqual(appearances.json.match.stats_summary.recorded_performance.minutes_played, { total: 0, count: 0 });
+    assert.deepEqual(appearances.json.match.stats_summary.recorded_performance.goals, { total: 0, count: 1 });
+
+    const rating = {
+      player_id: 'player-demo-3', evaluation_date: '2026-12-12', period_label: 'Turnir',
+      technical_rating: 5, tactical_rating: 3, physical_rating: 4, mental_rating: 4,
+    };
+    assert.equal((await write('/api/evaluations', { ...rating, match_id: matchId })).status, 400);
+    const tournamentEvaluation = await write('/api/evaluations', { ...rating, tournament_id: event.id });
+    assert.equal(tournamentEvaluation.status, 201);
+    const evaluation = tournamentEvaluation.json.evaluation;
+    assert.equal(evaluation.overall_rating, 4);
+    assert.equal((await write('/api/evaluations', { ...rating, tournament_id: event.id })).status, 409);
+    assert.equal((await write(`/api/evaluations/${evaluation.id}`, { technical_rating: 1 }, assistant, 'PATCH')).status, 403);
+    const updated = await write(`/api/evaluations/${evaluation.id}`, { technical_rating: 1 }, token, 'PATCH');
+    assert.equal(updated.json.evaluation.id, evaluation.id);
+    assert.equal(updated.json.evaluation.overall_rating, 3);
+
+    const regular = await write('/api/matches', { ...fixture, competition: 'Lokalni kup', competition_type: 'cup', duration_minutes: 50 });
+    assert.equal(regular.status, 201);
+    assert.equal(regular.json.match.competition, 'Lokalni kup');
+    const regularRating = { ...rating, match_id: regular.json.match.id };
+    assert.equal((await write('/api/evaluations', regularRating)).status, 201);
+    assert.equal((await write('/api/evaluations', regularRating)).status, 409);
+  } finally {
+    await ctx.close();
+  }
+});

@@ -1,3 +1,5 @@
+import { competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
+import { RepositoryError } from '../db/repository.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import {
   AbsenceReason,
@@ -49,6 +51,53 @@ const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus))
 const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
 const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
 const VALID_REMARK_CODES = new Set<string>(Object.values(EvaluationRemarkCode));
+
+function isCalendarDate(value: unknown): value is string {
+  if (!isValidDateString(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function matchEventFields(body: Record<string, unknown>, existing?: MatchEventFields): MatchEventFields {
+  const fields: MatchEventFields = {};
+  const tournamentId = existing ? existing.tournament_id : body.tournament_id;
+  if (tournamentId != null && !isNonEmptyString(tournamentId)) throw new RepositoryError(400, 'Invalid tournament');
+  if (!existing && tournamentId) fields.tournament_id = tournamentId;
+  if (body.competition_type !== undefined) {
+    const value = competitionTypes.find((type) => type === body.competition_type);
+    if ((body.competition_type !== null && !value) || (value && tournamentId)) {
+      throw new RepositoryError(400, 'Invalid competition type');
+    }
+    fields.competition_type = value ?? null;
+  }
+  if (body.stage !== undefined || (tournamentId && !existing?.stage)) {
+    const stage = tournamentStages.find((value) => value === body.stage);
+    if (!stage || !tournamentId) throw new RepositoryError(400, 'Invalid tournament stage');
+    fields.stage = stage;
+  }
+  if (body.duration_minutes !== undefined) {
+    const value = body.duration_minutes;
+    if (value !== null && (!isNonNegativeInt(value) || value < 1 || value > 32767)) {
+      throw new RepositoryError(400, 'Invalid match duration');
+    }
+    fields.duration_minutes = value;
+  }
+  if (body.penalties_for !== undefined || body.penalties_against !== undefined) {
+    if (body.penalties_for === null && body.penalties_against === null) {
+      fields.penalties_for = fields.penalties_against = null;
+    } else {
+      const { penalties_for, penalties_against, goals_for, goals_against } = body;
+      if (!tournamentId || !isNonNegativeInt(penalties_for) || !isNonNegativeInt(penalties_against) ||
+        penalties_for > 32767 || penalties_against > 32767 || penalties_for === penalties_against ||
+        !isNonNegativeInt(goals_for) || goals_for !== goals_against) {
+        throw new RepositoryError(400, 'Penalties require a tied score and a decisive shootout');
+      }
+      fields.penalties_for = penalties_for;
+      fields.penalties_against = penalties_against;
+    }
+  }
+  return fields;
+}
 
 function asyncHandler<Req extends Request = Request>(
   fn: (req: Req, res: Response, next: NextFunction) => Promise<unknown>
@@ -1571,7 +1620,12 @@ export function createApiRouter(
       }
 
       const evaluations = await repo.listPlayerEvaluations(player.id, player.school_id);
-      return res.json({ evaluations });
+      const caller = req.auth!.user;
+      const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+        ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : null;
+      return res.json({ evaluations: categories ? evaluations.filter((evaluation) =>
+        (!evaluation.match_id && !evaluation.tournament_id) || categories.has(evaluation.category_id)) : evaluations });
+
     })
   );
 
@@ -1611,7 +1665,11 @@ export function createApiRouter(
       }
 
       const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
-      const history = await repo.getPlayerMatchHistory(player.id, player.school_id, seasonId);
+      const matches = await repo.getPlayerMatchHistory(player.id, player.school_id, seasonId);
+      const caller = req.auth!.user;
+      const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+        ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : null;
+      const history = categories ? matches.filter((item) => !item.tournament_id || categories.has(item.category_id)) : matches;
 
       const playedItems = history.filter((item) => item.played);
       const totalMinutes = playedItems.reduce((acc, item) => acc + item.minutes_played, 0);
@@ -1724,10 +1782,34 @@ export function createApiRouter(
       if (player.school_id !== scopedSchoolId) {
         return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
       }
-      if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
+      const { match_id, tournament_id } = req.body;
+      if ((match_id !== undefined && !isNonEmptyString(match_id)) ||
+        (tournament_id !== undefined && !isNonEmptyString(tournament_id)) || (match_id && tournament_id)) {
+        return res.status(400).json({ error: 'Select one evaluation event' });
+      }
 
-      const category = await repo.getCategoryById(player.category_id);
-      if (!category || category.school_id !== scopedSchoolId) {
+      let categoryId = player.category_id;
+      let eventSeasonId: string | undefined;
+      if (match_id || tournament_id) {
+        const match = match_id ? await repo.getMatchById(match_id) : null;
+        const tournament = tournament_id ? await repo.getTournament(tournament_id) : null;
+        const event = match ?? tournament;
+        if (!event || event.school_id !== scopedSchoolId) return res.sendStatus(403);
+        if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+        if (match?.tournament_id) return res.status(400).json({ error: 'Evaluate the tournament as a whole' });
+        if (event.category_id !== player.category_id) {
+          const scopedRoster = match && await repo.getMatchAppearances(match.id);
+          const belongs = tournament?.player_ids.includes(player.id) ||
+            scopedRoster?.roster.some((item) => item.player_id === player.id && item.appearance);
+          if (!belongs) return res.sendStatus(403);
+        }
+        categoryId = event.category_id;
+        eventSeasonId = event.season_id;
+      } else if (!(await assertCoachCategoryAccess(repo, req, res, categoryId))) return;
+
+      const category = await repo.getCategoryById(categoryId);
+      if (!category || category.school_id !== scopedSchoolId ||
+        (eventSeasonId && category.season_id !== eventSeasonId)) {
         return res.status(404).json({ error: 'Player category not found' });
       }
 
@@ -1740,6 +1822,8 @@ export function createApiRouter(
       );
 
       const evaluation = await repo.createEvaluation({
+        match_id,
+        tournament_id,
         school_id: scopedSchoolId,
         player_id: player.id,
         category_id: category.id,
@@ -1776,7 +1860,7 @@ export function createApiRouter(
       if (!assertResourceBelongsToTenant(req, res, ev.school_id)) return;
 
       const player = await repo.getPlayerById(ev.player_id);
-      const effectiveCategoryId = player?.category_id ?? ev.category_id;
+      const effectiveCategoryId = ev.match_id || ev.tournament_id ? ev.category_id : player?.category_id ?? ev.category_id;
       if (!(await assertCoachCategoryAccess(repo, req, res, effectiveCategoryId))) return;
 
       if (
@@ -1991,6 +2075,61 @@ export function createApiRouter(
   // ---------------------------------------------------------------------------
   // 12. MATCHES & MATCH APPEARANCES (PHASE 3)
   // ---------------------------------------------------------------------------
+  const matchManagers = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH);
+
+  router.get('/tournaments', auth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT) return res.sendStatus(403);
+    const schoolId = await resolveScopedSchoolId(req, res, repo,
+      typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined);
+    if (!schoolId) return;
+    const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, schoolId) : null;
+    return res.json({ tournaments: await repo.listTournaments(schoolId, categories) });
+  }));
+
+  const saveTournament = asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const body = req.body ?? {};
+    const existing = req.params.id ? await repo.getTournament(req.params.id) : null;
+    if (req.params.id && !existing) return res.sendStatus(404);
+    if (existing && !assertResourceBelongsToTenant(req, res, existing.school_id)) return;
+    const schoolId = existing?.school_id ?? await resolveScopedSchoolId(req, res, repo, body.school_id);
+    if (!schoolId) return;
+    const categoryId = existing?.category_id ?? body.category_id;
+    const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
+    if (!category || category.school_id !== schoolId) return res.sendStatus(403);
+    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    const { name, start_date, end_date, participant_count, duration_minutes, placement, player_ids } = body;
+    const status = tournamentStatuses.find((value) => value === body.status);
+    if (!isNonEmptyString(name) || !isCalendarDate(start_date) || !isCalendarDate(end_date) ||
+      start_date > end_date || !isNonNegativeInt(participant_count) || participant_count < 1 || participant_count > 32767 ||
+      !isNonNegativeInt(duration_minutes) || duration_minutes < 1 || duration_minutes > 32767 ||
+      (placement != null && (!isNonNegativeInt(placement) || placement < 1 || placement > participant_count)) ||
+      !status || !Array.isArray(player_ids) || !player_ids.every(isNonEmptyString)) {
+      return res.status(400).json({ error: 'Invalid tournament details' });
+    }
+    if (existing && (existing.start_date !== start_date || existing.end_date !== end_date)) {
+      const matches = await repo.listMatches(schoolId, { assignedCatIds: null, categoryId: category.id });
+      if (matches.some((match) => match.tournament_id === existing.id &&
+        (match.match_date < start_date || match.match_date > end_date))) {
+        return res.status(400).json({ error: 'Tournament dates must include its matches' });
+      }
+    }
+    const ids = [...new Set<string>(player_ids)];
+    const roster = await repo.listPlayers(schoolId, { assignedCatIds: null, categoryId: category.id });
+    const allowed = new Set([...roster.map((player) => player.id), ...(existing?.player_ids ?? [])]);
+    if (ids.some((id) => !allowed.has(id))) return res.status(403).json({ error: 'Player does not belong to the tournament category' });
+    const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+    const tournament: Tournament = {
+      id: existing?.id ?? crypto.randomUUID(), school_id: schoolId, category_id: category.id, season_id: category.season_id,
+      name: name.trim(), organizer: text(body.organizer), location: text(body.location), notes: text(body.notes),
+      start_date, end_date, participant_count, duration_minutes, placement: placement ?? null, status, player_ids: ids,
+    };
+    return res.status(existing ? 200 : 201).json({ tournament: await repo.saveTournament(tournament) });
+  });
+  router.post('/tournaments', auth, matchManagers, saveTournament);
+  router.patch('/tournaments/:id', auth, matchManagers, saveTournament);
+
   router.get(
     '/matches',
     auth,
@@ -2100,7 +2239,21 @@ export function createApiRouter(
       const resolvedGoalsFor = isNonNegativeInt(goals_for) ? goals_for : null;
       const resolvedGoalsAgainst = isNonNegativeInt(goals_against) ? goals_against : null;
 
+      const eventFields = matchEventFields(req.body ?? {});
+      if (eventFields.tournament_id) {
+        const tournament = await repo.getTournament(eventFields.tournament_id);
+        if (!tournament || tournament.school_id !== scopedSchoolId ||
+          tournament.category_id !== category.id || tournament.season_id !== category.season_id) {
+          return res.sendStatus(403);
+        }
+        if (!isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
+          return res.status(400).json({ error: 'Match date is outside the tournament' });
+        }
+        eventFields.duration_minutes ??= tournament.duration_minutes;
+      }
+
       const match = await repo.createMatch({
+        ...eventFields,
         school_id: scopedSchoolId,
         category_id: category.id,
         season_id: category.season_id,
@@ -2146,7 +2299,21 @@ export function createApiRouter(
         notes,
       } = req.body ?? {};
 
+      if (match.tournament_id && isValidDateString(match_date)) {
+        const tournament = await repo.getTournament(match.tournament_id);
+        if (!tournament || !isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
+          return res.status(400).json({ error: 'Match date is outside the tournament' });
+        }
+      }
+      const eventFields = matchEventFields(req.body ?? {}, match);
+      if (match.penalties_for != null && eventFields.penalties_for === undefined &&
+        ((goals_for !== undefined && goals_for !== match.goals_for) ||
+         (goals_against !== undefined && goals_against !== match.goals_against))) {
+        eventFields.penalties_for = eventFields.penalties_against = null;
+      }
+
       const updated = await repo.updateMatch(match.id, {
+        ...eventFields,
         opponent: isNonEmptyString(opponent) ? opponent.trim() : undefined,
         competition: typeof competition === 'string' ? competition.trim() : undefined,
         match_date: isValidDateString(match_date) ? match_date : undefined,
@@ -2196,6 +2363,8 @@ export function createApiRouter(
         return res.status(400).json({ error: 'entries array is required' });
       }
 
+      const eventRoster = await repo.getMatchAppearances(match.id);
+      const allowedPlayers = eventRoster && new Set(eventRoster.roster.map((item) => item.player_id));
       const normalizedEntries: UpsertMatchAppearanceEntry[] = [];
       for (const entry of entries) {
         if (!entry || !isNonEmptyString(entry.player_id) || typeof entry.played !== 'boolean') {
@@ -2208,10 +2377,17 @@ export function createApiRouter(
         if (player.school_id !== match.school_id) {
           return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
         }
+        if (allowedPlayers && !allowedPlayers.has(player.id)) {
+          return res.status(403).json({ error: 'Player does not belong to the match roster' });
+        }
+        if (match.duration_minutes && isNonNegativeInt(entry.minutes_played) &&
+          entry.minutes_played > match.duration_minutes) {
+          return res.status(400).json({ error: 'Minutes exceed match duration' });
+        }
         if (
-          (entry.minutes_played !== undefined && !isNonNegativeInt(entry.minutes_played)) ||
-          (entry.goals !== undefined && !isNonNegativeInt(entry.goals)) ||
-          (entry.assists !== undefined && !isNonNegativeInt(entry.assists)) ||
+          (entry.minutes_played != null && !isNonNegativeInt(entry.minutes_played)) ||
+          (entry.goals != null && !isNonNegativeInt(entry.goals)) ||
+          (entry.assists != null && !isNonNegativeInt(entry.assists)) ||
           (entry.yellow_cards !== undefined && !isNonNegativeInt(entry.yellow_cards)) ||
           (entry.red_cards !== undefined && !isNonNegativeInt(entry.red_cards))
         ) {
@@ -2222,6 +2398,7 @@ export function createApiRouter(
         normalizedEntries.push({
           player_id: entry.player_id,
           played,
+          unknown_stats: played ? (['minutes_played', 'goals', 'assists'] as const).filter((field) => entry[field] == null) : [],
           started: played ? Boolean(entry.started) : false,
           minutes_played: played && isNonNegativeInt(entry.minutes_played) ? entry.minutes_played : 0,
           goals: played && isNonNegativeInt(entry.goals) ? entry.goals : 0,
