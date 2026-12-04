@@ -1,6 +1,8 @@
 import { TrainingEvaluationEditor } from './TrainingEvaluationEditor.tsx';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
-import { ratingChoices } from '../../shared/scoring.ts';
+import { isSportsRating } from '../../shared/scoring.ts';
+import type { TrainingRatingSuggestion } from '../../shared/periodic-evaluation.ts';
+import { eventButton, eventInput } from './MatchEventForms.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -68,6 +70,9 @@ export function TrainingDetailPanel({
 
   const [scoringTab, setScoringTab] = useState<'discipline' | 'evaluations' | null>(null);
   const [training, setTraining] = useState<TrainingSessionWithDetails | null>(null);
+  const [suggestions, setSuggestions] = useState<Record<string, TrainingRatingSuggestion>>({});
+  const [classifiedAbsent, setClassifiedAbsent] = useState<string[]>([]);
+  const [quickSelection, setQuickSelection] = useState<string[]>([]);
   const [roster, setRoster] = useState<AttendanceRosterItem[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftAttendanceEntry>>({});
   const [loading, setLoading] = useState(true);
@@ -98,10 +103,16 @@ export function TrainingDetailPanel({
       const res = await apiRequest<{
         training: TrainingSessionWithDetails;
         roster: AttendanceRosterItem[];
+        suggestions: Record<string, TrainingRatingSuggestion>;
+        classifiedAbsent: string[];
+
       }>(`/api/trainings/${trainingId}/attendance`, {
         token,
         onUnauthorized: clearSession,
       });
+      setSuggestions(res.suggestions ?? {});
+      setClassifiedAbsent(res.classifiedAbsent ?? []);
+      setQuickSelection([]);
       setTraining(res.training);
       setRoster(res.roster);
       hydrateDrafts(res.roster);
@@ -116,8 +127,25 @@ export function TrainingDetailPanel({
     loadDetails();
   }, [loadDetails, refreshKey]);
 
+  async function closeDiscipline() {
+    setScoringTab(null);
+    try {
+      const result = await apiRequest<{ suggestions: Record<string, TrainingRatingSuggestion>; classifiedAbsent: string[] }>(
+        `/api/trainings/${trainingId}/attendance`, { token, onUnauthorized: clearSession },
+      );
+      setSuggestions(result.suggestions);
+      setClassifiedAbsent(result.classifiedAbsent);
+      setQuickSelection((current) => current.filter((id) => !result.classifiedAbsent.includes(id)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t.common.errorGeneric);
+    }
+  }
+
   const updatePlayerDraft = (playerId: string, patch: Partial<DraftAttendanceEntry>) => {
     setSuccessMessage(null);
+    if (patch.status === AttendanceStatus.ABSENT || patch.status === AttendanceStatus.EXCUSED) {
+      setQuickSelection((current) => current.filter((id) => id !== playerId));
+    }
     setDrafts((prev) => {
       const current = prev[playerId] ?? {
         status: null,
@@ -205,21 +233,34 @@ export function TrainingDetailPanel({
     };
   }, [roster, drafts]);
 
-  const handleSave = async (markCompleted: boolean) => {
+  function canGrade(item: AttendanceRosterItem, draft = drafts[item.player_id]) {
+    const status = draft?.status;
+    const present = status === AttendanceStatus.PRESENT || status === AttendanceStatus.LATE;
+    return present && training?.status !== TrainingStatus.CANCELLED &&
+      (!classifiedAbsent.includes(item.player_id) || status !== item.record?.status);
+  }
+
+  const handleSave = async (markCompleted: boolean, selection?: string[]) => {
     if (!training) return;
     const entries = roster
       .map((item) => {
         const d = drafts[item.player_id];
-        if (!d || !d.status) return null;
+        if (!d || !d.status || (selection && (!selection.includes(item.player_id) || !canGrade(item, d)))) return null;
+        const rating = selection ? d.training_rating ?? suggestions[item.player_id]?.rating : d.training_rating;
         return {
           player_id: item.player_id,
           status: d.status,
           absence_reason: d.absence_reason,
-          training_rating: d.training_rating === item.record?.training_rating ? undefined : d.training_rating,
+          training_rating: rating === item.record?.training_rating ? undefined : rating,
           notes: d.notes,
         };
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+    if (entries.some((entry) => entry.training_rating != null && !isSportsRating(entry.training_rating))) {
+      setError(t.matchEvents.evaluationHint);
+      return;
+    }
 
     if (entries.length === 0) return;
 
@@ -242,7 +283,22 @@ export function TrainingDetailPanel({
 
       setTraining(res.training);
       setRoster(res.roster);
-      hydrateDrafts(res.roster);
+      if (selection) {
+        const savedIds = new Set(entries.map((entry) => entry.player_id));
+        setDrafts((current) => {
+          const updated = { ...current };
+          for (const item of res.roster) {
+            if (!savedIds.has(item.player_id) || !item.record) continue;
+            const { status, absence_reason, training_rating, notes } = item.record;
+            updated[item.player_id] = { status, absence_reason, training_rating, notes };
+          }
+          return updated;
+        });
+      } else {
+        hydrateDrafts(res.roster);
+      }
+      setQuickSelection([]);
+
       setSuccessMessage(t.attendance.savedSuccess);
       onTrainingUpdated?.(res.training);
     } catch (err) {
@@ -418,7 +474,7 @@ export function TrainingDetailPanel({
           <button type="button" className="min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm" onClick={() => setScoringTab('discipline')}>{t.scoring.attendance}</button>
           <button type="button" className="min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm" onClick={() => setScoringTab('evaluations')}>{t.matchEvents.evaluations}</button>
         </div>
-        {scoringTab === 'discipline' && <EventDisciplinePanel key={training.id} type="training" eventId={training.id} onClose={() => setScoringTab(null)} />}
+        {scoringTab === 'discipline' && <EventDisciplinePanel key={training.id} type="training" eventId={training.id} onClose={closeDiscipline} />}
         {scoringTab === 'evaluations' && <TrainingEvaluationEditor key={training.id} training={training}
           onClose={() => setScoringTab(null)} />}
       </>}
@@ -545,12 +601,15 @@ export function TrainingDetailPanel({
                 training_rating: null,
                 notes: '',
               };
-              const isParticipated =
-                draft.status === AttendanceStatus.PRESENT ||
-                draft.status === AttendanceStatus.LATE;
+              const isParticipated = canGrade(item, draft);
               const needsReason =
                 draft.status === AttendanceStatus.ABSENT ||
                 draft.status === AttendanceStatus.EXCUSED;
+              const suggestion = suggestions[item.player_id];
+              const isSelectedForRating = quickSelection.includes(item.player_id);
+              const isSaved = item.record?.training_rating != null && item.record.training_rating === draft.training_rating;
+              const changeRating = (rating: number | null) => updatePlayerDraft(item.player_id, { training_rating: rating });
+              const reference = draft.training_rating ?? suggestion?.rating ?? 6;
               const showDetailsRow =
                 draft.status !== null || Boolean(draft.notes) || draft.training_rating !== null;
 
@@ -595,40 +654,37 @@ export function TrainingDetailPanel({
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
                       {isParticipated && (
                         <div>
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <label className="block text-[11px] font-medium text-slate-600">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="text-xs font-medium text-slate-700" htmlFor={`quick-rating-${item.player_id}`}>
                               {t.attendance.trainingRating}
                             </label>
-                            <span className="text-[11px] font-medium text-slate-500">
-                              {draft.training_rating !== null
-                                ? `${draft.training_rating}/10`
-                                : t.attendance.notRated}
-                            </span>
+                            <span className="text-xs text-slate-600">{isSaved ? t.periodic.savedRating :
+                              draft.training_rating !== null ? t.periodic.pendingRating : t.attendance.notRated}</span>
                           </div>
-                          <div className="grid grid-cols-5 gap-1.5">
-                            {ratingChoices.map((score) => {
-                              const isSelected = draft.training_rating === score;
-                              return (
-                                <button
-                                  key={score}
-                                  type="button"
-                                  disabled={!canRecord}
-                                  onClick={() =>
-                                    updatePlayerDraft(item.player_id, {
-                                      training_rating: isSelected ? null : score,
-                                    })
-                                  }
-                                  className={`min-h-[44px] rounded-lg text-sm font-bold font-mono tabular-nums transition-colors cursor-pointer disabled:opacity-60 ${
-                                    isSelected
-                                      ? 'bg-[#0B1D39] text-white border border-[#0B1D39]'
-                                      : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  {score}
-                                </button>
-                              );
-                            })}
+                          <div className="mt-1 grid max-w-64 grid-cols-[44px_minmax(0,1fr)_44px] gap-1">
+                            <button type="button" className={eventButton} disabled={!canRecord || reference <= 1}
+                              aria-label={`− ${item.first_name} ${item.last_name}`} onClick={() => changeRating(Math.ceil(reference) - 1)}>−</button>
+                            <input id={`quick-rating-${item.player_id}`} className={`${eventInput} text-center`} type="number"
+                              inputMode="numeric" min={1} max={10} step={1} disabled={!canRecord} value={draft.training_rating ?? ''}
+                              placeholder={suggestion ? String(suggestion.rating) : undefined}
+                              onChange={(e) => changeRating(e.target.value === '' ? null : e.target.valueAsNumber)} />
+                            <button type="button" className={eventButton} disabled={!canRecord || reference >= 10}
+                              aria-label={`+ ${item.first_name} ${item.last_name}`} onClick={() => changeRating(Math.floor(reference) + 1)}>+</button>
                           </div>
+                          {!isSaved && suggestion && <p className="mt-1 text-xs text-slate-600">
+                            {t.periodic.suggestion} {suggestion.rating}/10 · {t.periodic.suggestionSources[suggestion.source]}
+                            {!suggestion.hasBaseline && ` · ${t.periodic.noPriorBaseline}`}
+                          </p>}
+                          {canRecord && <div className="mt-1 flex flex-wrap items-center gap-2">
+                            {suggestion && !isSaved && <button className={eventButton} type="button"
+                              onClick={() => changeRating(suggestion.rating)}>{t.periodic.useSuggestion}</button>}
+                            {!isSaved && (suggestion || isSportsRating(draft.training_rating)) && <label className="flex min-h-[44px] items-center gap-2 text-sm">
+                              <input type="checkbox" checked={isSelectedForRating} disabled={saving}
+                                onChange={(e) => setQuickSelection((current) => e.target.checked
+                                  ? [...current, item.player_id] : current.filter((id) => id !== item.player_id))} />
+                              {t.semester.select}
+                            </label>}
+                          </div>}
                         </div>
                       )}
 
@@ -703,6 +759,13 @@ export function TrainingDetailPanel({
       )}
 
       {/* In-app Delete Confirmation Modal (no window.confirm) */}
+      {canRecord && quickSelection.some((id) => roster.some((item) => item.player_id === id && canGrade(item))) &&
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={eventButton} disabled={saving} onClick={() => handleSave(false, quickSelection)}>
+            {t.semester.confirmSelected} ({roster.filter((item) => quickSelection.includes(item.player_id) && canGrade(item)).length})
+          </button>
+          <button type="button" className={eventButton} onClick={() => setQuickSelection([])}>{t.common.cancel}</button>
+        </div>}
       {deleteConfirmOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">

@@ -1,3 +1,4 @@
+import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import type { EventDiscipline, ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { EvaluationEventFields, MatchEventFields, Tournament } from '../../shared/match-events.ts';
@@ -235,6 +236,13 @@ export interface UpsertAttendanceInput {
   mark_completed: boolean;
 }
 
+export interface PeriodicAssessmentFilters {
+  seasonId?: string;
+  semesterKind?: SemesterKind;
+  categoryId?: string;
+  playerIds?: string[];
+}
+
 export interface CreateEvaluationInput extends EvaluationEventFields {
   school_id: string;
   player_id: string;
@@ -391,6 +399,10 @@ export interface AcademyRepository {
   updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null>;
 
   // Seasons
+  getEvaluationFrequency(schoolId: string, categoryId: string): Promise<EvaluationFrequency>;
+  saveEvaluationFrequency(schoolId: string, categoryId: string, seasonId: string, frequency: EvaluationFrequency): Promise<void>;
+  listPeriodicAssessments(schoolId: string, filters: PeriodicAssessmentFilters): Promise<PeriodicAssessment[]>;
+  createPeriodicAssessment(assessment: PeriodicAssessment): Promise<PeriodicAssessment>;
   listSemesters(schoolId: string, seasonId: string): Promise<SeasonSemester[]>;
   saveSemester(semester: SeasonSemester): Promise<SeasonSemester>;
   listSemesterBaselines(schoolId: string, filters: { seasonId?: string; playerId?: string; kind?: SemesterKind }): Promise<SemesterBaseline[]>;

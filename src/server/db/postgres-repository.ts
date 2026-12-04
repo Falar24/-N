@@ -1,3 +1,5 @@
+import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
+import type { PeriodicAssessmentFilters } from './repository.ts';
 import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
@@ -1189,6 +1191,55 @@ export class PostgresRepository implements AcademyRepository {
     } catch (err) {
       translatePgError(err);
     }
+  }
+
+  public async getEvaluationFrequency(schoolId: string, categoryId: string): Promise<EvaluationFrequency> {
+    const result = await this.pool.query(
+      'SELECT frequency FROM public.category_evaluation_frequency WHERE school_id = $1 AND category_id = $2', [schoolId, categoryId]);
+    return result.rows[0]?.frequency ?? 'monthly';
+  }
+
+  public async saveEvaluationFrequency(schoolId: string, categoryId: string, seasonId: string, frequency: EvaluationFrequency) {
+    await this.pool.query(
+      `INSERT INTO public.category_evaluation_frequency (school_id, category_id, season_id, frequency) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (school_id, category_id) DO UPDATE SET frequency = EXCLUDED.frequency`,
+      [schoolId, categoryId, seasonId, frequency]);
+  }
+
+  private mapPeriodicAssessment(row: Record<string, unknown>): PeriodicAssessment {
+    return {
+      ...row,
+      period_start: toDateStr(row.period_start), period_end: toDateStr(row.period_end),
+      evaluation_date: toDateStr(row.evaluation_date), created_at: toIso(row.created_at), overall_rating: Number(row.overall_rating),
+    } as PeriodicAssessment;
+  }
+
+  public async listPeriodicAssessments(schoolId: string, filters: PeriodicAssessmentFilters) {
+    const result = await this.pool.query(
+      `SELECT * FROM public.periodic_player_evaluations WHERE school_id = $1
+       AND ($2::uuid IS NULL OR season_id = $2) AND ($3::text IS NULL OR semester_kind = $3)
+       AND ($4::uuid IS NULL OR category_id = $4) AND ($5::uuid[] IS NULL OR player_id = ANY($5))
+       ORDER BY evaluation_date DESC, created_at DESC, id DESC`,
+      [schoolId, filters.seasonId ?? null, filters.semesterKind ?? null, filters.categoryId ?? null, filters.playerIds ?? null]);
+    return result.rows.map((row) => this.mapPeriodicAssessment(row));
+  }
+
+  public async createPeriodicAssessment(item: PeriodicAssessment) {
+    const result = await this.pool.query(
+      `INSERT INTO public.periodic_player_evaluations (
+        id, school_id, season_id, category_id, semester_kind, kind, player_id, evaluator_user_id,
+        period_start, period_end, evaluation_date, technical_rating, tactical_rating, physical_rating, mental_rating, notes, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      ON CONFLICT DO NOTHING RETURNING *`,
+      [item.id, item.school_id, item.season_id, item.category_id, item.semester_kind, item.kind, item.player_id,
+        item.evaluator_user_id, item.period_start, item.period_end, item.evaluation_date, item.technical_rating,
+        item.tactical_rating, item.physical_rating, item.mental_rating, item.notes, item.created_at]
+    ).catch((error: { code?: string; message?: string }) => {
+      if (error.code === '23514') throw new RepositoryError(400, error.message ?? 'Invalid assessment');
+      throw error;
+    });
+    if (!result.rows[0]) throw new RepositoryError(409, 'This player already has a confirmed evaluation for the period');
+    return this.mapPeriodicAssessment(result.rows[0]);
   }
 
   public async listSemesters(schoolId: string, seasonId: string): Promise<SeasonSemester[]> {

@@ -1,3 +1,5 @@
+import { abilityMean, type EvaluationFrequency, type PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
+import type { PeriodicAssessmentFilters } from './repository.ts';
 import { pickAbilityRatings, rangesOverlap, semesterOnDate, type BaselineCorrection, type SeasonSemester, type SemesterBaseline, type SemesterKind } from '../../shared/semester.ts';
 import { normalizeEvaluation, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { Tournament } from '../../shared/match-events.ts';
@@ -526,6 +528,38 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.toPublicUser(targetUser);
   }
 
+  public async getEvaluationFrequency(schoolId: string, categoryId: string) {
+    return this.store.evaluationFrequencies.get(`${schoolId}:${categoryId}`) ?? 'monthly';
+  }
+
+  public async saveEvaluationFrequency(schoolId: string, categoryId: string, seasonId: string, frequency: EvaluationFrequency) {
+    const category = this.store.categories.get(categoryId);
+    if (!category || category.school_id !== schoolId || category.season_id !== seasonId) {
+      throw new RepositoryError(403, 'Invalid category scope');
+    }
+    this.store.evaluationFrequencies.set(`${schoolId}:${categoryId}`, frequency);
+  }
+
+  public async listPeriodicAssessments(schoolId: string, filters: PeriodicAssessmentFilters) {
+    const players = filters.playerIds && new Set(filters.playerIds);
+    return [...this.store.periodicAssessments.values()].filter((item) => item.school_id === schoolId &&
+      (!filters.seasonId || item.season_id === filters.seasonId) &&
+      (!filters.semesterKind || item.semester_kind === filters.semesterKind) &&
+      (!filters.categoryId || item.category_id === filters.categoryId) &&
+      (!players || players.has(item.player_id)));
+  }
+
+  public async createPeriodicAssessment(assessment: PeriodicAssessment) {
+    const duplicate = [...this.store.periodicAssessments.values()].some((item) => item.school_id === assessment.school_id &&
+      item.season_id === assessment.season_id && item.semester_kind === assessment.semester_kind &&
+      item.player_id === assessment.player_id && item.kind === assessment.kind &&
+      (item.kind === 'final' || (item.kind === 'periodic' && item.period_start === assessment.period_start && item.period_end === assessment.period_end)));
+    if (duplicate) throw new RepositoryError(409, 'This player already has a confirmed evaluation for the period');
+    const stored = { ...assessment, overall_rating: abilityMean(assessment) };
+    this.store.periodicAssessments.set(stored.id, stored);
+    return stored;
+  }
+
   public async listSemesters(schoolId: string, seasonId: string) {
     return [...this.store.semesters.values()].filter((semester) => semester.school_id === schoolId && semester.season_id === seasonId);
   }
@@ -546,6 +580,10 @@ export class InMemoryRepository implements AcademyRepository {
     if ([...this.store.semesterBaselines.values()].some((baseline) =>
       baseline.school_id === semester.school_id && baseline.season_id === semester.season_id && baseline.kind === semester.kind)) {
       throw new RepositoryError(409, 'Semester has confirmed baselines');
+    }
+    if ([...this.store.periodicAssessments.values()].some((item) =>
+      item.school_id === semester.school_id && item.season_id === semester.season_id && item.semester_kind === semester.kind)) {
+      throw new RepositoryError(409, 'Half-season has confirmed assessments');
     }
     this.store.semesters.set(key, semester);
     return semester;

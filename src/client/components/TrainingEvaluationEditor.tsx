@@ -1,3 +1,4 @@
+import { defaultBaselineRatings } from '../../shared/periodic-evaluation.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { abilityFields, computeSportsScores } from '../../shared/scoring.ts';
 import { pickAbilityRatings, type AbilityRatings, type SemesterBaseline, type TrainingEvaluationEditor as EditorData } from '../../shared/semester.ts';
@@ -14,9 +15,9 @@ interface EvaluationDraft {
 
 type EditorPlayer = EditorData['players'][number];
 
-function initialDraft(player: EditorPlayer): EvaluationDraft {
+function initialDraft(player: EditorPlayer, hasSemester: boolean): EvaluationDraft {
   const values = player.evaluation ?? player.baseline;
-  return { ratings: values ? pickAbilityRatings(values) : {}, notes: player.evaluation?.notes ?? '' };
+  return { ratings: values ? pickAbilityRatings(values) : hasSemester && player.present ? { ...defaultBaselineRatings } : {}, notes: player.evaluation?.notes ?? '' };
 }
 
 export function TrainingEvaluationEditor({ training, onClose }: {
@@ -42,7 +43,7 @@ export function TrainingEvaluationEditor({ training, onClose }: {
 
   const formatScore = (score: number | null | undefined) => score == null ? '—' :
     new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(score);
-  const draftFor = (player: EditorPlayer) => drafts[player.id] ?? initialDraft(player);
+  const draftFor = (player: EditorPlayer) => drafts[player.id] ?? initialDraft(player, Boolean(data?.semester));
   function canSave(player: EditorPlayer) {
     const draft = draftFor(player);
     const changed = !player.evaluation || draft.notes !== player.evaluation.notes ||
@@ -133,6 +134,8 @@ export function TrainingEvaluationEditor({ training, onClose }: {
             </label>
           </div>
           {!player.present && <p className="text-sm text-slate-600">{t.semester.attendanceRequired}</p>}
+          {player.present && data.semester && !baseline && !evaluation &&
+            <p className="text-sm text-slate-600">{t.periodic.initialProposal}</p>}
           {baseline && <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
             {abilityFields.map((field) => {
               const rating = draft.ratings[field];
