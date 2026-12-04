@@ -1,3 +1,5 @@
+import type { AnalyticsScope } from '../../shared/analytics.ts';
+import { analyticsCategories, buildAnalyticsOverview } from '../analytics.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { PeriodicAssessmentFilters } from './repository.ts';
 import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
@@ -19,9 +21,7 @@ import {
   ReportType,
   TrainingStatus,
   UserRole,
-  type AnalyticsCategoryBreakdown,
   type AnalyticsOverview,
-  type AnalyticsTopContributor,
   type AttendanceRecord,
   type AttendanceRosterItem,
   type Category,
@@ -225,6 +225,12 @@ function mapTraining(row: Record<string, unknown>): TrainingSession {
 }
 
 function mapAttendance(row: Record<string, unknown>): AttendanceRecord {
+  const record = rawAttendance(row);
+  const { rating_scale, ...attendance } = record;
+  return { ...attendance, training_rating: record.training_rating === null ? null : normalizedScore(record.training_rating, rating_scale) };
+}
+
+function rawAttendance(row: Record<string, unknown>): AttendanceRecord {
   return {
     id: String(row.id),
     school_id: String(row.school_id),
@@ -234,10 +240,8 @@ function mapAttendance(row: Record<string, unknown>): AttendanceRecord {
     season_id: String(row.season_id),
     status: row.status as AttendanceStatus,
     absence_reason: row.absence_reason as AbsenceReason,
-    training_rating:
-      row.training_rating === null || row.training_rating === undefined
-        ? null
-        : normalizedScore(Number(row.training_rating), Number(row.rating_scale) === 10 ? 10 : 5),
+    rating_scale: Number(row.rating_scale) === 10 ? 10 : 5,
+    training_rating: row.training_rating == null ? null : Number(row.training_rating),
     notes: String(row.notes ?? ''),
     recorded_by_user_id: String(row.recorded_by_user_id),
     created_at: toIso(row.created_at),
@@ -3416,327 +3420,52 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
-  public async getAnalyticsOverview(
-    schoolId: string,
-    opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
-  ): Promise<AnalyticsOverview> {
-    const { assignedCatIds, seasonId, categoryId } = opts;
-    const [seasonsRes, catsRes, playersRes, trRes, attRes, matchRes, appRes, evalRes, planRes] =
-      await Promise.all([
-        this.pool.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.training_sessions WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.attendance_records WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.matches WHERE school_id = $1', [schoolId]),
-        this.pool.query(
-          'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
-          [schoolId]
-        ),
-        this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId]),
-        this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId]),
-      ]);
-
-    const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
-    const allCategories = catsRes.rows.map(mapCategory);
-    const allPlayers = playersRes.rows.map(mapPlayer);
-    const playerMap = new Map(allPlayers.map((p) => [p.id, p]));
-    const catMap = new Map(allCategories.map((c) => [c.id, c]));
-    const allEvals = evalRes.rows.map(mapEvaluation);
-
-    const scopedCategories = allCategories.filter((c) => {
-      if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
-      if (seasonId && c.season_id !== seasonId) return false;
-      if (categoryId && c.id !== categoryId) return false;
-      return true;
-    });
-    const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
-
-    const scopedPlayers = allPlayers.filter((p) => scopedCatIds.has(p.category_id));
-    const scopedTrainings = trRes.rows
-      .map(mapTraining)
-      .filter((tr) => scopedCatIds.has(tr.category_id) && (!seasonId || tr.season_id === seasonId));
-    const scopedAttendance = attRes.rows
-      .map(mapAttendance)
-      .filter((a) => scopedCatIds.has(a.category_id) && (!seasonId || a.season_id === seasonId));
-    const scopedMatches = matchRes.rows
-      .map(mapMatch)
-      .filter((m) => scopedCatIds.has(m.category_id) && (!seasonId || m.season_id === seasonId));
-    const scopedEvaluations = allEvals.filter(
-      (ev) => scopedCatIds.has(ev.category_id) && (!seasonId || ev.season_id === seasonId)
+  public async getAnalyticsOverview(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsOverview> {
+    const [seasons, categoryRows] = await Promise.all([
+      this.listSeasons(schoolId),
+      this.pool.query(
+        'SELECT * FROM public.categories WHERE school_id = $1 AND ($2::uuid[] IS NULL OR id = ANY($2))',
+        [schoolId, scope.assignedCatIds ? [...scope.assignedCatIds] : null]
+      ),
+    ]);
+    const categories = analyticsCategories(categoryRows.rows.map(mapCategory), schoolId, scope);
+    const categoryIds = categories.map((item) => item.id);
+    const seasonIds = [...new Set(categories.map((item) => item.season_id))];
+    const scopedRows = (table: string) => this.pool.query(
+      `SELECT * FROM public.${table} WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])`,
+      [schoolId, categoryIds, seasonIds]
     );
-    const scopedPlans = planRes.rows
-      .map(mapDevelopmentPlan)
-      .filter((dp) => scopedCatIds.has(dp.category_id) && (!seasonId || dp.season_id === seasonId));
-
-    const presentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.PRESENT).length;
-    const lateCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.LATE).length;
-    const excusedCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.EXCUSED).length;
-    const absentCount = scopedAttendance.filter((a) => a.status === AttendanceStatus.ABSENT).length;
-    const attendanceRate =
-      scopedAttendance.length > 0
-        ? Math.round(((presentCount + lateCount) / scopedAttendance.length) * 100)
-        : null;
-    const ratedAttendance = scopedAttendance.filter((a) => a.training_rating !== null);
-    const round1 = (val: number) => Number(val.toFixed(2));
-    const avgAttendanceTrainingRating =
-      ratedAttendance.length > 0
-        ? round1(
-            ratedAttendance.reduce((s, a) => s + (a.training_rating ?? 0), 0) / ratedAttendance.length
-          )
-        : null;
-
-    const reasons: Record<AbsenceReason, number> = {
-      [AbsenceReason.NONE]: 0,
-      [AbsenceReason.ILLNESS]: 0,
-      [AbsenceReason.INJURY]: 0,
-      [AbsenceReason.SCHOOL_OBLIGATIONS]: 0,
-      [AbsenceReason.FAMILY]: 0,
-      [AbsenceReason.OTHER]: 0,
-    };
-    for (const rec of scopedAttendance) {
-      reasons[rec.absence_reason] = (reasons[rec.absence_reason] ?? 0) + 1;
-    }
-
-    const completedMatches = scopedMatches.filter((m) => m.status === MatchStatus.COMPLETED);
-    let wins = 0;
-    let draws = 0;
-    let losses = 0;
-    let goalsFor = 0;
-    let goalsAgainst = 0;
-    for (const m of completedMatches) {
-      if (m.goals_for !== null && m.goals_against !== null) {
-        goalsFor += m.goals_for;
-        goalsAgainst += m.goals_against;
-        if (m.goals_for > m.goals_against) wins += 1;
-        else if (m.goals_for === m.goals_against) draws += 1;
-        else losses += 1;
-      }
-    }
-
-    const evalCount = scopedEvaluations.length;
-    const evalAvg =
-      evalCount > 0
-        ? {
-            technical: round1(scopedEvaluations.reduce((s, e) => s + e.technical_rating, 0) / evalCount),
-            tactical: round1(scopedEvaluations.reduce((s, e) => s + e.tactical_rating, 0) / evalCount),
-            physical: round1(scopedEvaluations.reduce((s, e) => s + e.physical_rating, 0) / evalCount),
-            mental: round1(scopedEvaluations.reduce((s, e) => s + e.mental_rating, 0) / evalCount),
-            overall: round1(scopedEvaluations.reduce((s, e) => s + e.overall_rating, 0) / evalCount),
-          }
-        : { technical: null, tactical: null, physical: null, mental: null, overall: null };
-
-    const remarksByCode: Record<EvaluationRemarkCode, number> = {
-      [EvaluationRemarkCode.WORK_ETHIC]: 0,
-      [EvaluationRemarkCode.TEAM_PLAY]: 0,
-      [EvaluationRemarkCode.DISCIPLINE_FOCUS]: 0,
-      [EvaluationRemarkCode.GAME_IMPACT]: 0,
-      [EvaluationRemarkCode.LACK_OF_FOCUS]: 0,
-      [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: 0,
-      [EvaluationRemarkCode.EFFORT_DROP]: 0,
-      [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: 0,
-    };
-    let totalPositiveRemarks = 0;
-    let totalNegativeRemarks = 0;
-    let totalAdjustmentSum = 0;
-    for (const ev of scopedEvaluations) {
-      totalAdjustmentSum += ev.comment_adjustment;
-      for (const code of ev.remark_tags) {
-        remarksByCode[code] = (remarksByCode[code] ?? 0) + 1;
-        if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-          totalPositiveRemarks += 1;
-        } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-          totalNegativeRemarks += 1;
-        }
-      }
-    }
-    const netAdjustmentAvg = evalCount > 0 ? round1(totalAdjustmentSum / evalCount) : null;
-
-    const activePlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length;
-    const achievedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length;
-    const pausedPlans = scopedPlans.filter((p) => p.status === DevelopmentPlanStatus.PAUSED).length;
-    const planCompletionRate =
-      scopedPlans.length > 0 ? Math.round((achievedPlans / scopedPlans.length) * 100) : null;
-
-    const categoryBreakdown: AnalyticsCategoryBreakdown[] = scopedCategories
-      .map((cat) => {
-        const season = seasonMap.get(cat.season_id);
-        const catPlayers = scopedPlayers.filter((p) => p.category_id === cat.id);
-        const catTrainings = scopedTrainings.filter((tr) => tr.category_id === cat.id);
-        const catAtt = scopedAttendance.filter((a) => a.category_id === cat.id);
-        const catAttPresent = catAtt.filter(
-          (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
-        ).length;
-        const catRatedAtt = catAtt.filter((a) => a.training_rating !== null);
-        const catMatches = scopedMatches.filter((m) => m.category_id === cat.id);
-        const catCompletedMatches = catMatches.filter((m) => m.status === MatchStatus.COMPLETED);
-        let cWins = 0;
-        let cDraws = 0;
-        let cLosses = 0;
-        let cGoalsFor = 0;
-        let cGoalsAgainst = 0;
-        for (const m of catCompletedMatches) {
-          if (m.goals_for !== null && m.goals_against !== null) {
-            cGoalsFor += m.goals_for;
-            cGoalsAgainst += m.goals_against;
-            if (m.goals_for > m.goals_against) cWins += 1;
-            else if (m.goals_for === m.goals_against) cDraws += 1;
-            else cLosses += 1;
-          }
-        }
-        const catEvals = scopedEvaluations.filter((e) => e.category_id === cat.id);
-        let catPositive = 0;
-        let catNegative = 0;
-        for (const ev of catEvals) {
-          for (const code of ev.remark_tags) {
-            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-              catPositive += 1;
-            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-              catNegative += 1;
-            }
-          }
-        }
-        const catPlans = scopedPlans.filter((p) => p.category_id === cat.id);
-        return {
-          category_id: cat.id,
-          category_name: cat.name,
-          age_group: cat.age_group,
-          season_id: cat.season_id,
-          season_name: season?.name ?? '',
-          player_count: catPlayers.length,
-          training_count: catTrainings.length,
-          completed_training_count: catTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
-            .length,
-          attendance_rate: catAtt.length > 0 ? Math.round((catAttPresent / catAtt.length) * 100) : null,
-          avg_training_rating:
-            catRatedAtt.length > 0
-              ? round1(catRatedAtt.reduce((s, a) => s + (a.training_rating ?? 0), 0) / catRatedAtt.length)
-              : null,
-          match_count: catMatches.length,
-          completed_match_count: catCompletedMatches.length,
-          wins: cWins,
-          draws: cDraws,
-          losses: cLosses,
-          goals_for: cGoalsFor,
-          goals_against: cGoalsAgainst,
-          evaluation_count: catEvals.length,
-          avg_overall_rating:
-            catEvals.length > 0
-              ? round1(catEvals.reduce((s, e) => s + e.overall_rating, 0) / catEvals.length)
-              : null,
-          positive_remarks_count: catPositive,
-          negative_remarks_count: catNegative,
-          active_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACTIVE).length,
-          achieved_plans_count: catPlans.filter((p) => p.status === DevelopmentPlanStatus.ACHIEVED).length,
-        };
-      })
-      .sort((a, b) => b.season_name.localeCompare(a.season_name) || a.category_name.localeCompare(b.category_name));
-
-    const scopedMatchAppearances = appRes.rows
-      .map(mapMatchAppearance)
-      .filter((app) => scopedCatIds.has(app.category_id) && (!seasonId || app.season_id === seasonId));
-
-    const contribMap = new Map<
-      string,
-      { appearances: number; minutes_played: number; goals: number; assists: number }
-    >();
-    for (const app of scopedMatchAppearances) {
-      const current = contribMap.get(app.player_id) ?? {
-        appearances: 0,
-        minutes_played: 0,
-        goals: 0,
-        assists: 0,
-      };
-      current.appearances += 1;
-      current.minutes_played += app.minutes_played;
-      current.goals += app.goals;
-      current.assists += app.assists;
-      contribMap.set(app.player_id, current);
-    }
-
-    const latestEvalByPlayer = new Map<string, PlayerEvaluation>();
-    for (const ev of [...allEvals].sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))) {
-      if (!latestEvalByPlayer.has(ev.player_id)) {
-        latestEvalByPlayer.set(ev.player_id, ev);
-      }
-    }
-
-    const topContributors: AnalyticsTopContributor[] = Array.from(contribMap.entries())
-      .map(([playerId, stats]) => {
-        const player = playerMap.get(playerId);
-        if (!player) return null;
-        const cat = catMap.get(player.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const latestEval = latestEvalByPlayer.get(player.id);
-        return {
-          player_id: player.id,
-          first_name: player.first_name,
-          last_name: player.last_name,
-          category_name: cat?.name ?? '',
-          season_name: season?.name ?? '',
-          position: player.position,
-          appearances: stats.appearances,
-          minutes_played: stats.minutes_played,
-          goals: stats.goals,
-          assists: stats.assists,
-          latest_overall_rating: latestEval ? latestEval.overall_rating : null,
-        };
-      })
-      .filter((item): item is AnalyticsTopContributor => item !== null)
-      .sort(
-        (a, b) =>
-          b.goals + b.assists - (a.goals + a.assists) ||
-          b.minutes_played - a.minutes_played ||
-          b.appearances - a.appearances
-      )
-      .slice(0, 10);
-
-    return {
-      scope_season_id: seasonId ?? null,
-      scope_category_id: categoryId ?? null,
-      summary: {
-        active_players: scopedPlayers.filter((p) => p.status === PlayerStatus.ACTIVE).length,
-        total_players: scopedPlayers.length,
-        training_count: scopedTrainings.length,
-        completed_training_count: scopedTrainings.filter((t) => t.status === TrainingStatus.COMPLETED)
-          .length,
-        attendance_rate: attendanceRate,
-        match_count: scopedMatches.length,
-        completed_match_count: completedMatches.length,
-        wins,
-        draws,
-        losses,
-        goals_for: goalsFor,
-        goals_against: goalsAgainst,
-        evaluation_count: evalCount,
-        avg_overall_rating: evalAvg.overall,
-        positive_remarks_count: totalPositiveRemarks,
-        negative_remarks_count: totalNegativeRemarks,
-        active_plans_count: activePlans,
-        achieved_plans_count: achievedPlans,
-        paused_plans_count: pausedPlans,
-        plan_completion_rate: planCompletionRate,
-      },
-      evaluation_averages: evalAvg,
-      remarks_summary: {
-        total_positive: totalPositiveRemarks,
-        total_negative: totalNegativeRemarks,
-        net_adjustment_avg: netAdjustmentAvg,
-        by_code: remarksByCode,
-      },
-      attendance_breakdown: {
-        total_records: scopedAttendance.length,
-        present: presentCount,
-        late: lateCount,
-        excused: excusedCount,
-        absent: absentCount,
-        rated_records: ratedAttendance.length,
-        avg_training_rating: avgAttendanceTrainingRating,
-        reasons,
-      },
-      category_breakdown: categoryBreakdown,
-      top_contributors: topContributors,
-    };
+    const [history, trainings, attendance, matches, appearances, evaluations, plans, discipline, baselines, periodic, tournaments, semesters, rules] =
+      await Promise.all([
+        scopedRows('player_category_history'), scopedRows('training_sessions'), scopedRows('attendance_records'),
+        scopedRows('matches'), scopedRows('match_appearances'), scopedRows('player_evaluations'),
+        scopedRows('development_plans'), scopedRows('event_discipline'), scopedRows('semester_baselines'),
+        scopedRows('periodic_player_evaluations'), this.listTournaments(schoolId, new Set(categoryIds)),
+        this.pool.query('SELECT * FROM public.season_semesters WHERE school_id = $1 AND season_id = ANY($2::uuid[])',
+          [schoolId, seasonIds]),
+        this.listScoringRules(schoolId),
+      ]);
+    const playerIds = [...new Set([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
+      .flatMap(({ rows }) => rows.map((row) => String(row.player_id))))];
+    const players = await this.pool.query(
+      'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
+      [schoolId, categoryIds, playerIds]
+    );
+    return buildAnalyticsOverview(schoolId, scope, {
+      seasons, categories, players: players.rows.map(mapPlayer),
+      history: history.rows.map((row) => ({
+        school_id: String(row.school_id), season_id: String(row.season_id), category_id: String(row.category_id),
+        player_id: String(row.player_id), valid_from: toDateStr(row.valid_from), valid_to: row.valid_to ? toDateStr(row.valid_to) : null,
+      })),
+      trainings: trainings.rows.map(mapTraining), attendance: attendance.rows.map(rawAttendance),
+      matches: matches.rows.map(mapMatch), appearances: appearances.rows.map(mapMatchAppearance),
+      evaluations: evaluations.rows.map(rawEvaluation), plans: plans.rows.map(mapDevelopmentPlan),
+      tournaments,
+      semesters: semesters.rows.map((row) => ({ ...row, start_date: toDateStr(row.start_date), end_date: toDateStr(row.end_date) } as SeasonSemester)),
+      baselines: baselines.rows.map((row) => this.mapSemesterBaseline(row)),
+      periodic: periodic.rows.map((row) => this.mapPeriodicAssessment(row)),
+      rules, discipline: discipline.rows.map((row) => this.mapDiscipline(row)),
+    });
   }
 
   public async buildReportPreview(

@@ -48,3 +48,12 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 
 ## Organizacija rada
 Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordinaciju. GitHub je izvor istine. Razvojne grane i pregled prije mergea; `develop` je opcionalan i još nije potvrđen. Pravila u AGENTS.md.
+
+
+## Analitika
+- [x] Faza 1. Zajednički izračuni za PostgreSQL i in-memory, ograničenje ocjena autoriziranim događajima, razdoblja u Europe/Zagreb i pokazatelji kvalitete evidencije.
+- [x] Odvojeni izvori vrednovanja, napredak prema potvrđenoj referenci polusezone, odvojena statistika utakmica i turnira te spremljeni statusi razvojnih ciljeva.
+- [x] Faza 2. Kartice Pregled, Treninzi, Prisutnost, Disciplina te Utakmice i turniri, globalni filtri, interaktivni KPI-ji, grafikoni i tablice igrača.
+- [x] Faza 3. Individualni analitički profili, radar i napredak na usporedivim skupovima, usporedbe igrača, kategorija i dvaju razdoblja te CSV i ispis/PDF.
+- [x] Faza 4. Spearmanova korelacija, raspršeni grafikoni, korelacijska i razvojna matrica, opisna statistika i deterministička analitička zapažanja.
+- [x] Ispis trenutačne stranice ili cijelog filtriranog i sortiranog rezultata. CSV obuhvaća i naprednu analitiku.

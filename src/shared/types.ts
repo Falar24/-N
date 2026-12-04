@@ -1,3 +1,4 @@
+import type { AnalyticsDetails } from './analytics.ts';
 import type { RatingScale } from './scoring.ts';
 import type { EvaluationEventFields, MatchEventFields } from './match-events.ts';
 export const UserRole = {
@@ -661,8 +662,8 @@ export interface AnalyticsCategoryBreakdown {
   wins: number;
   draws: number;
   losses: number;
-  goals_for: number;
-  goals_against: number;
+  goals_for: number | null;
+  goals_against: number | null;
   evaluation_count: number;
   avg_overall_rating: number | null;
   positive_remarks_count: number;
@@ -679,13 +680,14 @@ export interface AnalyticsTopContributor {
   season_name: string;
   position: PlayerPosition;
   appearances: number;
-  minutes_played: number;
-  goals: number;
-  assists: number;
+  minutes_played: number | null;
+  goals: number | null;
+  assists: number | null;
   latest_overall_rating: number | null;
 }
 
 export interface AnalyticsOverview {
+  details: AnalyticsDetails;
   scope_season_id: string | null;
   scope_category_id: string | null;
   summary: {
@@ -699,8 +701,8 @@ export interface AnalyticsOverview {
     wins: number;
     draws: number;
     losses: number;
-    goals_for: number;
-    goals_against: number;
+    goals_for: number | null;
+    goals_against: number | null;
     evaluation_count: number;
     avg_overall_rating: number | null;
     positive_remarks_count: number;

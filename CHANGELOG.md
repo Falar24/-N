@@ -2,6 +2,27 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-05 — Analitika, faza 4
+- Dodana Napredna analitika po sezoni, polusezoni i potvrđenom izvoru vrednovanja. Spearmanova korelacija koristi prosječne rangove kod izjednačenja, potpune parove i pragove 5, 10 i 30 igrača. Od 30 do 2.000 parova koristi se ponovljivi percentilni bootstrap uz provjeru valjanosti.
+- Dodani raspršeni grafikoni, korelacijska i razvojna matrica, deskriptivna statistika, raspodjele i deterministička zapažanja. Prisutnost, disciplina i minutaža računaju se između potvrđene početne i odabrane naknadne evaluacije.
+- CSV uključuje naprednu analitiku. Ispis podržava trenutačnu stranicu i sve retke aktivnog filtriranog i sortiranog rezultata.
+
+## 2026-12-05 — Analitika, faza 3
+- Dodani individualni analitički profili s poviješću kategorija, četiri sposobnosti iz potvrđenih evaluacija, radarski prikaz, trendovi i napredak na usporedivom skupu igrača.
+- Dodane usporedbe igrača, kategorija i dvaju neovisnih razdoblja te pregled trenutačno spremljenih razvojnih ciljeva i rokova.
+- Dodani CSV za hrvatski Excel i ispis u PDF putem preglednika. Izvoz koristi autorizirani analitički odgovor i izostavlja interne razloge i napomene.
+
+## 2026-12-05 — Analitika, faza 2
+- Dodane kartice s pregledom KPI-jeva, treninzima, prisutnošću, disciplinom te redovnim utakmicama, turnirskim utakmicama i turnirima. Sposobnosti, razvoj i usporedni pregled kategorija imaju osnovne prikaze.
+- Dodani globalni filtri sezone, kategorije, igrača i razdoblja. Analitički API primjenjuje filtre unutar postojećih ovlasti prije izračuna.
+- Dodani vremenski, stupčasti i segmentirani grafikoni te pretraživanje, sortiranje i paginacija tablica igrača. Nepoznate vrijednosti i pokrivenost statistike prikazuju se zasebno.
+
+## 2026-12-04 — Analitika, faza 1
+- Oba repozitorija koriste isti analitički izračun. Posljednja ocjena ograničena je školom, ovlaštenom kategorijom, odabranom sezonom i datumskim rasponom.
+- Treninzi se vrednuju nakon održavanja. Detaljna ocjena ima prednost nad brzom, a sport, disciplina i konačna ocjena vode se odvojeno prema pravilima događaja.
+- Dopunjeni su podaci o pokrivenosti prisutnosti, izvorima potvrđenih evaluacija, napretku prema početnoj referenci, utakmicama, turnirima i spremljenim ciljevima. Nepoznati učinak prikazuje se kao nedostajući podatak.
+- Dodani su parametri `dateFrom` i `dateTo`. Ova faza koristi postojeću shemu baze.
+
 ## 2026-12-04 — privremeni prijedlozi ocjena
 - Periodične, završne i izvanredne evaluacije za igrače bez početne reference predlažu 6/6/6/6 i omogućuju vraćanje prijedloga. Potvrđena procjena ostaje zasebna od početne evaluacije polusezone.
 

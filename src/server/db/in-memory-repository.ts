@@ -1,3 +1,5 @@
+import type { AnalyticsScope } from '../../shared/analytics.ts';
+import { buildAnalyticsOverview } from '../analytics.ts';
 import { abilityMean, type EvaluationFrequency, type PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { PeriodicAssessmentFilters } from './repository.ts';
 import { pickAbilityRatings, rangesOverlap, semesterOnDate, type BaselineCorrection, type SeasonSemester, type SemesterBaseline, type SemesterKind } from '../../shared/semester.ts';
@@ -1590,11 +1592,18 @@ export class InMemoryRepository implements AcademyRepository {
     };
   }
 
-  public async getAnalyticsOverview(
-    schoolId: string,
-    opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
-  ): Promise<AnalyticsOverview> {
-    return this.store.getAnalyticsOverview(schoolId, opts);
+  public async getAnalyticsOverview(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsOverview> {
+    const store = this.store;
+    return buildAnalyticsOverview(schoolId, scope, {
+      seasons: [...store.seasons.values()], categories: [...store.categories.values()], players: [...store.players.values()],
+      history: [...store.playerHistory.values()], trainings: [...store.trainingSessions.values()],
+      attendance: [...store.attendanceRecords.values()],
+      matches: [...store.matches.values()], appearances: [...store.matchAppearances.values()],
+      evaluations: [...store.playerEvaluations.values()], plans: [...store.developmentPlans.values()],
+      tournaments: [...this.tournaments.values()], semesters: [...store.semesters.values()],
+      baselines: [...store.semesterBaselines.values()], periodic: [...store.periodicAssessments.values()],
+      rules: [...this.scoringRules.values()], discipline: [...this.eventDiscipline.values()],
+    });
   }
 
   public async buildReportPreview(
