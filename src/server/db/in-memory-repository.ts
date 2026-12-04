@@ -1,3 +1,4 @@
+import type { Tournament } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
 import {
   AttendanceStatus,
@@ -1042,7 +1043,7 @@ export class InMemoryRepository implements AcademyRepository {
         if (ev.school_id !== schoolId) return false;
         if (filters.assignedCatIds) {
           const player = this.store.players.get(ev.player_id);
-          const canSeeViaCurrentPlayer = player && filters.assignedCatIds.has(player.category_id);
+          const canSeeViaCurrentPlayer = !ev.match_id && !ev.tournament_id && player && filters.assignedCatIds.has(player.category_id);
           if (!filters.assignedCatIds.has(ev.category_id) && !canSeeViaCurrentPlayer) return false;
         }
         if (filters.categoryId && ev.category_id !== filters.categoryId) return false;
@@ -1059,10 +1060,17 @@ export class InMemoryRepository implements AcademyRepository {
   }
 
   public async createEvaluation(input: CreateEvaluationInput): Promise<PlayerEvaluationWithDetails> {
+    if ((input.match_id || input.tournament_id) && [...this.store.playerEvaluations.values()].some((evaluation) =>
+      evaluation.player_id === input.player_id && ((input.match_id && evaluation.match_id === input.match_id) ||
+        (input.tournament_id && evaluation.tournament_id === input.tournament_id)))) {
+      throw new RepositoryError(409, 'An evaluation already exists for this player and event');
+    }
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const evaluation: PlayerEvaluation = {
       id,
+      match_id: input.match_id,
+      tournament_id: input.tournament_id,
       school_id: input.school_id,
       player_id: input.player_id,
       category_id: input.category_id,
@@ -1222,6 +1230,22 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.getPlayerMatchHistory(playerId, schoolId, seasonId);
   }
 
+  private readonly tournaments = new Map<string, Tournament>();
+
+  public async listTournaments(schoolId: string, assignedCatIds: Set<string> | null) {
+    return [...this.tournaments.values()].filter((event) =>
+      event.school_id === schoolId && (!assignedCatIds || assignedCatIds.has(event.category_id)));
+  }
+
+  public async getTournament(id: string) {
+    return this.tournaments.get(id) ?? null;
+  }
+
+  public async saveTournament(tournament: Tournament) {
+    this.tournaments.set(tournament.id, tournament);
+    return tournament;
+  }
+
   public async listMatches(
     schoolId: string,
     filters: {
@@ -1257,6 +1281,7 @@ export class InMemoryRepository implements AcademyRepository {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const match: MatchSession = {
+      ...input,
       id,
       school_id: input.school_id,
       category_id: input.category_id,
@@ -1294,6 +1319,9 @@ export class InMemoryRepository implements AcademyRepository {
     if (patch.goals_for !== undefined) match.goals_for = patch.goals_for;
     if (patch.goals_against !== undefined) match.goals_against = patch.goals_against;
     if (patch.notes !== undefined) match.notes = patch.notes;
+    for (const field of ['competition_type', 'stage', 'duration_minutes', 'penalties_for', 'penalties_against'] as const) {
+      if (patch[field] !== undefined) Object.assign(match, { [field]: patch[field] });
+    }
     match.updated_at = new Date().toISOString();
 
     return this.store.getMatchWithDetails(match);
@@ -1334,6 +1362,7 @@ export class InMemoryRepository implements AcademyRepository {
       if (existingApp) {
         existingApp.played = entry.played;
         existingApp.started = entry.started;
+        existingApp.unknown_stats = entry.unknown_stats;
         existingApp.minutes_played = entry.minutes_played;
         existingApp.goals = entry.goals;
         existingApp.assists = entry.assists;
@@ -1354,6 +1383,7 @@ export class InMemoryRepository implements AcademyRepository {
           played: entry.played,
           started: entry.started,
           minutes_played: entry.minutes_played,
+          unknown_stats: entry.unknown_stats,
           goals: entry.goals,
           assists: entry.assists,
           yellow_cards: entry.yellow_cards,
@@ -1366,6 +1396,11 @@ export class InMemoryRepository implements AcademyRepository {
       }
     }
 
+    if (match.penalties_for != null &&
+      ((input.goals_for !== undefined && input.goals_for !== match.goals_for) ||
+       (input.goals_against !== undefined && input.goals_against !== match.goals_against))) {
+      match.penalties_for = match.penalties_against = null;
+    }
     if (input.goals_for !== undefined) match.goals_for = input.goals_for;
     if (input.goals_against !== undefined) match.goals_against = input.goals_against;
     if (input.mark_completed && match.status !== MatchStatus.CANCELLED) {

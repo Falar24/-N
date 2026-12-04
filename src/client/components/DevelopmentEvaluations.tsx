@@ -1,3 +1,5 @@
+import { evaluationSource } from '../../shared/match-events.ts';
+import { eventInput } from './MatchEventForms.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import type { PlayerEvaluationWithDetails } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -45,6 +47,7 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
 }) {
   const { token, clearSession, language, t } = useAuth();
   const labels = t.development;
+  const [sourceFilter, setSourceFilter] = useState<ReturnType<typeof evaluationSource> | 'all'>('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [result, setResult] = useState<{
@@ -76,10 +79,11 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
   const days = useMemo(() => dailyAverages((current?.evaluations ?? []).filter((evaluation) => {
     const date = evaluation.evaluation_date.slice(0, 10);
     return evaluation.player_id === playerId &&
+      (sourceFilter === 'all' || evaluationSource(evaluation) === sourceFilter) &&
       (seasonFilter === 'ALL' || seasonFilter === evaluation.season_id) &&
       (categoryFilter === 'ALL' || categoryFilter === evaluation.category_id) &&
       (!from || date >= from) && (!to || date <= to);
-  })), [current, playerId, seasonFilter, categoryFilter, from, to]);
+  })), [current, playerId, seasonFilter, categoryFilter, from, to, sourceFilter]);
 
   const first = days[0];
   const last = days[days.length - 1];
@@ -102,6 +106,13 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
         <label className="min-w-0 text-sm text-slate-700">
           {labels.evaluationTo}
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className={dateInputClass} />
+        </label>
+        <label className="text-sm">{t.matchEvents.source}
+          <select className={eventInput} value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}>
+            {(Object.keys(t.matchEvents.sources) as (typeof sourceFilter)[]).map((source) =>
+              <option key={source} value={source}>{t.matchEvents.sources[source]}</option>)}
+          </select>
         </label>
       </div>
 

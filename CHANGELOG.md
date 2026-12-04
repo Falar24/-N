@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — utakmice i turniri
+- Dodani turnirski događaji s pozivima, proizvoljnim rasporedom utakmica, fazama, raspucavanjima i plasmanom. Redovne utakmice imaju strukturiranu vrstu natjecanja i trajanje.
+- Dodane pojedinačne i skupne evaluacije redovnih utakmica i cijelih turnira uz jedinstveni zapis po igraču i događaju. Performanse i Individualni razvoj dobili su filtar izvora.
+- Dodani filtri rezultata i nastupa te odvojena statistika. Neuneseni podaci o učinku označavaju se kao nepoznati.
+- Aditivna migracija `0006_matches_tournaments.sql` čeka provjeru na PostgreSQL-u i odobrenje primjene. Broj 0005 rezerviran je zbog ranije dokumentirane uporabe na udaljenoj bazi.
+
 ## 2026-12-04 — individualni razvoj igrača
 - Dodani radar četiriju sposobnosti, usporedba prvog i posljednjeg dana s razlikama te vremenski grafikon s dnevnim prosjecima.
 - Odabir igrača, sezone, kategorije i razdoblja primjenjuje se na sve prikaze evaluacija. Postojeći ciljevi odabranog igrača prikazuju status, rok i spremljeni napredak.

@@ -1,3 +1,4 @@
+import type { EvaluationEventFields, MatchEventFields, Tournament } from '../../shared/match-events.ts';
 import type {
   AbsenceReason,
   AnalyticsOverview,
@@ -230,7 +231,7 @@ export interface UpsertAttendanceInput {
   mark_completed: boolean;
 }
 
-export interface CreateEvaluationInput {
+export interface CreateEvaluationInput extends EvaluationEventFields {
   school_id: string;
   player_id: string;
   category_id: string;
@@ -298,7 +299,7 @@ export interface UpdateDevelopmentPlanInput {
   coach_feedback?: string;
 }
 
-export interface CreateMatchInput {
+export interface CreateMatchInput extends MatchEventFields {
   school_id: string;
   category_id: string;
   season_id: string;
@@ -315,7 +316,7 @@ export interface CreateMatchInput {
   notes: string;
 }
 
-export interface UpdateMatchInput {
+export interface UpdateMatchInput extends Omit<MatchEventFields, 'tournament_id'> {
   opponent?: string;
   competition?: string;
   match_date?: string;
@@ -329,6 +330,7 @@ export interface UpdateMatchInput {
 }
 
 export interface UpsertMatchAppearanceEntry {
+  unknown_stats?: ('minutes_played' | 'goals' | 'assists')[];
   player_id: string;
   played: boolean;
   started: boolean;
@@ -490,6 +492,9 @@ export interface AcademyRepository {
     schoolId: string,
     seasonId?: string
   ): Promise<PlayerMatchHistoryItem[]>;
+  listTournaments(schoolId: string, assignedCatIds: Set<string> | null): Promise<Tournament[]>;
+  getTournament(id: string): Promise<Tournament | null>;
+  saveTournament(tournament: Tournament): Promise<Tournament>;
   listMatches(
     schoolId: string,
     filters: {
