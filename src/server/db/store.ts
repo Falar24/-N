@@ -1,3 +1,4 @@
+import type { SeasonSemester, SemesterBaseline } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
@@ -68,6 +69,8 @@ export class AcademyDataStore {
   public trainingSessions = new Map<string, TrainingSession>();
   public attendanceRecords = new Map<string, AttendanceRecord>();
   public playerEvaluations = new Map<string, PlayerEvaluation>();
+  public semesters = new Map<string, SeasonSemester>();
+  public semesterBaselines = new Map<string, SemesterBaseline>();
   public developmentPlans = new Map<string, DevelopmentPlan>();
   public matches = new Map<string, MatchSession>();
   public matchAppearances = new Map<string, MatchAppearance>();

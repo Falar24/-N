@@ -1,3 +1,4 @@
+import { pickAbilityRatings, rangesOverlap, semesterOnDate, type BaselineCorrection, type SeasonSemester, type SemesterBaseline, type SemesterKind } from '../../shared/semester.ts';
 import { normalizeEvaluation, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { Tournament } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
@@ -525,6 +526,48 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.toPublicUser(targetUser);
   }
 
+  public async listSemesters(schoolId: string, seasonId: string) {
+    return [...this.store.semesters.values()].filter((semester) => semester.school_id === schoolId && semester.season_id === seasonId);
+  }
+
+  public async saveSemester(semester: SeasonSemester) {
+    const key = `${semester.school_id}:${semester.season_id}:${semester.kind}`;
+    const season = this.store.seasons.get(semester.season_id);
+    if (!season || season.school_id !== semester.school_id || semester.start_date < season.start_date ||
+      semester.end_date > season.end_date || semester.end_date < semester.start_date) {
+      throw new RepositoryError(400, 'Semester dates must be inside the season');
+    }
+    const existing = this.store.semesters.get(key);
+    if (existing?.start_date === semester.start_date && existing.end_date === semester.end_date) return existing;
+    const overlaps = [...this.store.semesters.values()].some((candidate) =>
+      candidate.school_id === semester.school_id && candidate.season_id === semester.season_id &&
+      candidate.kind !== semester.kind && rangesOverlap(candidate, semester));
+    if (overlaps) throw new RepositoryError(409, 'Semesters cannot overlap');
+    if ([...this.store.semesterBaselines.values()].some((baseline) =>
+      baseline.school_id === semester.school_id && baseline.season_id === semester.season_id && baseline.kind === semester.kind)) {
+      throw new RepositoryError(409, 'Semester has confirmed baselines');
+    }
+    this.store.semesters.set(key, semester);
+    return semester;
+  }
+
+  public async listSemesterBaselines(schoolId: string, filters: { seasonId?: string; playerId?: string; kind?: SemesterKind }) {
+    return [...this.store.semesterBaselines.values()].filter((baseline) => baseline.school_id === schoolId &&
+      (!filters.seasonId || baseline.season_id === filters.seasonId) &&
+      (!filters.playerId || baseline.player_id === filters.playerId) && (!filters.kind || baseline.kind === filters.kind));
+  }
+
+  public async correctSemesterBaseline(scope: Pick<SemesterBaseline, 'school_id' | 'season_id' | 'kind' | 'player_id'>,
+    change: Omit<BaselineCorrection, 'previous'>, overall: number) {
+    const key = `${scope.school_id}:${scope.season_id}:${scope.kind}:${scope.player_id}`;
+    const baseline = this.store.semesterBaselines.get(key);
+    if (!baseline) return null;
+    const corrected = { ...baseline, ...change.ratings, overall_rating: overall,
+      history: [...baseline.history, { ...change, previous: pickAbilityRatings(baseline) }] };
+    this.store.semesterBaselines.set(key, corrected);
+    return corrected;
+  }
+
   public async listSeasons(schoolId: string): Promise<Season[]> {
     return Array.from(this.store.seasons.values())
       .filter((s) => s.school_id === schoolId)
@@ -924,6 +967,10 @@ export class InMemoryRepository implements AcademyRepository {
   ): Promise<TrainingSessionWithDetails | null> {
     const training = this.store.trainingSessions.get(trainingId);
     if (!training) return null;
+    if (patch.session_date !== undefined && patch.session_date !== training.session_date &&
+      [...this.store.semesterBaselines.values()].some((baseline) => baseline.training_id === training.id)) {
+      throw new RepositoryError(409, 'Baseline training date is fixed');
+    }
 
     if (patch.title !== undefined) training.title = patch.title;
     if (patch.session_date !== undefined) training.session_date = patch.session_date;
@@ -1091,6 +1138,7 @@ export class InMemoryRepository implements AcademyRepository {
       categoryId?: string;
       seasonId?: string;
       playerId?: string;
+      trainingId?: string;
     }
   ): Promise<PlayerEvaluationWithDetails[]> {
     return Array.from(this.store.playerEvaluations.values())
@@ -1103,6 +1151,7 @@ export class InMemoryRepository implements AcademyRepository {
         }
         if (filters.categoryId && ev.category_id !== filters.categoryId) return false;
         if (filters.seasonId && ev.season_id !== filters.seasonId) return false;
+        if (filters.trainingId && ev.training_id !== filters.trainingId) return false;
         if (filters.playerId && ev.player_id !== filters.playerId) return false;
         return true;
       })
@@ -1152,6 +1201,27 @@ export class InMemoryRepository implements AcademyRepository {
       created_at: now,
       updated_at: now,
     };
+    const fixture = input.training_id ? this.store.trainingSessions.get(input.training_id) : undefined;
+    if (fixture) {
+      const semesters = [...this.store.semesters.values()].filter((item) =>
+        item.school_id === input.school_id && item.season_id === input.season_id);
+      const semester = semesterOnDate(semesters, fixture.session_date);
+      if (semester) {
+        const presence = this.eventDiscipline.get(`${input.school_id}:training:${fixture.id}:${input.player_id}`);
+        const attendance = this.store.getTrainingAttendanceRoster(fixture).find((item) => item.player_id === input.player_id)?.record;
+        const present = presence?.status ? !presence.status.startsWith('absent_')
+          : attendance?.status === 'present' || attendance?.status === 'late';
+        if (!present || fixture.status === 'cancelled') throw new RepositoryError(400, 'Training evaluation requires confirmed attendance');
+        const key = `${input.school_id}:${input.season_id}:${semester.kind}:${input.player_id}`;
+        if (!this.store.semesterBaselines.has(key)) {
+          this.store.semesterBaselines.set(key, {
+            school_id: input.school_id, season_id: input.season_id, category_id: input.category_id,
+            kind: semester.kind, player_id: input.player_id, training_id: fixture.id, evaluation_id: id,
+            training_date: fixture.session_date, ...pickAbilityRatings(evaluation), overall_rating: evaluation.overall_rating, sport_adjustment: evaluation.comment_adjustment, history: [],
+          });
+        }
+      }
+    }
     this.store.playerEvaluations.set(id, evaluation);
     return this.store.getEvaluationWithDetails(evaluation);
   }

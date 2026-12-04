@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — početna evaluacija polusezone
+- Dodane jesenska i proljetna polusezona te fiksna početna evaluacija pri prvom potvrđenom detaljnom vrednovanju prisutnog igrača.
+- Dodani prijedlozi i vraćanje početnih ocjena, skupna potvrda prisutnih te auditirani ispravci početnih ocjena. Potvrđene ocjene treninga čuvaju se zasebno.
+- Dodane usporedbe polusezone u Individualnom razvoju. Disciplinska pravila i skala ostaju prema migraciji 0007.
+- Pripremljena aditivna migracija `0008_semester_baseline_evaluation.sql` bez popunjavanja povijesnih referenci. Primjena i provjera uživo čekaju odobrenje.
+
 ## 2026-12-04 — sportsko i disciplinsko vrednovanje
 - Uvedena sportska ljestvica 1–10 i normalizirani prikaz povijesnih ocjena. Razvojni ciljevi ostaju postotci.
 - Dodane detaljne evaluacije povezane s treninzima, s prednošću nad brzom ocjenom u periodičnom izračunu.

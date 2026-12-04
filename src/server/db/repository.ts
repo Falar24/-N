@@ -1,3 +1,4 @@
+import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import type { EventDiscipline, ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { EvaluationEventFields, MatchEventFields, Tournament } from '../../shared/match-events.ts';
 import type {
@@ -390,6 +391,11 @@ export interface AcademyRepository {
   updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null>;
 
   // Seasons
+  listSemesters(schoolId: string, seasonId: string): Promise<SeasonSemester[]>;
+  saveSemester(semester: SeasonSemester): Promise<SeasonSemester>;
+  listSemesterBaselines(schoolId: string, filters: { seasonId?: string; playerId?: string; kind?: SemesterKind }): Promise<SemesterBaseline[]>;
+  correctSemesterBaseline(scope: Pick<SemesterBaseline, 'school_id' | 'season_id' | 'kind' | 'player_id'>,
+    change: Omit<BaselineCorrection, 'previous'>, overall: number): Promise<SemesterBaseline | null>;
   listSeasons(schoolId: string): Promise<Season[]>;
   getSeasonById(seasonId: string): Promise<Season | null>;
   findSeasonByName(schoolId: string, name: string): Promise<Season | null>;
@@ -465,6 +471,7 @@ export interface AcademyRepository {
       categoryId?: string;
       seasonId?: string;
       playerId?: string;
+      trainingId?: string;
     }
   ): Promise<PlayerEvaluationWithDetails[]>;
   getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null>;

@@ -66,7 +66,7 @@ export async function playerScoring(repo: AcademyRepository, player: Player, fil
     const selectedRules = rulesForEvent(rules, event.date, record);
     const scores = scoreEvent(input.legacyAbsence && !record?.status ? null : input.sport, record, selectedRules);
     return {
-      key, event_type: input.eventType, event_id: input.eventId, name: event.name, date: event.date,
+      key, event_type: input.eventType, event_id: input.eventId, name: event.name, date: event.date, season_id: event.season_id,
       status: record?.status ?? null, scores,
       deduction: scores.sport !== null && scores.final !== null ? scores.sport - scores.final : null,
       absence_contribution: record?.status === 'absent_unexcused' ? scores.final : null,

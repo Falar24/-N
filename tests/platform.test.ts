@@ -1752,3 +1752,149 @@ test('Event scoring prioritizes detailed training evaluation, audits corrections
     await ctx.close();
   }
 });
+
+test('Semester baselines follow confirmed attendance, survive category changes, and stay independent of discipline', async () => {
+  const ctx = await startTestServer();
+  try {
+    async function login(email: string) {
+      const result = await api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST', body: { email, password: 'DemoPass2026!' },
+      });
+      assert.equal(result.status, 200);
+      return result.json.token as string;
+    }
+    const token = await login('admin@demo-skola.hr');
+    const assistant = await login('pomocni.trener@demo-skola.hr');
+    const outside = await login('admin@demo-jug.hr');
+    const parent = await login('roditelj@demo-skola.hr');
+    const head = await login('glavni.trener@demo-skola.hr');
+    const write = (route: string, body: unknown, as = token, method = 'POST') =>
+      api(ctx.baseUrl, route, { token: as, method, body });
+    const read = (route: string, as = token) => api(ctx.baseUrl, route, { token: as });
+    const term = '/api/seasons/season-demo-a-26-27/semesters';
+    const autumn = { start_date: '2026-10-01', end_date: '2026-10-31' };
+    const spring = { start_date: '2026-11-30', end_date: '2027-06-30' };
+    assert.deepEqual((await read(term)).json.semesters, []);
+    assert.equal((await write(term + '/autumn', autumn, head, 'PATCH')).status, 403);
+    assert.equal((await write(term + '/autumn', autumn, outside, 'PATCH')).status, 403);
+    assert.equal((await write(term + '/autumn', { ...autumn, start_date: '2026-09-31' }, token, 'PATCH')).status, 400);
+    assert.equal((await write(term + '/autumn', autumn, token, 'PATCH')).status, 200);
+    assert.equal((await write(term + '/spring', { ...spring, start_date: autumn.end_date }, token, 'PATCH')).status, 409);
+    assert.equal((await write(term + '/spring', spring, token, 'PATCH')).status, 200);
+    assert.equal((await read(term)).json.semesters.length, 2);
+
+    const playerId = 'player-demo-3';
+    const lateJoiner = 'player-demo-4';
+    const initialRatings = { technical_rating: 7, tactical_rating: 6, physical_rating: 8, mental_rating: 7 };
+    const nextRatings = { technical_rating: 8, tactical_rating: 7, physical_rating: 8, mental_rating: 7 };
+    const ratingsOf = ({ technical_rating, tactical_rating, physical_rating, mental_rating }: typeof initialRatings) =>
+      ({ technical_rating, tactical_rating, physical_rating, mental_rating });
+    async function training(date: string, category_id = 'cat-demo-a-26-u11') {
+      const created = await write('/api/trainings', {
+        category_id, title: 'Trening polusezone', session_date: date, start_time: '10:00', end_time: '11:00',
+      });
+      assert.equal(created.status, 201);
+      return created.json.training.id as string;
+    }
+    const editorPath = (id: string) => `/api/trainings/${id}/evaluation-editor`;
+    const getPlayer = async (id: string, wanted = playerId) => {
+      const result = await read(editorPath(id));
+      assert.equal(result.status, 200);
+      return result.json.players.find((item: { id: string }) => item.id === wanted);
+    };
+    const confirm = (id: string, ratings = initialRatings, player_id = playerId) => write('/api/evaluations', {
+      ...ratings, training_id: id, player_id, evaluation_date: '2020-01-01', period_label: 'Potvrđena evaluacija',
+    });
+    const attendance = (id: string, entries: { player_id: string; status: string; training_rating?: number }[]) =>
+      write(`/api/trainings/${id}/attendance`, { entries });
+
+    const missed = await training('2026-10-01');
+    assert.equal((await attendance(missed, [{ player_id: playerId, status: 'excused' }])).status, 200);
+    assert.equal((await confirm(missed)).status, 400);
+    assert.equal((await getPlayer(missed)).baseline, null);
+    const first = await training('2026-10-02');
+    assert.equal((await confirm(first)).status, 400);
+    await attendance(first, [{ player_id: playerId, status: 'present', training_rating: 2 }]);
+    assert.equal((await confirm(first, { ...initialRatings, tactical_rating: 0 })).status, 400);
+    assert.equal((await confirm(first, { ...initialRatings, tactical_rating: 11 })).status, 400);
+    assert.equal((await getPlayer(first)).baseline, null);
+    const confirmed = await confirm(first);
+    assert.equal(confirmed.status, 201);
+    assert.equal(confirmed.json.evaluation.evaluation_date, '2026-10-02');
+    assert.equal((await confirm(first)).status, 409);
+    const baseline = (await getPlayer(first)).baseline;
+    assert.equal(baseline.training_id, first);
+    assert.deepEqual(ratingsOf(baseline), initialRatings);
+    assert.equal((await write(term + '/autumn', { ...autumn, end_date: '2026-10-30' }, token, 'PATCH')).status, 409);
+    assert.equal((await write(`/api/trainings/${first}`, { session_date: '2026-10-03' }, token, 'PATCH')).status, 409);
+
+    const second = await training('2026-10-04');
+    await attendance(second, [{ player_id: playerId, status: 'late' }, { player_id: lateJoiner, status: 'present' }]);
+    assert.deepEqual(ratingsOf((await getPlayer(second)).baseline), initialRatings);
+    assert.equal((await getPlayer(second, lateJoiner)).baseline, null);
+    const discipline = await write(`/api/scoring/events/training/${second}`, {
+      player_id: playerId, expected: true, status: 'late_unexcused', late_minutes: 5,
+    });
+    assert.equal(discipline.status, 200);
+    assert.equal((await confirm(second, nextRatings)).status, 201);
+    assert.equal((await getPlayer(second, lateJoiner)).evaluation, null);
+    assert.equal((await confirm(second, { ...initialRatings, mental_rating: 10 }, lateJoiner)).status, 201);
+    const secondRow = await getPlayer(second);
+    assert.deepEqual(ratingsOf(secondRow.evaluation), nextRatings);
+    assert.deepEqual(secondRow.scores, { sport: 7.5, final: 6.5, discipline: 50 });
+    assert.equal((await getPlayer(second, lateJoiner)).baseline.training_id, second);
+
+    const third = await training('2026-10-06');
+    assert.equal((await read(editorPath(third), outside)).status, 403);
+    assert.equal((await read(editorPath(third), parent)).status, 403);
+    assert.deepEqual(ratingsOf((await getPlayer(third)).baseline), initialRatings);
+    assert.equal((await getPlayer(third)).evaluation, null);
+    assert.equal((await getPlayer(second)).evaluation.id, secondRow.evaluation.id);
+
+    const correctionPath = `${editorPath(third)}/${playerId}/baseline`;
+    const correction = { ratings: { ...initialRatings, technical_rating: 9 }, reason: 'Ispravak pogrešnog unosa' };
+    assert.equal((await write(correctionPath, correction, assistant, 'PATCH')).status, 403);
+    assert.equal((await write(correctionPath, { ...correction, reason: ' ' }, token, 'PATCH')).status, 400);
+    const corrected = await write(correctionPath, correction, head, 'PATCH');
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.json.baseline.history.length, 1);
+    assert.deepEqual(corrected.json.baseline.history[0].previous, initialRatings);
+    assert.equal(corrected.json.baseline.history[0].reason, correction.reason);
+    assert.deepEqual(ratingsOf((await getPlayer(first)).evaluation), initialRatings);
+    assert.deepEqual(ratingsOf((await getPlayer(second)).evaluation), nextRatings);
+
+    assert.equal((await write(`/api/players/${playerId}/change-category`, {
+      new_category_id: 'cat-demo-a-26-u13', effective_date: '2026-10-07', notes: 'Promjena kategorije',
+    })).status, 200);
+    const transferred = await training('2026-10-08', 'cat-demo-a-26-u13');
+    await attendance(transferred, [{ player_id: playerId, status: 'present' }]);
+    assert.equal((await getPlayer(transferred)).baseline.training_id, first);
+    assert.deepEqual(ratingsOf((await getPlayer(transferred)).baseline), correction.ratings);
+    assert.equal((await confirm(transferred, correction.ratings)).status, 201);
+    assert.equal((await read(editorPath(transferred), head)).status, 403);
+
+    const afterBreak = await training('2026-12-03', 'cat-demo-a-26-u13');
+    await attendance(afterBreak, [{ player_id: playerId, status: 'present' }]);
+    assert.equal((await getPlayer(afterBreak)).baseline, null);
+    assert.equal((await confirm(afterBreak, nextRatings)).status, 201);
+    assert.equal((await getPlayer(afterBreak)).baseline.kind, 'spring');
+
+    const progress = await read(`/api/players/${playerId}/semester-progress?seasonId=season-demo-a-26-27`);
+    assert.equal(progress.status, 200);
+    assert.equal(progress.json.progress.length, 2);
+    const fallProgress = progress.json.progress[1];
+    assert.equal(fallProgress.baseline.training_id, first);
+    assert.equal(fallProgress.count, 3);
+    assert.equal(fallProgress.summary.sport, (7 + 7.5 + 7.5) / 3);
+    assert.equal(fallProgress.summary.final, (7 + 6.5 + 7.5) / 3);
+    assert.equal(fallProgress.latest.date, '2026-10-08');
+
+    await attendance(afterBreak, [{ player_id: playerId, status: 'absent' }]);
+    const absentRow = await getPlayer(afterBreak);
+    assert.deepEqual(absentRow.scores, { sport: null, final: 0, discipline: 0 });
+    assert.deepEqual(ratingsOf(absentRow.baseline), nextRatings);
+    assert.equal((await write(`/api/evaluations/${absentRow.evaluation.id}`, initialRatings, token, 'PATCH')).status, 400);
+  } finally {
+    await ctx.close();
+  }
+});

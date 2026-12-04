@@ -1,3 +1,5 @@
+import { readAbilityRatings, semesterKinds, semesterOnDate } from '../../shared/semester.ts';
+import { playerSemesterProgress, trainingEvaluationEditor, trainingPresence } from '../semester.ts';
 import { abilityFields, computeSportsScores as computeEvaluationScores, disciplineStatuses, excusedAbsenceReasons, isSportsRating as isValidRating, scoringEventTypes, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { buildScoringReport, getScoringEvent, playerScoring, rulesForEvent } from '../scoring.ts';
 import { competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
@@ -1837,6 +1839,7 @@ export function createApiRouter(
 
       let categoryId = player.category_id;
       let eventSeasonId: string | undefined;
+      let trainingDate: string | undefined;
       if (match_id || tournament_id || training_id) {
         const match = match_id ? await repo.getMatchById(match_id) : null;
         const tournament = tournament_id ? await repo.getTournament(tournament_id) : null;
@@ -1845,20 +1848,23 @@ export function createApiRouter(
         if (!event || event.school_id !== scopedSchoolId) return res.sendStatus(403);
         if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
         if (match?.tournament_id) return res.status(400).json({ error: 'Evaluate the tournament as a whole' });
-        if (event.category_id !== player.category_id) {
-          const scopedRoster = match && await repo.getMatchAppearances(match.id);
-          const trainingRoster = training && await repo.getTrainingAttendance(training.id);
-          const belongs = tournament?.player_ids.includes(player.id) || trainingRoster?.roster.some((item) => item.player_id === player.id) ||
-            scopedRoster?.roster.some((item) => item.player_id === player.id && item.appearance);
-          if (!belongs) return res.sendStatus(403);
-        }
-        const eventType = training ? 'training' : match ? 'match' : 'tournament';
-        const presence = (await repo.listEventDiscipline(scopedSchoolId, { playerId: player.id, eventId: event.id }))
-          .find((record) => record.event_type === eventType);
-        const legacyAttendance = training && !presence?.status ? await repo.getTrainingAttendance(training.id) : null;
-        const legacyStatus = legacyAttendance?.roster.find((item) => item.player_id === player.id)?.record?.status;
-        if (presence?.status?.startsWith('absent_') || legacyStatus === 'absent' || legacyStatus === 'excused') {
-          return res.status(400).json({ error: 'An absent player cannot receive a sports evaluation for this event' });
+        if (training) {
+          const candidate = (await trainingPresence(repo, training)).find(({ item }) => item.player_id === player.id);
+          if (!candidate) return res.sendStatus(403);
+          if (!candidate.present) return res.status(400).json({ error: 'Training evaluation requires confirmed attendance' });
+          trainingDate = training.session_date;
+        } else {
+          if (event.category_id !== player.category_id) {
+            const roster = match && await repo.getMatchAppearances(match.id);
+            const belongs = tournament?.player_ids.includes(player.id) ||
+              roster?.roster.some((item) => item.player_id === player.id && item.appearance);
+            if (!belongs) return res.sendStatus(403);
+          }
+          const presence = (await repo.listEventDiscipline(scopedSchoolId, { playerId: player.id, eventId: event.id }))
+            .find((record) => record.event_type === (match ? 'match' : 'tournament'));
+          if (presence?.status?.startsWith('absent_')) {
+            return res.status(400).json({ error: 'An absent player cannot receive a sports evaluation for this event' });
+          }
         }
         categoryId = event.category_id;
         eventSeasonId = event.season_id;
@@ -1887,7 +1893,7 @@ export function createApiRouter(
         category_id: category.id,
         season_id: category.season_id,
         evaluator_user_id: req.auth!.user.id,
-        evaluation_date,
+        evaluation_date: trainingDate ?? evaluation_date,
         period_label: period_label.trim(),
         technical_rating,
         tactical_rating,
@@ -1956,9 +1962,15 @@ export function createApiRouter(
         parsedTags = result;
       }
 
+      if (ev.training_id) {
+        const training = await repo.getTrainingById(ev.training_id);
+        const candidate = training && (await trainingPresence(repo, training)).find(({ item }) => item.player_id === ev.player_id);
+        if (!candidate?.present) return res.status(400).json({ error: 'Training evaluation requires confirmed attendance' });
+      }
+
       const updated = await repo.updateEvaluation(ev.id, {
         remark_tags: parsedTags,
-        evaluation_date: isValidDateString(evaluation_date) ? evaluation_date : undefined,
+        evaluation_date: !ev.training_id && isValidDateString(evaluation_date) ? evaluation_date : undefined,
         period_label: isNonEmptyString(period_label) ? period_label.trim() : undefined,
         technical_rating: isValidRating(technical_rating) ? technical_rating : undefined,
         tactical_rating: isValidRating(tactical_rating) ? tactical_rating : undefined,
@@ -2862,6 +2874,83 @@ export function createApiRouter(
       summary,
       events: parent ? events.map(({ reason, deduction, absence_contribution, ...event }) => event) : events,
     });
+  }));
+
+  const semesterStaff = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
+  const semesterAdministrators = requireRole(UserRole.SCHOOL_ADMIN);
+  const baselineManagers = requireRole(UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH);
+
+  router.get('/seasons/:id/semesters', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const season = await repo.getSeasonById(req.params.id);
+    if (!season) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, season.school_id)) return;
+    return res.json({ semesters: await repo.listSemesters(season.school_id, season.id) });
+  }));
+
+  router.patch('/seasons/:id/semesters/:kind', auth, semesterAdministrators, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const season = await repo.getSeasonById(req.params.id);
+    if (!season) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, season.school_id)) return;
+    const kind = semesterKinds.find((value) => value === req.params.kind);
+    const { start_date, end_date } = req.body ?? {};
+    if (!kind || !isCalendarDate(start_date) || !isCalendarDate(end_date) ||
+      start_date > end_date || start_date < season.start_date || end_date > season.end_date) {
+      return res.status(400).json({ error: 'Semester dates must be inside the season' });
+    }
+    const semester = await repo.saveSemester({ kind, school_id: season.school_id, season_id: season.id, start_date, end_date });
+    return res.json({ semester });
+  }));
+
+  router.get('/trainings/:id/evaluation-editor', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const training = await repo.getTrainingById(req.params.id);
+    if (!training) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
+    const role = req.auth!.user.role;
+    return res.json(await trainingEvaluationEditor(repo, training, role === UserRole.HEAD_COACH || role === UserRole.SCHOOL_ADMIN));
+  }));
+
+  router.patch('/trainings/:id/evaluation-editor/:playerId/baseline', auth, baselineManagers,
+    asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      const training = await repo.getTrainingById(req.params.id);
+      if (!training) return res.sendStatus(404);
+      if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
+
+      const player = await repo.getPlayerById(req.params.playerId);
+      if (!player || player.school_id !== training.school_id ||
+        !(await trainingPresence(repo, training)).some(({ item }) => item.player_id === player.id)) return res.sendStatus(403);
+      const ratings = readAbilityRatings(req.body?.ratings);
+      const reason = req.body?.reason;
+      if (!ratings || !isNonEmptyString(reason) || reason.length > 1000) {
+        return res.status(400).json({ error: 'Four integer ratings from 1 to 10 and a correction reason are required' });
+      }
+      const semester = semesterOnDate(await repo.listSemesters(training.school_id, training.season_id), training.session_date);
+      if (!semester) return res.sendStatus(404);
+      const [baseline] = await repo.listSemesterBaselines(training.school_id, {
+        playerId: player.id, seasonId: training.season_id, kind: semester.kind,
+      });
+      if (!baseline) return res.sendStatus(404);
+      const overall = Math.max(1, Math.min(10,
+        (ratings.technical_rating + ratings.tactical_rating + ratings.physical_rating + ratings.mental_rating) / 4 + baseline.sport_adjustment));
+      const corrected = await repo.correctSemesterBaseline(baseline, {
+        ratings, reason: reason.trim(), changed_by: req.auth!.user.id, changed_at: new Date().toISOString(),
+      }, overall);
+      return corrected ? res.json({ baseline: corrected }) : res.sendStatus(404);
+    }),
+  );
+
+  router.get('/players/:id/semester-progress', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const player = await repo.getPlayerById(req.params.id);
+    if (!player) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
+    const caller = req.auth!.user;
+    const categoryIds = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : undefined;
+    const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+    if (seasonId && (await repo.getSeasonById(seasonId))?.school_id !== player.school_id) return res.sendStatus(403);
+    return res.json({ progress: await playerSemesterProgress(repo, player, seasonId, categoryIds) });
   }));
 
   return router;

@@ -1,3 +1,4 @@
+import { SemesterProgressPanel } from './SemesterPanels.tsx';
 import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import { evaluationSource } from '../../shared/match-events.ts';
 import { eventInput } from './MatchEventForms.tsx';
@@ -243,6 +244,7 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
           </figure>
         </>
       )}
+      <SemesterProgressPanel key={playerId} playerId={playerId} seasonId={seasonFilter} />
       <PlayerScoringPanel key={playerId} playerId={playerId} seasonId={seasonFilter} categoryId={categoryFilter} from={from} to={to} />
     </section>
   );
