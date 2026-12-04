@@ -1,0 +1,27 @@
+# Football Academy Manager (ŠN)
+
+## Namjena
+Web aplikacija za više nogometnih škola, njihove trenere i roditelje: evidencija igrača, treninga, prisutnosti, evaluacija, individualnog razvoja, utakmica i izvješća. Podaci škola moraju biti međusobno izolirani. Sučelje treba biti responzivno za mobitel, tablet i računalo.
+
+## Okruženje
+- GitHub: https://github.com/Falar24/-N
+- Vercel: https://sn-app-three.vercel.app
+- Supabase: projekt `football-academy-manager-test` (naziv prema dosadašnjem radu; provjeriti stvarno okruženje prije povezivanja).
+- React 19, TypeScript, Vite, Tailwind CSS, Express, PostgreSQL, Supabase Auth i RLS. U repozitoriju postoji i Gemini integracija; promjena razvojnog AI alata ne zahtijeva promjenu aplikacijskog AI modula.
+
+## Struktura
+- `src/client/components/`: prikazi Dashboard, School, Users, Categories, Players, Trainings, Attendance, Performance, Development, Matches, Analytics, Reports, ParentPortal, Settings i Login.
+- `src/client/i18n/translations.ts`: prijevodi sučelja.
+- `src/server/routes/api.ts`: API; `src/server/security/`: autentikacija; `src/server/middleware/`: sigurnosni middleware.
+- `src/server/db/`: repository sučelje, PostgreSQL i in-memory implementacije, konfiguracija, migracije i seed. Postojanje in-memory implementacije nije dopuštenje za produkcijski fallback.
+- `supabase/migrations/`: SQL migracije; u pregledanoj stabilnoj arhivi 0001–0004. Prema povijesti rada 0005 je primijenjena na udaljenoj bazi tijekom sigurnosne faze 2; stvarno stanje treba uskladiti i provjeriti prije daljnjih migracija.
+- `tests/`: automatizirani testovi. `backups/`: povijesne kopije, ne aktivni kod.
+
+## Uloge i model podataka
+SUPERADMIN, SCHOOL_ADMIN, HEAD_COACH, ASSISTANT_COACH, PARENT. Ovlasti se provjeravaju na serveru prema školi, kategoriji i vezi s igračem, ovisno o ulozi i operaciji. Točna pravila provjeriti u aktualnom kodu. Model obuhvaća škole, korisnike, kategorije, igrače, sezone, treninge, prisutnost, evaluacije, razvojne planove i utakmice. Povijest igrača i sezona ne smije se izgubiti pri promjeni kategorije.
+
+## Naredbe
+`npm ci` ako postoji usklađen lockfile; `npm run dev`, `npm run lint` (TypeScript), `npm run build`, `npm test`. `npm run db:migrate` i `npm run db:seed` samo uz izričito odobrenje i provjereno neprodukcijsko okruženje.
+
+## Trenutna referenca
+Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i patch grafikona napretka. Vlasnik je potvrdio rad grafikona nakon objave. Aktualni udaljeni HEAD i stanje baze nisu neovisno provjereni. Pravila rada: AGENTS.md; plan: ROADMAP.md; povijest: CHANGELOG.md.

@@ -1,0 +1,26 @@
+# Povijest razvoja
+
+Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
+
+## 2026-12-03 — grafikon napretka igrača
+- Dodan grafikon ukupne ocjene kroz vrijeme za odabranog igrača, uz postojeće filtre sezone i kategorije. Više ocjena istog dana prikazuje se kao prosjek; potrebna su najmanje dva različita datuma.
+- Patch mijenja `src/client/components/PerformanceView.tsx` i `src/client/i18n/translations.ts`; bez backend ili DB izmjena.
+- Vlasnik potvrdio objavu i funkcionalnost višestrukih evaluacija/grafikona. Puni automatizirani testovi ove nadogradnje nisu neovisno potvrđeni.
+- Predložen tag `stable-2026-12-03-v2`; njegovo stvaranje/push nije potvrđeno.
+
+## 2026-12-03 — stabilna izvješća prisutnosti
+- Tag `stable-2026-12-03` prema dosadašnjem radu; dostupna je lokalna arhiva tog taga.
+- Nakon regresije prijave primijenjen patch `sn-restore-reports.patch`, zadržavajući nadogradnju izvješća i uklanjajući problematične izmjene sigurnosne faze 2 iz aktivnog koda.
+- Vlasnik potvrdio prijavu, vremenske filtre i mjesečno izvješće. U izvješćima su planirani/implementirani dodatni vremenski rasponi, pregled, CSV i ispis; nisu svi pojedinačno ručno potvrđeni.
+
+## 2026-12-02/03 — povratak stabilnosti
+- Ranija stabilna referenca `2dc4dc6`; povratak kroz novi commit `d1d7be7` prema dosadašnjem radu, uz očuvanje Git povijesti.
+- Sigurnosna faza 2 izazvala je Internal Server Error. Zabilježeni problemi: TLS/self-signed certificate chain te `repo.getSchoolForAuth is not a function` na `/api/auth/me` i `/api/auth/logout` nakon ponovne sinkronizacije/nadogradnje.
+- Prema dosadašnjem radu udaljena migracija 0005 i dodatne Vercel varijable ostale su nakon povratka koda. Ne uklanjati ih niti ponovno primjenjivati bez analize.
+- Pouka: ne sinkronizirati zastarjeli AI Studio workspace s main; raditi iz aktualnog commita i odvojiti sigurnosne izmjene od funkcionalnih nadogradnji.
+
+## Ranija konsolidacija
+- React/Express/PostgreSQL/Supabase Auth/RLS/Vercel arhitektura. Ranije izvješće navodi lint/build uspješne i 39/40 testova prošlo, jedan preskočen. To nije rezultat nove provjere niti dokaz trenutnog stanja.
+
+## Pravilo evidencije
+Za svaku buduću odobrenu nadogradnju upisati datum, commit/tag ako je potvrđen, sažetak promjena, rezultate provjera i otvorene rizike. Ne označavati verziju stabilnom prije potvrde vlasnika.
