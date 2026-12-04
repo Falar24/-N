@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — individualni razvoj igrača
+- Dodani radar četiriju sposobnosti, usporedba prvog i posljednjeg dana s razlikama te vremenski grafikon s dnevnim prosjecima.
+- Odabir igrača, sezone, kategorije i razdoblja primjenjuje se na sve prikaze evaluacija. Postojeći ciljevi odabranog igrača prikazuju status, rok i spremljeni napredak.
+- Izmjene su u sučelju Individualnog razvoja i prijevodima. Pregled vlasnika i objava su na čekanju.
+
 ## 2026-12-03 — grafikon napretka igrača
 - Dodan grafikon ukupne ocjene kroz vrijeme za odabranog igrača, uz postojeće filtre sezone i kategorije. Više ocjena istog dana prikazuje se kao prosjek; potrebna su najmanje dva različita datuma.
 - Patch mijenja `src/client/components/PerformanceView.tsx` i `src/client/i18n/translations.ts`; bez backend ili DB izmjena.
