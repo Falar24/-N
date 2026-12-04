@@ -1,3 +1,5 @@
+import { InMemoryRepository } from '../src/server/db/in-memory-repository.ts';
+import { createSeededStore } from '../src/server/db/store.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -123,6 +125,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0003_rls_hardening.sql',
     '0004_multiple_head_coaches.sql',
     '0006_matches_tournaments.sql',
+    '0007_scoring_and_discipline.sql',
   ]);
 
   const secondRun = await runMigrations(pool);
@@ -281,4 +284,33 @@ test('toDeterministicUuid generates valid stable UUIDs', () => {
 
   const existing = '123e4567-e89b-12d3-a456-426614174000';
   assert.equal(toDeterministicUuid(existing), existing);
+});
+
+test('Scoring migration preserves the legacy default and defines event uniqueness and private data policies', async () => {
+  const sql = await fs.readFile(path.join(process.cwd(), 'supabase/migrations/0007_scoring_and_discipline.sql'), 'utf8');
+  assert.match(sql, /rating_scale smallint NOT NULL DEFAULT 5/);
+  assert.match(sql, /one_evaluation_per_training_player/);
+  assert.match(sql, /PRIMARY KEY \(school_id, event_type, event_id, player_id\)/);
+  assert.match(sql, /FOREIGN KEY \(rule_id, school_id\)/);
+  assert.match(sql, /event_discipline ENABLE ROW LEVEL SECURITY/);
+  assert.match(sql, /attendance_private_columns.+AS RESTRICTIVE/);
+});
+
+test('PostgreSQL and in-memory reads expose the same normalized sports scores', async () => {
+  const store = createSeededStore();
+  const memory = new InMemoryRepository(store);
+  for (const id of ['eval-demo-1', 'eval-demo-b-1']) {
+    const raw = store.playerEvaluations.get(id)!;
+    const uuid = toDeterministicUuid(id);
+    const { pool } = createFakePgPool((sql) => ({
+      rows: sql.includes('public.player_evaluations') ? [{ ...raw, id: uuid }] : [],
+    }));
+    const pg = new PostgresRepository(pool);
+    const pgResult = await pg.getEvaluationById(uuid);
+    const memoryResult = await memory.getEvaluationById(id);
+    assert.equal(pgResult?.rating_scale, memoryResult?.rating_scale);
+    assert.equal(pgResult?.technical_rating, memoryResult?.technical_rating);
+    assert.equal(pgResult?.overall_rating, memoryResult?.overall_rating);
+    assert.equal(pgResult?.comment_adjustment, memoryResult?.comment_adjustment);
+  }
 });

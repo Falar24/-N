@@ -1,3 +1,4 @@
+import { normalizeEvaluation, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { Tournament } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
 import {
@@ -969,6 +970,14 @@ export class InMemoryRepository implements AcademyRepository {
 
     const now = new Date().toISOString();
     for (const entry of input.entries) {
+      if (!entry.discipline) continue;
+      const previous = this.eventDiscipline.get([training.school_id, 'training', training.id, entry.player_id].join(':'));
+      if ((previous?.changed_at ?? null) !== (entry.discipline_previous_at ?? null)) {
+        throw new RepositoryError(409, 'Attendance changed; reload and try again');
+      }
+    }
+
+    for (const entry of input.entries) {
       let existingRecord: AttendanceRecord | undefined;
       for (const rec of this.store.attendanceRecords.values()) {
         if (
@@ -984,7 +993,13 @@ export class InMemoryRepository implements AcademyRepository {
       if (existingRecord) {
         existingRecord.status = entry.status;
         existingRecord.absence_reason = entry.absence_reason;
-        existingRecord.training_rating = entry.training_rating;
+        if (entry.training_rating !== undefined) {
+          if (existingRecord.rating_scale !== 10 && existingRecord.training_rating !== null) {
+            existingRecord.original_training_rating ??= existingRecord.training_rating;
+          }
+          existingRecord.rating_scale = 10;
+          existingRecord.training_rating = entry.training_rating;
+        }
         existingRecord.notes = entry.notes;
         existingRecord.recorded_by_user_id = input.recorded_by_user_id;
         existingRecord.updated_at = now;
@@ -999,13 +1014,18 @@ export class InMemoryRepository implements AcademyRepository {
           season_id: training.season_id,
           status: entry.status,
           absence_reason: entry.absence_reason,
-          training_rating: entry.training_rating,
+          training_rating: entry.training_rating ?? null,
+          rating_scale: 10,
           notes: entry.notes,
           recorded_by_user_id: input.recorded_by_user_id,
           created_at: now,
           updated_at: now,
         });
       }
+    }
+
+    for (const entry of input.entries) {
+      if (entry.discipline) void this.saveEventDiscipline(entry.discipline, entry.discipline_previous_at ?? null);
     }
 
     if (input.mark_completed && training.status !== TrainingStatus.CANCELLED) {
@@ -1029,6 +1049,41 @@ export class InMemoryRepository implements AcademyRepository {
       .map((ev) => this.store.getEvaluationWithDetails(ev));
   }
 
+  private readonly scoringRules = new Map<string, ScoringRuleVersion>();
+  private readonly eventDiscipline = new Map<string, EventDiscipline>();
+
+  public async listScoringRules(schoolId: string) {
+    return [...this.scoringRules.values()].filter((rule) => rule.school_id === schoolId);
+  }
+
+  public async createScoringRules(rule: ScoringRuleVersion) {
+    if ([...this.scoringRules.values()].some((existing) =>
+      existing.school_id === rule.school_id && existing.effective_on === rule.effective_on)) {
+      throw new RepositoryError(409, 'A scoring rule already starts on this date');
+    }
+    this.scoringRules.set(rule.id, rule);
+  }
+
+  public async listEventDiscipline(schoolId: string, filters: { playerId?: string; eventId?: string }) {
+    return [...this.eventDiscipline.values()].filter((record) => record.school_id === schoolId &&
+      (!filters.playerId || record.player_id === filters.playerId) && (!filters.eventId || record.event_id === filters.eventId));
+  }
+
+  public async saveEventDiscipline(change: Omit<EventDiscipline, 'history'>, previousAt: string | null) {
+    const key = [change.school_id, change.event_type, change.event_id, change.player_id].join(':');
+    const previous = this.eventDiscipline.get(key);
+    if ((previous?.changed_at ?? null) !== previousAt) {
+      throw new RepositoryError(409, 'Attendance changed; reload and try again');
+    }
+    const history = previous ? [...previous.history, {
+      status: previous.status, expected: previous.expected, reason: previous.reason,
+      late_minutes: previous.late_minutes, reason_code: previous.reason_code, changed_by: previous.changed_by, changed_at: previous.changed_at,
+    }] : [];
+    const result = { ...change, rule_id: previous?.rules_pinned ? previous.rule_id : change.rule_id, rules_pinned: Boolean(previous?.rules_pinned || change.rules_pinned), history };
+    this.eventDiscipline.set(key, result);
+    return result;
+  }
+
   public async listEvaluations(
     schoolId: string,
     filters: {
@@ -1043,7 +1098,7 @@ export class InMemoryRepository implements AcademyRepository {
         if (ev.school_id !== schoolId) return false;
         if (filters.assignedCatIds) {
           const player = this.store.players.get(ev.player_id);
-          const canSeeViaCurrentPlayer = !ev.match_id && !ev.tournament_id && player && filters.assignedCatIds.has(player.category_id);
+          const canSeeViaCurrentPlayer = !ev.match_id && !ev.tournament_id && !ev.training_id && player && filters.assignedCatIds.has(player.category_id);
           if (!filters.assignedCatIds.has(ev.category_id) && !canSeeViaCurrentPlayer) return false;
         }
         if (filters.categoryId && ev.category_id !== filters.categoryId) return false;
@@ -1056,19 +1111,23 @@ export class InMemoryRepository implements AcademyRepository {
   }
 
   public async getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null> {
-    return this.store.playerEvaluations.get(evaluationId) ?? null;
+    const evaluation = this.store.playerEvaluations.get(evaluationId);
+    return evaluation ? normalizeEvaluation(evaluation) : null;
   }
 
   public async createEvaluation(input: CreateEvaluationInput): Promise<PlayerEvaluationWithDetails> {
-    if ((input.match_id || input.tournament_id) && [...this.store.playerEvaluations.values()].some((evaluation) =>
+    if ((input.match_id || input.tournament_id || input.training_id) && [...this.store.playerEvaluations.values()].some((evaluation) =>
       evaluation.player_id === input.player_id && ((input.match_id && evaluation.match_id === input.match_id) ||
-        (input.tournament_id && evaluation.tournament_id === input.tournament_id)))) {
+        (input.tournament_id && evaluation.tournament_id === input.tournament_id) ||
+        (input.training_id && evaluation.training_id === input.training_id)))) {
       throw new RepositoryError(409, 'An evaluation already exists for this player and event');
     }
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const evaluation: PlayerEvaluation = {
       id,
+      rating_scale: 10,
+      training_id: input.training_id,
       match_id: input.match_id,
       tournament_id: input.tournament_id,
       school_id: input.school_id,
@@ -1104,6 +1163,21 @@ export class InMemoryRepository implements AcademyRepository {
     const ev = this.store.playerEvaluations.get(evaluationId);
     if (!ev) return null;
 
+    const changesRating = patch.technical_rating !== undefined || patch.tactical_rating !== undefined ||
+      patch.physical_rating !== undefined || patch.mental_rating !== undefined || patch.remark_tags !== undefined;
+    if (changesRating && ev.rating_scale !== 10) {
+      if ([patch.technical_rating, patch.tactical_rating, patch.physical_rating, patch.mental_rating].some((value) => value === undefined)) {
+        throw new RepositoryError(400, 'Enter all four ratings to update a historical evaluation');
+      }
+      ev.original_scores = {
+        technical_rating: ev.technical_rating, tactical_rating: ev.tactical_rating,
+        physical_rating: ev.physical_rating, mental_rating: ev.mental_rating,
+        base_rating: ev.base_rating, overall_rating: ev.overall_rating, comment_adjustment: ev.comment_adjustment,
+        remark_tags: ev.remark_tags, rating_scale: 5,
+      };
+      ev.rating_scale = 10;
+    }
+
     if (patch.remark_tags !== undefined) ev.remark_tags = patch.remark_tags;
     if (patch.evaluation_date !== undefined) ev.evaluation_date = patch.evaluation_date;
     if (patch.period_label !== undefined) ev.period_label = patch.period_label;
@@ -1115,16 +1189,10 @@ export class InMemoryRepository implements AcademyRepository {
     if (patch.improvement_areas !== undefined) ev.improvement_areas = patch.improvement_areas;
     if (patch.notes !== undefined) ev.notes = patch.notes;
 
-    const scores = patch.recomputeScores(
-      ev.technical_rating,
-      ev.tactical_rating,
-      ev.physical_rating,
-      ev.mental_rating,
-      ev.remark_tags
-    );
-    ev.base_rating = scores.base_rating;
-    ev.comment_adjustment = scores.comment_adjustment;
-    ev.overall_rating = scores.overall_rating;
+    if (changesRating) {
+      Object.assign(ev, patch.recomputeScores(ev.technical_rating, ev.tactical_rating,
+        ev.physical_rating, ev.mental_rating, ev.remark_tags));
+    }
     ev.updated_at = new Date().toISOString();
 
     return this.store.getEvaluationWithDetails(ev);

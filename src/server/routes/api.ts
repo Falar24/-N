@@ -1,3 +1,5 @@
+import { abilityFields, computeSportsScores as computeEvaluationScores, disciplineStatuses, excusedAbsenceReasons, isSportsRating as isValidRating, scoringEventTypes, type ScoringRuleVersion } from '../../shared/scoring.ts';
+import { buildScoringReport, getScoringEvent, playerScoring, rulesForEvent } from '../scoring.ts';
 import { competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
 import { RepositoryError } from '../db/repository.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
@@ -12,6 +14,7 @@ import {
   EvaluationRemarkCode,
   MatchStatus,
   PlayerGender,
+  type ParentChildProfile,
   PlayerPosition,
   PlayerStatus,
   ReportType,
@@ -51,6 +54,22 @@ const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus))
 const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
 const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
 const VALID_REMARK_CODES = new Set<string>(Object.values(EvaluationRemarkCode));
+
+function publicChildProfile(child: ParentChildProfile) {
+  return {
+    ...child,
+    attendance: {
+      ...child.attendance,
+      history: child.attendance.history.map(({ notes, absence_reason, ...record }) => record),
+    },
+    evaluations: child.evaluations.map(({ notes, original_scores, ...evaluation }) => evaluation),
+    matches: { ...child.matches, history: child.matches.history.map(({ notes, ...match }) => match) },
+  };
+}
+
+function scoringToday() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zagreb', dateStyle: 'short' }).format(new Date());
+}
 
 function isCalendarDate(value: unknown): value is string {
   if (!isValidDateString(value)) return false;
@@ -121,23 +140,7 @@ function parseRemarkTags(raw: unknown): EvaluationRemarkCode[] | null {
   return unique;
 }
 
-function computeEvaluationScores(
-  technical: number,
-  tactical: number,
-  physical: number,
-  mental: number,
-  remarkTags: EvaluationRemarkCode[]
-): { base_rating: number; comment_adjustment: number; overall_rating: number } {
-  const base_rating = Number(((technical + tactical + physical + mental) / 4).toFixed(1));
-  const rawAdj = remarkTags.reduce((sum, code) => sum + EVALUATION_REMARK_CATALOG[code].weight, 0);
-  const comment_adjustment = Number(rawAdj.toFixed(1));
-  const clampedOverall = Math.min(5, Math.max(1, base_rating + comment_adjustment));
-  return {
-    base_rating,
-    comment_adjustment,
-    overall_rating: Number(clampedOverall.toFixed(1)),
-  };
-}
+
 
 function sanitizeCsvCell(value: string | number): string {
   const raw = String(value ?? '');
@@ -149,9 +152,7 @@ function sanitizeCsvCell(value: string | number): string {
   return formulaSafe;
 }
 
-function isValidRating(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5;
-}
+
 
 function isValidProgress(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
@@ -1212,11 +1213,12 @@ export function createApiRouter(
       const rated = history.filter((h) => h.training_rating !== null);
       const avg_training_rating =
         rated.length > 0
-          ? Number((rated.reduce((s, h) => s + (h.training_rating ?? 0), 0) / rated.length).toFixed(1))
+          ? Number((rated.reduce((s, h) => s + (h.training_rating ?? 0), 0) / rated.length).toFixed(2))
           : null;
 
       return res.json({
-        history,
+        history: req.auth!.user.role === UserRole.PARENT
+          ? history.map(({ notes, absence_reason, ...record }) => record) : history,
         summary: { total, present, late, absent, excused, rate, avg_training_rating },
       });
     })
@@ -1506,6 +1508,12 @@ export function createApiRouter(
       if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
       if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
 
+      const evaluations = await repo.listEvaluations(training.school_id, {
+        assignedCatIds: null, categoryId: training.category_id, seasonId: training.season_id,
+      });
+      if (evaluations.some((evaluation) => evaluation.training_id === training.id)) {
+        return res.status(409).json({ error: 'A training with evaluations cannot be deleted' });
+      }
       await repo.deleteTraining(training.id);
       return res.json({ success: true, id: training.id });
     })
@@ -1544,6 +1552,16 @@ export function createApiRouter(
         return res.status(400).json({ error: 'entries array is required' });
       }
 
+      const attendance = await repo.getTrainingAttendance(training.id);
+      const roster = new Set(attendance?.roster.map((item) => item.player_id));
+      if (new Set(entries.map((entry) => entry?.player_id)).size !== entries.length) {
+        return res.status(400).json({ error: 'Duplicate attendance entries' });
+      }
+      const caller = req.auth!.user;
+      const [disciplineRecords, scoringRules] = training.session_date <= scoringToday() && training.status !== TrainingStatus.CANCELLED
+        ? await Promise.all([repo.listEventDiscipline(training.school_id, { eventId: training.id }), repo.listScoringRules(training.school_id)])
+        : [[], []];
+      const isClassifiable = training.session_date <= scoringToday() && training.status !== TrainingStatus.CANCELLED;
       const normalizedEntries: UpsertAttendanceEntry[] = [];
       for (const entry of entries) {
         if (!entry || !isNonEmptyString(entry.player_id) || !VALID_ATTENDANCE_STATUSES.has(entry.status)) {
@@ -1556,6 +1574,7 @@ export function createApiRouter(
         if (player.school_id !== training.school_id) {
           return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
         }
+        if (!roster.has(player.id)) return res.status(403).json({ error: 'Player does not belong to this training' });
         if (entry.absence_reason !== undefined && !VALID_ABSENCE_REASONS.has(entry.absence_reason)) {
           return res.status(400).json({ error: 'Invalid absence_reason value' });
         }
@@ -1564,9 +1583,9 @@ export function createApiRouter(
             typeof entry.training_rating !== 'number' ||
             !Number.isInteger(entry.training_rating) ||
             entry.training_rating < 1 ||
-            entry.training_rating > 5
+            entry.training_rating > 10
           ) {
-            return res.status(400).json({ error: 'training_rating must be an integer between 1 and 5' });
+            return res.status(400).json({ error: 'training_rating must be an integer between 1 and 10' });
           }
         }
 
@@ -1579,8 +1598,21 @@ export function createApiRouter(
           ? null
           : typeof entry.training_rating === 'number'
             ? entry.training_rating
-            : null;
+            : entry.training_rating === null ? null : undefined;
         const notes = typeof entry.notes === 'string' ? entry.notes.trim() : '';
+
+        const previous = attendance?.roster.find((item) => item.player_id === player.id)?.record;
+        const classified = disciplineRecords.find((record) => record.event_type === 'training' && record.player_id === player.id);
+        const excused = status === AttendanceStatus.EXCUSED || absenceReason === AbsenceReason.ILLNESS || absenceReason === AbsenceReason.INJURY;
+        if (caller.role === UserRole.ASSISTANT_COACH && classified?.status &&
+          previous?.status !== status && (excused || classified.status.endsWith('_excused'))) {
+          return res.sendStatus(403);
+        }
+        const updateClassification = isClassifiable &&
+          (previous?.status !== status || (isAbsentOrExcused && previous?.absence_reason !== absenceReason));
+        const classification = status === AttendanceStatus.PRESENT ? 'on_time'
+          : excused ? 'absent_excused' : status === AttendanceStatus.ABSENT ? 'absent_unexcused' : null;
+        const rule = updateClassification ? rulesForEvent(scoringRules, training.session_date, classified) : null;
 
         normalizedEntries.push({
           player_id: entry.player_id,
@@ -1588,6 +1620,18 @@ export function createApiRouter(
           absence_reason: absenceReason,
           training_rating: trainingRating,
           notes,
+          discipline_previous_at: classified?.changed_at ?? null,
+          discipline: updateClassification ? {
+            school_id: training.school_id, category_id: training.category_id, season_id: training.season_id,
+            event_id: training.id, event_type: 'training', event_date: training.session_date, player_id: player.id,
+            expected: true, status: classification, late_minutes: null, reason: isAbsentOrExcused ? absenceReason : '',
+            reason_code: classification === 'absent_excused'
+              ? absenceReason === 'illness' || absenceReason === 'injury' ? absenceReason : 'approved' : null,
+            changed_by: caller.id, changed_at: new Date().toISOString(),
+            rule_id: rule && 'effective_on' in rule ? (rule as ScoringRuleVersion).id : null,
+            rules_pinned: Boolean(classification || classified?.rules_pinned),
+          } : undefined,
+
         });
       }
 
@@ -1623,8 +1667,10 @@ export function createApiRouter(
       const caller = req.auth!.user;
       const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
         ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : null;
-      return res.json({ evaluations: categories ? evaluations.filter((evaluation) =>
-        (!evaluation.match_id && !evaluation.tournament_id) || categories.has(evaluation.category_id)) : evaluations });
+      const scoped = categories ? evaluations.filter((evaluation) =>
+        (!evaluation.match_id && !evaluation.tournament_id && !evaluation.training_id) || categories.has(evaluation.category_id)) : evaluations;
+      return res.json({ evaluations: caller.role === UserRole.PARENT
+        ? scoped.map(({ notes, original_scores, ...evaluation }) => evaluation) : scoped });
 
     })
   );
@@ -1677,7 +1723,7 @@ export function createApiRouter(
       const totalAssists = playedItems.reduce((acc, item) => acc + item.assists, 0);
 
       return res.json({
-        history,
+        history: caller.role === UserRole.PARENT ? history.map(({ notes, ...match }) => match) : history,
         summary: {
           appearances: playedItems.length,
           minutes_played: totalMinutes,
@@ -1766,7 +1812,7 @@ export function createApiRouter(
       ) {
         return res.status(400).json({
           error:
-            'player_id, evaluation_date, period_label, and integer ratings (1-5) for technical, tactical, physical, and mental are required',
+            'player_id, evaluation_date, period_label, and integer ratings (1-10) for technical, tactical, physical, and mental are required',
         });
       }
 
@@ -1782,26 +1828,37 @@ export function createApiRouter(
       if (player.school_id !== scopedSchoolId) {
         return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
       }
-      const { match_id, tournament_id } = req.body;
+      const { match_id, tournament_id, training_id } = req.body;
       if ((match_id !== undefined && !isNonEmptyString(match_id)) ||
-        (tournament_id !== undefined && !isNonEmptyString(tournament_id)) || (match_id && tournament_id)) {
+        (tournament_id !== undefined && !isNonEmptyString(tournament_id)) ||
+        (training_id !== undefined && !isNonEmptyString(training_id)) || [match_id, tournament_id, training_id].filter(Boolean).length > 1) {
         return res.status(400).json({ error: 'Select one evaluation event' });
       }
 
       let categoryId = player.category_id;
       let eventSeasonId: string | undefined;
-      if (match_id || tournament_id) {
+      if (match_id || tournament_id || training_id) {
         const match = match_id ? await repo.getMatchById(match_id) : null;
         const tournament = tournament_id ? await repo.getTournament(tournament_id) : null;
-        const event = match ?? tournament;
+        const training = training_id ? await repo.getTrainingById(training_id) : null;
+        const event = match ?? tournament ?? training;
         if (!event || event.school_id !== scopedSchoolId) return res.sendStatus(403);
         if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
         if (match?.tournament_id) return res.status(400).json({ error: 'Evaluate the tournament as a whole' });
         if (event.category_id !== player.category_id) {
           const scopedRoster = match && await repo.getMatchAppearances(match.id);
-          const belongs = tournament?.player_ids.includes(player.id) ||
+          const trainingRoster = training && await repo.getTrainingAttendance(training.id);
+          const belongs = tournament?.player_ids.includes(player.id) || trainingRoster?.roster.some((item) => item.player_id === player.id) ||
             scopedRoster?.roster.some((item) => item.player_id === player.id && item.appearance);
           if (!belongs) return res.sendStatus(403);
+        }
+        const eventType = training ? 'training' : match ? 'match' : 'tournament';
+        const presence = (await repo.listEventDiscipline(scopedSchoolId, { playerId: player.id, eventId: event.id }))
+          .find((record) => record.event_type === eventType);
+        const legacyAttendance = training && !presence?.status ? await repo.getTrainingAttendance(training.id) : null;
+        const legacyStatus = legacyAttendance?.roster.find((item) => item.player_id === player.id)?.record?.status;
+        if (presence?.status?.startsWith('absent_') || legacyStatus === 'absent' || legacyStatus === 'excused') {
+          return res.status(400).json({ error: 'An absent player cannot receive a sports evaluation for this event' });
         }
         categoryId = event.category_id;
         eventSeasonId = event.season_id;
@@ -1822,6 +1879,7 @@ export function createApiRouter(
       );
 
       const evaluation = await repo.createEvaluation({
+        training_id,
         match_id,
         tournament_id,
         school_id: scopedSchoolId,
@@ -1860,7 +1918,7 @@ export function createApiRouter(
       if (!assertResourceBelongsToTenant(req, res, ev.school_id)) return;
 
       const player = await repo.getPlayerById(ev.player_id);
-      const effectiveCategoryId = ev.match_id || ev.tournament_id ? ev.category_id : player?.category_id ?? ev.category_id;
+      const effectiveCategoryId = ev.match_id || ev.tournament_id || ev.training_id ? ev.category_id : player?.category_id ?? ev.category_id;
       if (!(await assertCoachCategoryAccess(repo, req, res, effectiveCategoryId))) return;
 
       if (
@@ -1884,6 +1942,10 @@ export function createApiRouter(
         improvement_areas,
         notes,
       } = req.body ?? {};
+
+      if (abilityFields.some((field) => Object.hasOwn(req.body ?? {}, field) && !isValidRating(req.body[field]))) {
+        return res.status(400).json({ error: 'Ratings must be integers between 1 and 10' });
+      }
 
       let parsedTags: EvaluationRemarkCode[] | undefined;
       if (remark_tags !== undefined) {
@@ -2536,7 +2598,7 @@ export function createApiRouter(
         }
       }
 
-      const report = await repo.buildReportPreview(scopedSchoolId, {
+      const options = {
         type: typeParam as ReportType,
         language,
         assignedCatIds,
@@ -2545,7 +2607,10 @@ export function createApiRouter(
         dateFrom: dateFromFilter,
         dateTo: dateToFilter,
         periodLabel: periodLabelParam,
-      });
+      } as const;
+      const report = options.type === ReportType.SCORING
+        ? await buildScoringReport(repo, scopedSchoolId, options)
+        : await repo.buildReportPreview(scopedSchoolId, options);
 
       return res.json({ report });
     })
@@ -2613,7 +2678,7 @@ export function createApiRouter(
         }
       }
 
-      const report = await repo.buildReportPreview(scopedSchoolId, {
+      const options = {
         type: typeParam as ReportType,
         language,
         assignedCatIds,
@@ -2622,7 +2687,10 @@ export function createApiRouter(
         dateFrom: dateFromFilter,
         dateTo: dateToFilter,
         periodLabel: periodLabelParam,
-      });
+      } as const;
+      const report = options.type === ReportType.SCORING
+        ? await buildScoringReport(repo, scopedSchoolId, options)
+        : await repo.buildReportPreview(scopedSchoolId, options);
 
       const lines = [
         report.columns.map(sanitizeCsvCell).join(','),
@@ -2647,7 +2715,7 @@ export function createApiRouter(
     asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
       const caller = req.auth!.user;
       const children = await repo.getParentChildrenProfiles(caller.id, caller.school_id);
-      return res.json({ children });
+      return res.json({ children: children.map(publicChildProfile) });
     })
   );
 
@@ -2664,9 +2732,137 @@ export function createApiRouter(
       if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
 
       const child = await repo.getParentChildProfileByPlayerId(player.id);
-      return res.json({ child });
+      return res.json({ child: child && publicChildProfile(child) });
     })
   );
+
+  const scoringAdministrators = requireRole(UserRole.SCHOOL_ADMIN);
+  router.get('/scoring/rules', auth, scoringAdministrators, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    return res.json({ rules: await repo.listScoringRules(req.auth!.user.school_id) });
+  }));
+  router.post('/scoring/rules', auth, scoringAdministrators, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const { effective_on, late_cap, late_deduction, absence_score, late_discipline } = req.body ?? {};
+    const today = scoringToday();
+    const halfStep = (value: unknown, maximum: number) => typeof value === 'number' && value >= 0 &&
+      value <= maximum && Number.isInteger(value * 2);
+    if (!isCalendarDate(effective_on) || effective_on <= today || !isValidRating(late_cap) ||
+      !halfStep(late_deduction, 3) || !halfStep(absence_score, 1) ||
+      !isNonNegativeInt(late_discipline) || late_discipline > 100) {
+      return res.status(400).json({ error: 'Invalid scoring rule or effective date; choose a future date' });
+    }
+    const caller = req.auth!.user;
+    const rule: ScoringRuleVersion = { id: crypto.randomUUID(), school_id: caller.school_id, created_by: caller.id,
+      effective_on, late_cap, late_deduction, absence_score, late_discipline };
+    await repo.createScoringRules(rule);
+    return res.status(201).json({ rule });
+  }));
+
+  const disciplineStaff = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
+  router.get('/scoring/events/:type/:id', auth, disciplineStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const type = scoringEventTypes.find((value) => value === req.params.type);
+    const event = type && await getScoringEvent(repo, type, req.params.id);
+    if (!event || !type) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+    const [allRecords, players, training] = await Promise.all([
+      repo.listEventDiscipline(event.school_id, { eventId: req.params.id }),
+      repo.listPlayers(event.school_id, { assignedCatIds: null, categoryId: event.category_id }),
+      type === 'training' ? repo.getTrainingAttendance(event.id) : null,
+    ]);
+    const records = allRecords.filter((row) => row.event_type === type && row.category_id === event.category_id);
+    const candidates = new Map(players.map((player) => [player.id, {
+      id: player.id, name: `${player.first_name} ${player.last_name}`, expected: type === 'training' ||
+        ('player_ids' in event && event.player_ids.includes(player.id)), legacy_status: null as string | null,
+    }]));
+    for (const item of training?.roster ?? []) {
+      candidates.set(item.player_id, { id: item.player_id, name: `${item.first_name} ${item.last_name}`,
+        expected: true, legacy_status: item.record?.status ?? null });
+    }
+    const invited = 'player_ids' in event ? event.player_ids : [];
+    for (const id of new Set([...invited, ...records.map((record) => record.player_id)])) {
+      if (candidates.has(id)) continue;
+      const player = await repo.getPlayerById(id);
+      if (player?.school_id === event.school_id) candidates.set(id, {
+        id, name: `${player.first_name} ${player.last_name}`, expected: invited.includes(id), legacy_status: null,
+      });
+    }
+    return res.json({ records, players: [...candidates.values()], cancelled: event.cancelled });
+  }));
+  router.post('/scoring/events/:type/:id', auth, disciplineStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const type = scoringEventTypes.find((value) => value === req.params.type);
+    const event = type && await getScoringEvent(repo, type, req.params.id);
+    if (!event || !type) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+    if (event.cancelled) return res.status(400).json({ error: 'Cancelled events cannot be classified' });
+
+    const { player_id, status, expected, late_minutes, reason, reason_code } = req.body ?? {};
+    const excusedReason = excusedAbsenceReasons.find((value) => value === reason_code);
+    const classified = excusedReason && (status === 'absent_excused' || status === 'absent_unexcused')
+      ? 'absent_excused' : disciplineStatuses.find((value) => value === status);
+    if (!isNonEmptyString(player_id) || (status !== null && !classified) || typeof expected !== 'boolean' ||
+      (late_minutes != null && (!classified?.startsWith('late_') || !isNonNegativeInt(late_minutes) || late_minutes < 1 || late_minutes > 32767)) ||
+      (reason !== undefined && (typeof reason !== 'string' || reason.length > 1000)) ||
+      (reason_code != null && (!excusedReason || classified !== 'absent_excused'))) {
+      return res.status(400).json({ error: 'Invalid attendance classification' });
+    }
+    const player = await repo.getPlayerById(player_id);
+    if (!player || player.school_id !== event.school_id) return res.sendStatus(403);
+    const existing = (await repo.listEventDiscipline(event.school_id, { playerId: player_id, eventId: event.id }))
+      .find((record) => record.event_type === type);
+    const training = type === 'training' ? await repo.getTrainingAttendance(event.id) : null;
+    const trainingMember = training?.roster.some((item) => item.player_id === player_id) ?? false;
+    const invited = 'player_ids' in event && event.player_ids.includes(player_id);
+    if (player.category_id !== event.category_id && !existing && !trainingMember && !invited) return res.sendStatus(403);
+    const actualExpected = type === 'match' ? expected : type === 'tournament' ? invited : trainingMember;
+    if (classified === 'absent_unexcused' && !actualExpected) {
+      return res.status(400).json({ error: 'Only an expected player can be marked unexcused absent' });
+    }
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.ASSISTANT_COACH &&
+      ((type === 'match' && actualExpected !== (existing?.expected ?? false)) ||
+      (existing?.status?.endsWith('_excused') !== classified?.endsWith('_excused') &&
+        Boolean(existing?.status?.endsWith('_excused') || classified?.endsWith('_excused'))))) return res.sendStatus(403);
+
+    if (classified && event.date > scoringToday()) return res.status(400).json({ error: 'Attendance cannot be classified before the event' });
+    const rules = await repo.listScoringRules(event.school_id);
+    const activeRules = rulesForEvent(rules, event.date, existing);
+    const record = await repo.saveEventDiscipline({
+      event_id: event.id, event_type: type, event_date: event.date, school_id: event.school_id,
+      category_id: event.category_id, season_id: event.season_id, player_id,
+      expected: actualExpected, status: classified ?? null, late_minutes: late_minutes ?? null,
+      reason: typeof reason === 'string' ? reason.trim() : '', reason_code: excusedReason ?? null, changed_by: caller.id, changed_at: new Date().toISOString(),
+      rules_pinned: Boolean(classified || existing?.rules_pinned),
+      rule_id: 'effective_on' in activeRules ? (activeRules as ScoringRuleVersion).id : null,
+    }, existing?.changed_at ?? null);
+    return res.json({ record });
+  }));
+
+  router.get('/players/:id/scoring', auth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const player = await repo.getPlayerById(req.params.id);
+    if (!player) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    const caller = req.auth!.user;
+    const parent = caller.role === UserRole.PARENT;
+    if (parent) {
+      if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
+    } else if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
+    const { from, to, seasonId, categoryId } = req.query;
+    if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) || (from && to && from > to)) {
+      return res.status(400).json({ error: 'Invalid scoring date range' });
+    }
+    const categoryIds = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : undefined;
+    if (typeof categoryId === 'string' && categoryIds && !categoryIds.has(categoryId)) return res.sendStatus(403);
+    const { events, summary } = await playerScoring(repo, player, {
+      categoryIds: typeof categoryId === 'string' ? new Set([categoryId]) : categoryIds, from: isCalendarDate(from) ? from : undefined, to: isCalendarDate(to) ? to : undefined,
+      seasonId: typeof seasonId === 'string' ? seasonId : undefined,
+    });
+    return res.json({
+      summary,
+      events: parent ? events.map(({ reason, deduction, absence_contribution, ...event }) => event) : events,
+    });
+  }));
 
   return router;
 }

@@ -1,3 +1,4 @@
+import { ScoringRulesPanel } from './ScoringPanels.tsx';
 import React from 'react';
 import { Globe, ShieldCheck, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -14,6 +15,7 @@ export function SettingsView() {
         <p className="text-sm text-slate-600 mt-1">{t.settings.subtitle}</p>
       </div>
 
+      {user.role === 'SCHOOL_ADMIN' && <ScoringRulesPanel />}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Account Details */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">

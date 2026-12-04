@@ -1,3 +1,4 @@
+import { normalizeEvaluation, normalizedScore, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
 import type { Tournament, MatchEventFields } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
@@ -233,7 +234,7 @@ function mapAttendance(row: Record<string, unknown>): AttendanceRecord {
     training_rating:
       row.training_rating === null || row.training_rating === undefined
         ? null
-        : Number(row.training_rating),
+        : normalizedScore(Number(row.training_rating), Number(row.rating_scale) === 10 ? 10 : 5),
     notes: String(row.notes ?? ''),
     recorded_by_user_id: String(row.recorded_by_user_id),
     created_at: toIso(row.created_at),
@@ -241,10 +242,13 @@ function mapAttendance(row: Record<string, unknown>): AttendanceRecord {
   };
 }
 
-function mapEvaluation(row: Record<string, unknown>): PlayerEvaluation {
+function rawEvaluation(row: Record<string, unknown>): PlayerEvaluation {
   const rawTags = Array.isArray(row.remark_tags) ? row.remark_tags : [];
-  return {
+  const evaluation: PlayerEvaluation = {
     id: String(row.id),
+    rating_scale: Number(row.rating_scale) === 10 ? 10 : 5,
+    training_id: row.training_id ? String(row.training_id) : null,
+    original_scores: row.original_scores as PlayerEvaluation['original_scores'],
     school_id: String(row.school_id),
     player_id: String(row.player_id),
     category_id: String(row.category_id),
@@ -269,6 +273,11 @@ function mapEvaluation(row: Record<string, unknown>): PlayerEvaluation {
     created_at: toIso(row.created_at),
     updated_at: toIso(row.updated_at),
   };
+  return evaluation;
+}
+
+function mapEvaluation(row: Record<string, unknown>): PlayerEvaluation {
+  return normalizeEvaluation(rawEvaluation(row));
 }
 
 function mapDevelopmentPlan(row: Record<string, unknown>): DevelopmentPlan {
@@ -1818,7 +1827,7 @@ export class PostgresRepository implements AcademyRepository {
       `SELECT ar.id, ar.training_session_id, ts.title AS training_title, ts.session_date,
               ar.category_id, COALESCE(c.name, '') AS category_name,
               ar.season_id, COALESCE(s.name, '') AS season_name,
-              ar.status, ar.absence_reason, ar.training_rating, ar.notes
+              ar.status, ar.absence_reason, ar.training_rating, ar.rating_scale, ar.notes
        FROM public.attendance_records ar
        JOIN public.training_sessions ts ON ts.id = ar.training_session_id AND ts.school_id = ar.school_id
        LEFT JOIN public.categories c ON c.id = ar.category_id
@@ -1841,7 +1850,7 @@ export class PostgresRepository implements AcademyRepository {
       training_rating:
         r.training_rating === null || r.training_rating === undefined
           ? null
-          : Number(r.training_rating),
+          : normalizedScore(Number(r.training_rating), Number(r.rating_scale) === 10 ? 10 : 5),
       notes: String(r.notes ?? ''),
     }));
   }
@@ -1915,7 +1924,7 @@ export class PostgresRepository implements AcademyRepository {
         [catIds]
       ),
       db.query(
-        `SELECT training_session_id, player_id, status, training_rating
+        `SELECT training_session_id, player_id, status, training_rating, rating_scale
          FROM public.attendance_records
          WHERE training_session_id = ANY($1::uuid[])`,
         [trainingIds]
@@ -1972,7 +1981,7 @@ export class PostgresRepository implements AcademyRepository {
         training_rating:
           row.training_rating === null || row.training_rating === undefined
             ? null
-            : Number(row.training_rating),
+            : normalizedScore(Number(row.training_rating), Number(row.rating_scale) === 10 ? 10 : 5),
       });
       attByTraining.set(tid, list);
     }
@@ -2022,7 +2031,7 @@ export class PostgresRepository implements AcademyRepository {
           absent,
           excused,
           rated_count: ratedCount,
-          avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(1)) : null,
+          avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(2)) : null,
         },
       };
     });
@@ -2280,13 +2289,16 @@ export class PostgresRepository implements AcademyRepository {
         await client.query(
           `INSERT INTO public.attendance_records (
              id, school_id, training_session_id, player_id, category_id, season_id,
-             status, absence_reason, training_rating, notes, recorded_by_user_id
+             status, absence_reason, training_rating, notes, recorded_by_user_id, rating_scale
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 10)
            ON CONFLICT (training_session_id, player_id) DO UPDATE SET
              status = EXCLUDED.status,
              absence_reason = EXCLUDED.absence_reason,
-             training_rating = EXCLUDED.training_rating,
+             training_rating = CASE WHEN $12 THEN EXCLUDED.training_rating ELSE attendance_records.training_rating END,
+             rating_scale = CASE WHEN $12 THEN 10 ELSE attendance_records.rating_scale END,
+             original_training_rating = coalesce(attendance_records.original_training_rating,
+               CASE WHEN $12 AND attendance_records.rating_scale = 5 THEN attendance_records.training_rating END),
              notes = EXCLUDED.notes,
              recorded_by_user_id = EXCLUDED.recorded_by_user_id,
              updated_at = NOW()`,
@@ -2302,8 +2314,13 @@ export class PostgresRepository implements AcademyRepository {
             entry.training_rating,
             entry.notes,
             input.recorded_by_user_id,
+            entry.training_rating !== undefined,
           ]
         );
+      }
+
+      for (const entry of input.entries) {
+        if (entry.discipline) await this.saveEventDiscipline(entry.discipline, entry.discipline_previous_at ?? null, client);
       }
 
       if (input.mark_completed && training.status !== TrainingStatus.CANCELLED) {
@@ -2374,6 +2391,61 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
+  public async listScoringRules(schoolId: string): Promise<ScoringRuleVersion[]> {
+    const result = await this.pool.query('SELECT * FROM public.scoring_rule_versions WHERE school_id = $1 ORDER BY effective_on', [schoolId]);
+    return result.rows.map((row) => ({
+      id: String(row.id), school_id: String(row.school_id), effective_on: toDateStr(row.effective_on),
+      created_by: String(row.created_by), late_cap: Number(row.late_cap), late_deduction: Number(row.late_deduction),
+      absence_score: Number(row.absence_score), late_discipline: Number(row.late_discipline),
+    }));
+  }
+
+  public async createScoringRules(rule: ScoringRuleVersion) {
+    const result = await this.pool.query(
+      `INSERT INTO public.scoring_rule_versions
+       (id, school_id, effective_on, created_by, late_cap, late_deduction, absence_score, late_discipline)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,
+      [rule.id, rule.school_id, rule.effective_on, rule.created_by, rule.late_cap, rule.late_deduction, rule.absence_score, rule.late_discipline]
+    );
+    if (!result.rows.length) throw new RepositoryError(409, 'A scoring rule already starts on this date');
+  }
+
+  private mapDiscipline(row: Record<string, unknown>): EventDiscipline {
+    return { ...row, event_date: toDateStr(row.event_date), changed_at: toIso(row.changed_at) } as unknown as EventDiscipline;
+  }
+
+  public async listEventDiscipline(schoolId: string, filters: { playerId?: string; eventId?: string }) {
+    const result = await this.pool.query(
+      `SELECT * FROM public.event_discipline WHERE school_id = $1
+       AND ($2::uuid IS NULL OR player_id = $2) AND ($3::uuid IS NULL OR event_id = $3)`,
+      [schoolId, filters.playerId ?? null, filters.eventId ?? null]);
+    return result.rows.map((row) => this.mapDiscipline(row));
+  }
+
+  public async saveEventDiscipline(change: Omit<EventDiscipline, 'history'>, previousAt: string | null, db: QueryableDb = this.pool) {
+    const d = change;
+    const result = await db.query(
+      `INSERT INTO public.event_discipline AS previous
+       (school_id, category_id, season_id, player_id, event_type, event_id, event_date, rule_id,
+        expected, status, late_minutes, reason, changed_by, changed_at, rules_pinned, reason_code)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+       ON CONFLICT (school_id, event_type, event_id, player_id) DO UPDATE SET
+         rule_id = CASE WHEN previous.rules_pinned THEN previous.rule_id ELSE EXCLUDED.rule_id END,
+         rules_pinned = previous.rules_pinned OR EXCLUDED.rules_pinned,
+         expected = EXCLUDED.expected, status = EXCLUDED.status, late_minutes = EXCLUDED.late_minutes,
+         reason = EXCLUDED.reason, reason_code = EXCLUDED.reason_code, changed_by = EXCLUDED.changed_by, changed_at = EXCLUDED.changed_at,
+         history = previous.history || jsonb_build_array(jsonb_build_object(
+           'expected', previous.expected, 'status', previous.status, 'late_minutes', previous.late_minutes,
+           'reason', previous.reason, 'reason_code', previous.reason_code, 'changed_by', previous.changed_by, 'changed_at', previous.changed_at))
+       WHERE previous.changed_at IS NOT DISTINCT FROM $17::timestamptz
+       RETURNING *`,
+      [d.school_id, d.category_id, d.season_id, d.player_id, d.event_type, d.event_id, d.event_date, d.rule_id,
+        d.expected, d.status, d.late_minutes, d.reason, d.changed_by, d.changed_at, d.rules_pinned, d.reason_code ?? null, previousAt]
+    );
+    if (!result.rows[0]) throw new RepositoryError(409, 'Attendance changed; reload and try again');
+    return this.mapDiscipline(result.rows[0]);
+  }
+
   public async listPlayerEvaluations(
     playerId: string,
     schoolId: string
@@ -2407,7 +2479,7 @@ export class PostgresRepository implements AcademyRepository {
       if (catIds.length === 0) return [];
       const arrParam = `$${idx++}::uuid[]`;
       params.push(catIds);
-      conditions.push(`(ev.category_id = ANY(${arrParam}) OR (ev.match_id IS NULL AND ev.tournament_id IS NULL AND p.category_id = ANY(${arrParam})))`);
+      conditions.push(`(ev.category_id = ANY(${arrParam}) OR (ev.match_id IS NULL AND ev.tournament_id IS NULL AND ev.training_id IS NULL AND p.category_id = ANY(${arrParam})))`);
     }
     if (filters.categoryId) {
       if (!isUuid(filters.categoryId)) return [];
@@ -2450,9 +2522,9 @@ export class PostgresRepository implements AcademyRepository {
          id, school_id, player_id, category_id, season_id, evaluator_user_id,
          evaluation_date, period_label, technical_rating, tactical_rating,
          physical_rating, mental_rating, base_rating, comment_adjustment,
-         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, match_id, tournament_id
+         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, match_id, tournament_id, training_id, rating_scale
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, $21)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, $21, $22, 10)
        ON CONFLICT DO NOTHING
        RETURNING *`,
       [
@@ -2477,6 +2549,7 @@ export class PostgresRepository implements AcademyRepository {
         input.notes,
         input.match_id ?? null,
         input.tournament_id ?? null,
+        input.training_id ?? null,
       ]
     );
     if (!res.rows[0]) throw new RepositoryError(409, 'An evaluation already exists for this player and event');
@@ -2491,19 +2564,25 @@ export class PostgresRepository implements AcademyRepository {
     if (!isUuid(evaluationId)) return null;
     return withPgTransaction(this.pool, async (client) => {
       const existingRes = await client.query(
-        'SELECT * FROM public.player_evaluations WHERE id = $1 LIMIT 1',
+        'SELECT * FROM public.player_evaluations WHERE id = $1 FOR UPDATE',
         [evaluationId]
       );
       if (!existingRes.rows[0]) return null;
-      const ev = mapEvaluation(existingRes.rows[0]);
+      const ev = rawEvaluation(existingRes.rows[0]);
 
+      const changesRating = patch.technical_rating !== undefined || patch.tactical_rating !== undefined ||
+        patch.physical_rating !== undefined || patch.mental_rating !== undefined || patch.remark_tags !== undefined;
+      if (changesRating && ev.rating_scale !== 10 &&
+        [patch.technical_rating, patch.tactical_rating, patch.physical_rating, patch.mental_rating].some((value) => value === undefined)) {
+        throw new RepositoryError(400, 'Enter all four ratings to update a historical evaluation');
+      }
       const nextRemarkTags = patch.remark_tags ?? ev.remark_tags;
       const nextTech = patch.technical_rating ?? ev.technical_rating;
       const nextTact = patch.tactical_rating ?? ev.tactical_rating;
       const nextPhys = patch.physical_rating ?? ev.physical_rating;
       const nextMent = patch.mental_rating ?? ev.mental_rating;
 
-      const scores = patch.recomputeScores(nextTech, nextTact, nextPhys, nextMent, nextRemarkTags);
+      const scores = changesRating ? patch.recomputeScores(nextTech, nextTact, nextPhys, nextMent, nextRemarkTags) : ev;
 
       const updatedRes = await client.query(
         `UPDATE public.player_evaluations
@@ -2520,6 +2599,12 @@ export class PostgresRepository implements AcademyRepository {
              strengths = $12,
              improvement_areas = $13,
              notes = $14,
+             original_scores = CASE WHEN $15 AND rating_scale = 5 THEN coalesce(original_scores,
+               jsonb_build_object('technical_rating', technical_rating, 'tactical_rating', tactical_rating,
+                 'physical_rating', physical_rating, 'mental_rating', mental_rating, 'base_rating', base_rating,
+                 'overall_rating', overall_rating, 'comment_adjustment', comment_adjustment, 'remark_tags', remark_tags, 'rating_scale', 5))
+               ELSE original_scores END,
+             rating_scale = CASE WHEN $15 THEN 10 ELSE rating_scale END,
              updated_at = NOW()
          WHERE id = $1
          RETURNING *`,
@@ -2538,6 +2623,7 @@ export class PostgresRepository implements AcademyRepository {
           patch.strengths ?? ev.strengths,
           patch.improvement_areas ?? ev.improvement_areas,
           patch.notes ?? ev.notes,
+          changesRating,
         ]
       );
       const [detailed] = await this.hydrateEvaluationsWithDetails(client, [
@@ -3277,7 +3363,7 @@ export class PostgresRepository implements AcademyRepository {
         ? Math.round(((presentCount + lateCount) / scopedAttendance.length) * 100)
         : null;
     const ratedAttendance = scopedAttendance.filter((a) => a.training_rating !== null);
-    const round1 = (val: number) => Number(val.toFixed(1));
+    const round1 = (val: number) => Number(val.toFixed(2));
     const avgAttendanceTrainingRating =
       ratedAttendance.length > 0
         ? round1(
@@ -3695,7 +3781,7 @@ export class PostgresRepository implements AcademyRepository {
         const rated = records.filter((r) => r.training_rating !== null);
         const avgTrainingRating =
           rated.length > 0
-            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(1)}/5`
+            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(2)}/10`
             : '—';
         return [
           `${p.first_name} ${p.last_name}`,
@@ -3778,14 +3864,14 @@ export class PostgresRepository implements AcademyRepository {
         );
         const avg = (getter: (e: PlayerEvaluation) => number) =>
           evals.length > 0
-            ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(1))
+            ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(2))
             : '—';
         const adjAvgNum =
           evals.length > 0
-            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(1))
+            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(2))
             : null;
         const adjFormatted =
-          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(1)}` : adjAvgNum.toFixed(1);
+          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(2)}` : adjAvgNum.toFixed(2);
         let praiseCount = 0;
         let warningCount = 0;
         for (const ev of evals) {
@@ -3926,7 +4012,7 @@ export class PostgresRepository implements AcademyRepository {
             (
               ratedAttendance.reduce((sum, h) => sum + (h.training_rating ?? 0), 0) /
               ratedAttendance.length
-            ).toFixed(1)
+            ).toFixed(2)
           )
         : null;
 

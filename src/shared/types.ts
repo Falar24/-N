@@ -1,3 +1,4 @@
+import type { RatingScale } from './scoring.ts';
 import type { EvaluationEventFields, MatchEventFields } from './match-events.ts';
 export const UserRole = {
   SUPERADMIN: 'SUPERADMIN',
@@ -314,6 +315,8 @@ export interface TrainingListResponse {
 }
 
 export interface AttendanceRecord {
+  original_training_rating?: number;
+  rating_scale?: RatingScale;
   id: string;
   school_id: string;
   training_session_id: string;
@@ -339,6 +342,7 @@ export interface AttendanceRosterItem {
 }
 
 export interface PlayerAttendanceHistoryItem {
+  rating_scale?: RatingScale;
   id: string;
   training_session_id: string;
   training_title: string;
@@ -407,46 +411,48 @@ export const EVALUATION_REMARK_CATALOG: Record<
   [EvaluationRemarkCode.WORK_ETHIC]: {
     code: EvaluationRemarkCode.WORK_ETHIC,
     sentiment: EvaluationRemarkSentiment.POSITIVE,
-    weight: 0.2,
+    weight: 0.5,
   },
   [EvaluationRemarkCode.TEAM_PLAY]: {
     code: EvaluationRemarkCode.TEAM_PLAY,
     sentiment: EvaluationRemarkSentiment.POSITIVE,
-    weight: 0.2,
+    weight: 0.5,
   },
   [EvaluationRemarkCode.DISCIPLINE_FOCUS]: {
     code: EvaluationRemarkCode.DISCIPLINE_FOCUS,
     sentiment: EvaluationRemarkSentiment.POSITIVE,
-    weight: 0.2,
+    weight: 0,
   },
   [EvaluationRemarkCode.GAME_IMPACT]: {
     code: EvaluationRemarkCode.GAME_IMPACT,
     sentiment: EvaluationRemarkSentiment.POSITIVE,
-    weight: 0.2,
+    weight: 0.5,
   },
   [EvaluationRemarkCode.LACK_OF_FOCUS]: {
     code: EvaluationRemarkCode.LACK_OF_FOCUS,
     sentiment: EvaluationRemarkSentiment.NEGATIVE,
-    weight: -0.2,
+    weight: -0.5,
   },
   [EvaluationRemarkCode.ATTITUDE_DISCIPLINE]: {
     code: EvaluationRemarkCode.ATTITUDE_DISCIPLINE,
     sentiment: EvaluationRemarkSentiment.NEGATIVE,
-    weight: -0.2,
+    weight: 0,
   },
   [EvaluationRemarkCode.EFFORT_DROP]: {
     code: EvaluationRemarkCode.EFFORT_DROP,
     sentiment: EvaluationRemarkSentiment.NEGATIVE,
-    weight: -0.2,
+    weight: -0.5,
   },
   [EvaluationRemarkCode.TACTICAL_NEGLIGENCE]: {
     code: EvaluationRemarkCode.TACTICAL_NEGLIGENCE,
     sentiment: EvaluationRemarkSentiment.NEGATIVE,
-    weight: -0.2,
+    weight: -0.5,
   },
 };
 
 export interface PlayerEvaluation extends EvaluationEventFields {
+  original_scores?: Record<string, unknown>;
+  rating_scale?: RatingScale;
   id: string;
   school_id: string;
   player_id: string;
@@ -736,6 +742,7 @@ export const ReportType = {
   PERFORMANCE: 'performance',
   MATCHES: 'matches',
   ROSTER: 'roster',
+  SCORING: 'scoring',
 } as const;
 export type ReportType = (typeof ReportType)[keyof typeof ReportType];
 

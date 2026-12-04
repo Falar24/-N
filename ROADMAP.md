@@ -20,6 +20,12 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 - [x] Dodani statistika po vrsti događaja i filtri razdoblja i igrača.
 - [ ] Provjeriti migraciju 0006 i RLS na zasebnoj bazi sa sintetičkim podacima, zatim odobriti redoslijed migracije i objave.
 
+## Sportsko i disciplinsko vrednovanje
+- [x] Ljestvica 1–10 uz sačuvane povijesne ocjene i preračun za prikaz.
+- [x] Odvojeni sportski, konačni i disciplinski pokazatelji za treninge, redovne utakmice i cijele turnire.
+- [x] Evidencija klasifikacije, povijest promjena, verzije pravila škole i periodično izvješće s CSV-om.
+- [ ] Nakon odobrenja provjeriti migraciju 0007 i RLS na PostgreSQL-u sa sintetičkim podacima.
+
 ## Obvezno prije stvarnih podataka djece
 - [ ] Uskladiti stanje migracija i konfiguracije s aktualnim kodom; istražiti prethodne auth/TLS regresije.
 - [ ] Zasebno dovršiti sigurnosnu fazu 2: autentikacija, session, RBAC, izolacija škola/kategorija, RLS, TLS, tajne i sigurnost produkcijskog okruženja. Ne primjenjivati stari patch naslijepo.

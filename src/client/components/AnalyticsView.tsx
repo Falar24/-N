@@ -1,3 +1,4 @@
+import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, BarChart3, ClipboardCheck, TrendingUp, Trophy, Users } from 'lucide-react';
 import {
@@ -22,6 +23,7 @@ export function AnalyticsView() {
   const [error, setError] = useState<string | null>(null);
 
   const [seasonFilter, setSeasonFilter] = useState<string>('ALL');
+  const [scoringPlayerId, setScoringPlayerId] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
 
   const loadMeta = useCallback(async () => {
@@ -202,7 +204,7 @@ export function AnalyticsView() {
                 <Award className="w-4 h-4 text-[#16A34A]" />
               </div>
               <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
-                {analytics.summary.avg_overall_rating !== null ? `${analytics.summary.avg_overall_rating}/5` : '—'}
+                {analytics.summary.avg_overall_rating !== null ? `${analytics.summary.avg_overall_rating.toFixed(2)}/10` : '—'}
               </p>
               <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
                 {t.analytics.planCompletion}:{' '}
@@ -231,7 +233,7 @@ export function AnalyticsView() {
                 <div className="space-y-3">
                   {evalPillars.map((pillar) => {
                     const val = pillar.value ?? 0;
-                    const pct = Math.min(100, Math.max(0, (val / 5) * 100));
+                    const pct = Math.min(100, Math.max(0, (val / 10) * 100));
                     return (
                       <div key={pillar.label} className="space-y-1">
                         <div className="flex items-center justify-between text-xs">
@@ -239,7 +241,7 @@ export function AnalyticsView() {
                             {pillar.label}
                           </span>
                           <span className="font-mono tabular-nums font-semibold text-slate-900">
-                            {pillar.value !== null ? `${pillar.value}/5` : '—'}
+                            {pillar.value !== null ? `${pillar.value.toFixed(2)}/10` : '—'}
                           </span>
                         </div>
                         <div className="h-2.5 w-full rounded-md bg-slate-100 overflow-hidden">
@@ -267,7 +269,7 @@ export function AnalyticsView() {
                   {analytics.attendance_breakdown.avg_training_rating !== null && (
                     <span className="ml-2 font-semibold text-[#16A34A]">
                       · {t.attendance.avgTrainingRating}:{' '}
-                      {analytics.attendance_breakdown.avg_training_rating.toFixed(1)}/5
+                      {analytics.attendance_breakdown.avg_training_rating.toFixed(2)}/10
                     </span>
                   )}
                 </span>
@@ -437,7 +439,7 @@ export function AnalyticsView() {
                             {cat.attendance_rate !== null ? `${cat.attendance_rate}%` : '—'}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#0B1D39]">
-                            {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(1)}/5` : '—'}
+                            {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(2)}/10` : '—'}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                             {cat.completed_match_count}/{cat.match_count}
@@ -449,7 +451,7 @@ export function AnalyticsView() {
                             {cat.goals_for}:{cat.goals_against}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                            {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating}/5` : '—'}
+                            {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating.toFixed(2)}/10` : '—'}
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                             <span className="text-[#16A34A] font-semibold">
@@ -488,10 +490,10 @@ export function AnalyticsView() {
                         <span>{t.analytics.playersCol}: {cat.player_count}</span>
                         <span>
                           {t.analytics.trainingRatingCol}:{' '}
-                          {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(1)}/5` : '—'}
+                          {cat.avg_training_rating !== null ? `${cat.avg_training_rating.toFixed(2)}/10` : '—'}
                         </span>
                         <span>{t.analytics.recordCol}: {cat.wins}-{cat.draws}-{cat.losses}</span>
-                        <span>{t.analytics.ratingCol}: {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating}/5` : '—'}</span>
+                        <span>{t.analytics.ratingCol}: {cat.avg_overall_rating !== null ? `${cat.avg_overall_rating.toFixed(2)}/10` : '—'}</span>
                         <span>
                           {t.analytics.remarksCol}: +{cat.positive_remarks_count} / -{cat.negative_remarks_count}
                         </span>
@@ -504,6 +506,8 @@ export function AnalyticsView() {
             )}
           </div>
 
+          {scoringPlayerId && analytics.top_contributors.some((item) => item.player_id === scoringPlayerId) &&
+            <PlayerScoringPanel key={scoringPlayerId} playerId={scoringPlayerId} seasonId={seasonFilter} categoryId={categoryFilter} />}
           {/* Top Match Contributors */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200">
@@ -530,7 +534,8 @@ export function AnalyticsView() {
                     {analytics.top_contributors.map((item) => (
                       <tr key={item.player_id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-semibold text-slate-900">
-                          {item.first_name} {item.last_name}{' '}
+                          <button type="button" className="min-h-[44px] text-left underline decoration-slate-400"
+                            onClick={() => setScoringPlayerId(item.player_id)}>{item.first_name} {item.last_name}</button>{' '}
                           <span className="text-xs font-normal text-slate-500">· {item.position}</span>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">
@@ -549,7 +554,7 @@ export function AnalyticsView() {
                           {item.assists}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          {item.latest_overall_rating !== null ? `${item.latest_overall_rating}/5` : '—'}
+                          {item.latest_overall_rating !== null ? `${item.latest_overall_rating.toFixed(2)}/10` : '—'}
                         </td>
                       </tr>
                     ))}

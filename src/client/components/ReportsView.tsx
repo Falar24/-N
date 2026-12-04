@@ -112,7 +112,7 @@ export function ReportsView() {
     params.set('lang', language);
     if (seasonFilter !== 'ALL') params.set('seasonId', seasonFilter);
     if (categoryFilter !== 'ALL') params.set('categoryId', categoryFilter);
-    if (reportType === ReportType.ATTENDANCE) {
+    if ((reportType === ReportType.ATTENDANCE || reportType === ReportType.SCORING)) {
       if (range.dateFrom) params.set('dateFrom', range.dateFrom);
       if (range.dateTo) params.set('dateTo', range.dateTo);
       if (periodDisplayLabel) params.set('periodLabel', periodDisplayLabel);
@@ -198,6 +198,7 @@ export function ReportsView() {
     { value: ReportType.ATTENDANCE, label: t.reports.types.attendance },
     { value: ReportType.PERFORMANCE, label: t.reports.types.performance },
     { value: ReportType.MATCHES, label: t.reports.types.matches },
+    { value: ReportType.SCORING, label: t.reports.types.scoring },
     { value: ReportType.ROSTER, label: t.reports.types.roster },
   ];
 
@@ -284,7 +285,7 @@ export function ReportsView() {
       </div>
 
       {/* Attendance Temporal Filter Bar */}
-      {reportType === ReportType.ATTENDANCE && (
+      {(reportType === ReportType.ATTENDANCE || reportType === ReportType.SCORING) && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">

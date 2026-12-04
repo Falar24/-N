@@ -1,3 +1,4 @@
+import { computeSportsScores, isDisciplinaryRemark, ratingChoices } from '../../shared/scoring.ts';
 import { evaluationSource } from '../../shared/match-events.ts';
 import { eventInput } from './MatchEventForms.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -36,6 +37,7 @@ export function PerformanceView() {
   const [playerFilter, setPlayerFilter] = useState('ALL');
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [ratingEdited, setRatingEdited] = useState(false);
   const [editingEval, setEditingEval] = useState<PlayerEvaluationWithDetails | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -70,27 +72,14 @@ export function PerformanceView() {
     []
   );
 
-  const basePreview = Number(
-    (
-      (form.technical_rating +
-        form.tactical_rating +
-        form.physical_rating +
-        form.mental_rating) /
-      4
-    ).toFixed(1)
-  );
-  const adjustmentPreview = Number(
-    form.remark_tags
-      .reduce((sum, code) => sum + EVALUATION_REMARK_CATALOG[code].weight, 0)
-      .toFixed(1)
-  );
-  const overallPreview = Number(
-    Math.min(5, Math.max(1, basePreview + adjustmentPreview)).toFixed(1)
-  );
+  const { base_rating: basePreview, comment_adjustment: adjustmentPreview, overall_rating: overallPreview } =
+    computeSportsScores(form.technical_rating, form.tactical_rating, form.physical_rating,
+      form.mental_rating, form.remark_tags);
 
-  const formatDelta = (delta: number) => `${delta > 0 ? '+' : ''}${delta.toFixed(1)}`;
+  const formatDelta = (delta: number) => `${delta > 0 ? '+' : ''}${delta.toFixed(2)}`;
 
   const toggleRemarkTag = (code: EvaluationRemarkCode) => {
+    setRatingEdited(true);
     setForm((prev) => {
       const exists = prev.remark_tags.includes(code);
       return {
@@ -201,15 +190,16 @@ export function PerformanceView() {
 
   const openEditModal = (ev: PlayerEvaluationWithDetails) => {
     setEditingEval(ev);
+    setRatingEdited(false);
     setFormError(null);
     setForm({
       player_id: ev.player_id,
       evaluation_date: ev.evaluation_date,
       period_label: ev.period_label,
-      technical_rating: ev.technical_rating,
-      tactical_rating: ev.tactical_rating,
-      physical_rating: ev.physical_rating,
-      mental_rating: ev.mental_rating,
+      technical_rating: ev.rating_scale === 5 ? 0 : ev.technical_rating,
+      tactical_rating: ev.rating_scale === 5 ? 0 : ev.tactical_rating,
+      physical_rating: ev.rating_scale === 5 ? 0 : ev.physical_rating,
+      mental_rating: ev.rating_scale === 5 ? 0 : ev.mental_rating,
       remark_tags: ev.remark_tags ?? [],
       strengths: ev.strengths,
       improvement_areas: ev.improvement_areas,
@@ -230,11 +220,13 @@ export function PerformanceView() {
           body: {
             evaluation_date: form.evaluation_date,
             period_label: form.period_label,
+            ...(editingEval.rating_scale === 5 && !ratingEdited ? {} : {
             technical_rating: form.technical_rating,
             tactical_rating: form.tactical_rating,
             physical_rating: form.physical_rating,
             mental_rating: form.mental_rating,
             remark_tags: form.remark_tags,
+            }),
             strengths: form.strengths,
             improvement_areas: form.improvement_areas,
             notes: form.notes,
@@ -266,11 +258,11 @@ export function PerformanceView() {
     <div>
       <label className="block text-xs font-medium text-slate-700 mb-1.5">{label}</label>
       <div className="grid grid-cols-5 gap-1.5">
-        {[1, 2, 3, 4, 5].map((score) => (
+        {ratingChoices.map((score) => (
           <button
             key={score}
             type="button"
-            onClick={() => onChange(score)}
+            onClick={() => { setRatingEdited(true); onChange(score); }}
             className={`min-h-[44px] rounded-lg text-sm font-bold font-mono tabular-nums transition-colors cursor-pointer ${
               value === score
                 ? 'bg-[#0B1D39] text-white border border-[#0B1D39]'
@@ -370,11 +362,11 @@ export function PerformanceView() {
             const first = Date.parse(progressPoints[0].date);
             const last = Date.parse(progressPoints[progressPoints.length - 1].date);
             const x = (date: string) => 44 + 532 * (Date.parse(date) - first) / (last - first);
-            const y = (rating: number) => 156 - (rating - 1) * 34;
+            const y = (rating: number) => 156 - (rating - 1) * (136 / 9);
             return (
               <>
                 <svg viewBox="0 0 600 180" className="w-full max-w-3xl" role="img" aria-label={t.performance.progressTitle}>
-                  {[1, 2, 3, 4, 5].map((rating) => (
+                  {ratingChoices.map((rating) => (
                     <g key={rating}>
                       <line x1={44} x2={576} y1={y(rating)} y2={y(rating)} stroke="#e2e8f0" />
                       <text x={28} y={y(rating) + 4} textAnchor="end" fontSize={12} fill="#475569">{rating}</text>
@@ -383,7 +375,7 @@ export function PerformanceView() {
                   <polyline fill="none" stroke="#16a34a" strokeWidth={2.5} points={progressPoints.map((p) => `${x(p.date)},${y(p.rating)}`).join(' ')} />
                   {progressPoints.map((p) => (
                     <circle key={p.date} cx={x(p.date)} cy={y(p.rating)} r={4} fill="#16a34a">
-                      <title>{p.date}: {p.rating.toFixed(2)}/5 ({p.count})</title>
+                      <title>{p.date}: {p.rating.toFixed(2)}/10 ({p.count})</title>
                     </circle>
                   ))}
                   <text x={44} y={174} fontSize={11} fill="#475569">{progressPoints[0].date}</text>
@@ -393,7 +385,7 @@ export function PerformanceView() {
                   <summary className="cursor-pointer font-medium">{t.performance.progressDetails}</summary>
                   <table className="w-full mt-2 text-left text-xs">
                     <thead><tr><th scope="col">{t.performance.evaluationDate}</th><th scope="col">{t.performance.overall}</th><th scope="col">{t.performance.progressCount}</th></tr></thead>
-                    <tbody>{progressPoints.map((p) => <tr key={p.date} className="border-t border-slate-100"><td className="py-2">{p.date}</td><td>{p.rating.toFixed(2)}/5</td><td>{p.count}</td></tr>)}</tbody>
+                    <tbody>{progressPoints.map((p) => <tr key={p.date} className="border-t border-slate-100"><td className="py-2">{p.date}</td><td>{p.rating.toFixed(2)}/10</td><td>{p.count}</td></tr>)}</tbody>
                   </table>
                 </details>
               </>
@@ -438,19 +430,19 @@ export function PerformanceView() {
                 <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-700 pt-1">
                   <span>
                     {t.performance.technical}:{' '}
-                    <strong className="font-mono tabular-nums text-slate-900">{ev.technical_rating}/5</strong>
+                    <strong className="font-mono tabular-nums text-slate-900">{ev.technical_rating}/10</strong>
                   </span>
                   <span>
                     {t.performance.tactical}:{' '}
-                    <strong className="font-mono tabular-nums text-slate-900">{ev.tactical_rating}/5</strong>
+                    <strong className="font-mono tabular-nums text-slate-900">{ev.tactical_rating}/10</strong>
                   </span>
                   <span>
                     {t.performance.physical}:{' '}
-                    <strong className="font-mono tabular-nums text-slate-900">{ev.physical_rating}/5</strong>
+                    <strong className="font-mono tabular-nums text-slate-900">{ev.physical_rating}/10</strong>
                   </span>
                   <span>
                     {t.performance.mental}:{' '}
-                    <strong className="font-mono tabular-nums text-slate-900">{ev.mental_rating}/5</strong>
+                    <strong className="font-mono tabular-nums text-slate-900">{ev.mental_rating}/10</strong>
                   </span>
                 </div>
 
@@ -470,7 +462,7 @@ export function PerformanceView() {
                             <span className="font-mono tabular-nums font-bold">
                               {isPositive ? '+0.2' : '-0.2'}
                             </span>{' '}
-                            {t.performance.remarks[code]}
+                            {t.performance.remarks[code]}{isDisciplinaryRemark(code) && ` · ${t.scoring.discipline}`}
                           </span>
                         </React.Fragment>
                       );
@@ -514,10 +506,10 @@ export function PerformanceView() {
                 <div className="text-left lg:text-right">
                   <p className="text-[11px] font-medium text-slate-500">{t.performance.overall}</p>
                   <p className="text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
-                    {ev.overall_rating.toFixed(1)}
+                    {ev.overall_rating.toFixed(2)}
                   </p>
                   <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                    {t.performance.baseScore}: {ev.base_rating.toFixed(2)}
                     {ev.comment_adjustment !== 0 && (
                       <span
                         className={`ml-1.5 font-semibold ${
@@ -618,6 +610,7 @@ export function PerformanceView() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {editingEval?.rating_scale === 5 && <p className="text-sm text-slate-600">{t.scoring.historical}</p>}
                 {renderRatingSelector(t.performance.technical, form.technical_rating, (v) =>
                   setForm({ ...form, technical_rating: v })
                 )}
@@ -652,7 +645,7 @@ export function PerformanceView() {
                               : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <span>{t.performance.remarks[code]}</span>
+                          <span>{t.performance.remarks[code]}{isDisciplinaryRemark(code) && ` · ${t.scoring.discipline}`}</span>
                           <span className="font-mono tabular-nums font-bold text-[#16A34A] shrink-0">
                             +0.2
                           </span>
@@ -680,7 +673,7 @@ export function PerformanceView() {
                               : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <span>{t.performance.remarks[code]}</span>
+                          <span>{t.performance.remarks[code]}{isDisciplinaryRemark(code) && ` · ${t.scoring.discipline}`}</span>
                           <span className="font-mono tabular-nums font-bold text-red-600 shrink-0">
                             -0.2
                           </span>
@@ -697,7 +690,7 @@ export function PerformanceView() {
                   <div>
                     <p className="text-[11px] text-slate-500">{t.performance.baseScore}</p>
                     <p className="text-base font-bold font-mono tabular-nums text-slate-900">
-                      {basePreview.toFixed(1)}
+                      {basePreview.toFixed(2)}
                     </p>
                   </div>
                   <div>
@@ -717,7 +710,7 @@ export function PerformanceView() {
                   <div>
                     <p className="text-[11px] text-slate-500">{t.performance.overall}</p>
                     <p className="text-base font-bold font-mono tabular-nums text-[#0B1D39]">
-                      {overallPreview.toFixed(1)} / 5.0
+                      {overallPreview.toFixed(2)} / 10
                     </p>
                   </div>
                 </div>

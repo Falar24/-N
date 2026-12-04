@@ -203,8 +203,8 @@ export async function seedPostgresDemoDataIfNeeded(pool: PgConnectionLike): Prom
       await client.query(
         `INSERT INTO public.attendance_records (
            id, school_id, training_session_id, player_id, category_id, season_id, status,
-           absence_reason, training_rating, notes, recorded_by_user_id, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+           absence_reason, training_rating, notes, recorded_by_user_id, created_at, updated_at, rating_scale
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
           toDeterministicUuid(ar.id),
           toDeterministicUuid(ar.school_id),
@@ -219,6 +219,7 @@ export async function seedPostgresDemoDataIfNeeded(pool: PgConnectionLike): Prom
           toDeterministicUuid(ar.recorded_by_user_id),
           ar.created_at,
           ar.updated_at,
+          ar.rating_scale ?? 5,
         ]
       );
     }
@@ -229,8 +230,8 @@ export async function seedPostgresDemoDataIfNeeded(pool: PgConnectionLike): Prom
            id, school_id, player_id, category_id, season_id, evaluator_user_id, evaluation_date,
            period_label, technical_rating, tactical_rating, physical_rating, mental_rating,
            base_rating, comment_adjustment, remark_tags, overall_rating, strengths,
-           improvement_areas, notes, is_demo, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, $20, $21, $22)`,
+           improvement_areas, notes, is_demo, created_at, updated_at, rating_scale
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, $20, $21, $22, $23)`,
         [
           toDeterministicUuid(ev.id),
           toDeterministicUuid(ev.school_id),
@@ -254,6 +255,7 @@ export async function seedPostgresDemoDataIfNeeded(pool: PgConnectionLike): Prom
           ev.is_demo,
           ev.created_at,
           ev.updated_at,
+          ev.rating_scale ?? 5,
         ]
       );
     }

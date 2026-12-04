@@ -1,3 +1,4 @@
+import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, Calendar, ClipboardCheck, Lock, TrendingUp, Trophy, UserSquare2 } from 'lucide-react';
 import {
@@ -158,7 +159,7 @@ export function ParentPortalView() {
                 <Award className="w-4 h-4 text-[#0B1D39]" />
               </div>
               <p className="text-3xl font-bold font-mono tabular-nums text-slate-900 mt-2">
-                {activeChild.evaluations[0] ? `${activeChild.evaluations[0].overall_rating}/5` : '—'}
+                {activeChild.evaluations[0] ? `${activeChild.evaluations[0].overall_rating.toFixed(2)}/10` : '—'}
               </p>
               <p className="text-xs text-slate-500 mt-1 truncate">
                 {activeChild.evaluations[0]?.period_label ?? '—'}
@@ -247,6 +248,7 @@ export function ParentPortalView() {
                 </div>
               )}
 
+              {activeTab === 'attendance' && <PlayerScoringPanel key={activeChild.player.id} playerId={activeChild.player.id} parent />}
               {activeTab === 'attendance' && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -280,7 +282,7 @@ export function ParentPortalView() {
                     <p className="text-xs font-mono tabular-nums text-slate-600">
                       {t.attendance.avgTrainingRating}:{' '}
                       <strong className="text-[#16A34A]">
-                        {activeChild.attendance.summary.avg_training_rating.toFixed(1)}/5
+                        {activeChild.attendance.summary.avg_training_rating.toFixed(2)}/10
                       </strong>
                     </p>
                   )}
@@ -299,25 +301,16 @@ export function ParentPortalView() {
                             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
                               {item.session_date} · {item.category_name} ({item.season_name})
                             </p>
-                            {item.notes && (
-                              <p className="text-xs text-slate-600 mt-1">
-                                <span className="font-semibold text-slate-700">{t.attendance.commentLabel}:</span>{' '}
-                                {item.notes}
-                              </p>
-                            )}
                           </div>
                           <div className="text-xs sm:text-right">
                             <p className="font-semibold text-slate-900">
                               {t.attendance.statuses[item.status]}
                               {item.training_rating !== null && (
                                 <span className="ml-2 font-mono tabular-nums font-bold text-[#16A34A]">
-                                  · {item.training_rating}/5
+                                  · {item.training_rating}/10
                                 </span>
                               )}
                             </p>
-                            {item.absence_reason !== 'none' && (
-                              <p className="text-slate-500 mt-0.5">{t.attendance.reasons[item.absence_reason]}</p>
-                            )}
                           </div>
                         </div>
                       ))}
@@ -346,10 +339,10 @@ export function ParentPortalView() {
                               </div>
                               <div className="text-left sm:text-right">
                                 <p className="text-lg font-bold font-mono tabular-nums text-[#16A34A]">
-                                  {ev.overall_rating.toFixed(1)}/5
+                                  {ev.overall_rating.toFixed(2)}/10
                                 </p>
                                 <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                                  {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                                  {t.performance.baseScore}: {ev.base_rating.toFixed(2)}
                                   {ev.comment_adjustment !== 0 && (
                                     <span
                                       className={`ml-1 font-semibold ${
@@ -357,7 +350,7 @@ export function ParentPortalView() {
                                       }`}
                                     >
                                       ({ev.comment_adjustment > 0 ? '+' : ''}
-                                      {ev.comment_adjustment.toFixed(1)})
+                                      {ev.comment_adjustment.toFixed(2)})
                                     </span>
                                   )}
                                 </p>
@@ -365,16 +358,16 @@ export function ParentPortalView() {
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
                               <div className="p-2 rounded bg-slate-50">
-                                {t.performance.technical}: <strong>{ev.technical_rating}/5</strong>
+                                {t.performance.technical}: <strong>{ev.technical_rating}/10</strong>
                               </div>
                               <div className="p-2 rounded bg-slate-50">
-                                {t.performance.tactical}: <strong>{ev.tactical_rating}/5</strong>
+                                {t.performance.tactical}: <strong>{ev.tactical_rating}/10</strong>
                               </div>
                               <div className="p-2 rounded bg-slate-50">
-                                {t.performance.physical}: <strong>{ev.physical_rating}/5</strong>
+                                {t.performance.physical}: <strong>{ev.physical_rating}/10</strong>
                               </div>
                               <div className="p-2 rounded bg-slate-50">
-                                {t.performance.mental}: <strong>{ev.mental_rating}/5</strong>
+                                {t.performance.mental}: <strong>{ev.mental_rating}/10</strong>
                               </div>
                             </div>
                             {(ev.remark_tags ?? []).length > 0 && (
