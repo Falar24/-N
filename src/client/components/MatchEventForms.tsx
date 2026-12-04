@@ -1,3 +1,4 @@
+import { isSportsRating, ratingChoices } from '../../shared/scoring.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { tournamentStatuses, type Tournament } from '../../shared/match-events.ts';
 import type { CategoryWithDetails, PlayerEvaluationWithDetails, PlayerWithDetails } from '../../shared/types.ts';
@@ -103,8 +104,8 @@ type EvaluationDraft = Record<typeof abilities[number], string> & { notes: strin
 const emptyDraft: EvaluationDraft = { technical: '', tactical: '', physical: '', mental: '', notes: '' };
 
 export function EventEvaluations({ event, players, onClose }: {
-  event: { id: string; type: 'match' | 'tournament'; name: string; date: string; categoryId: string; seasonId: string; playerIds?: string[] };
-  players: PlayerWithDetails[];
+  event: { id: string; type: 'match' | 'tournament' | 'training'; name: string; date: string; categoryId: string; seasonId: string; playerIds?: string[] };
+  players: Pick<PlayerWithDetails, 'id' | 'first_name' | 'last_name' | 'category_id'>[];
   onClose: () => void;
 }) {
   const { t, token, user, clearSession } = useAuth();
@@ -115,7 +116,7 @@ export function EventEvaluations({ event, players, onClose }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const foreignKey = event.type === 'match' ? 'match_id' : 'tournament_id';
+  const foreignKey = event.type === 'match' ? 'match_id' : event.type === 'training' ? 'training_id' : 'tournament_id';
 
   useEffect(() => {
     let active = true;
@@ -126,8 +127,8 @@ export function EventEvaluations({ event, players, onClose }: {
         const found = evaluations.filter((evaluation) => evaluation[foreignKey] === event.id);
         setExisting(Object.fromEntries(found.map((evaluation) => [evaluation.player_id, evaluation])));
         setDrafts(Object.fromEntries(found.map((evaluation) => [evaluation.player_id, {
-          technical: String(evaluation.technical_rating), tactical: String(evaluation.tactical_rating),
-          physical: String(evaluation.physical_rating), mental: String(evaluation.mental_rating), notes: evaluation.notes,
+          technical: evaluation.rating_scale === 5 ? '' : String(evaluation.technical_rating), tactical: evaluation.rating_scale === 5 ? '' : String(evaluation.tactical_rating),
+          physical: evaluation.rating_scale === 5 ? '' : String(evaluation.physical_rating), mental: evaluation.rating_scale === 5 ? '' : String(evaluation.mental_rating), notes: evaluation.notes,
         }])));
         setLoading(false);
       }).catch((err) => { if (active) setError(err.message); });
@@ -135,7 +136,9 @@ export function EventEvaluations({ event, players, onClose }: {
   }, [event.id, event.categoryId, event.seasonId, foreignKey, token, clearSession]);
 
   async function save(ids: string[]) {
-    if (ids.some((id) => abilities.some((ability) => !/^[1-5]$/.test(drafts[id][ability])))) {
+    const notesOnly = (id: string) => existing[id]?.rating_scale === 5 &&
+      abilities.every((ability) => drafts[id][ability] === '');
+    if (ids.some((id) => !notesOnly(id) && abilities.some((ability) => !isSportsRating(Number(drafts[id][ability]))))) {
       setError(t.matchEvents.evaluationHint);
       return;
     }
@@ -147,7 +150,7 @@ export function EventEvaluations({ event, players, onClose }: {
     for (const id of ids) {
       const draft = drafts[id];
       const savedEvaluation = existing[id];
-      const ratings = Object.fromEntries(abilities.map((ability) => [`${ability}_rating`, Number(draft[ability])]));
+      const ratings = notesOnly(id) ? {} : Object.fromEntries(abilities.map((ability) => [`${ability}_rating`, Number(draft[ability])]));
       try {
         const { evaluation } = await apiRequest<{ evaluation: PlayerEvaluationWithDetails }>(savedEvaluation
           ? `/api/evaluations/${savedEvaluation.id}` : '/api/evaluations', {
@@ -190,13 +193,13 @@ export function EventEvaluations({ event, players, onClose }: {
         };
         return <fieldset key={player.id} disabled={saving || locked} className="space-y-2 rounded-lg border border-slate-200 p-3">
           <legend className="px-1 text-sm font-semibold">{player.first_name} {player.last_name}
-            {stored && ` · ${t.performance.overall} ${stored.overall_rating}/5`}
+            {stored && ` · ${t.performance.overall} ${stored.overall_rating.toFixed(2)}/10`}
           </legend>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {abilities.map((ability) => <label key={ability} className="text-xs">{t.performance[ability]}
               <select className={eventInput} value={draft[ability]} onChange={(e) => change(ability, e.target.value)}>
                 <option value="">—</option>
-                {[1, 2, 3, 4, 5].map((rating) => <option key={rating}>{rating}</option>)}
+                {ratingChoices.map((rating) => <option key={rating}>{rating}</option>)}
               </select>
             </label>)}
           </div>

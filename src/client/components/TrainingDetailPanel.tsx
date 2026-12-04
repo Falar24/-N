@@ -1,3 +1,6 @@
+import { EventEvaluations } from './MatchEventForms.tsx';
+import { EventDisciplinePanel } from './ScoringPanels.tsx';
+import { ratingChoices } from '../../shared/scoring.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -63,6 +66,7 @@ export function TrainingDetailPanel({
   const canRecord =
     canMutateTrainings || user?.role === UserRole.ASSISTANT_COACH;
 
+  const [scoringTab, setScoringTab] = useState<'discipline' | 'evaluations' | null>(null);
   const [training, setTraining] = useState<TrainingSessionWithDetails | null>(null);
   const [roster, setRoster] = useState<AttendanceRosterItem[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftAttendanceEntry>>({});
@@ -197,7 +201,7 @@ export function TrainingDetailPanel({
       excused,
       absent,
       rated,
-      avgRating: rated > 0 ? Number((ratingSum / rated).toFixed(1)) : null,
+      avgRating: rated > 0 ? Number((ratingSum / rated).toFixed(2)) : null,
     };
   }, [roster, drafts]);
 
@@ -211,7 +215,7 @@ export function TrainingDetailPanel({
           player_id: item.player_id,
           status: d.status,
           absence_reason: d.absence_reason,
-          training_rating: d.training_rating,
+          training_rating: d.training_rating === item.record?.training_rating ? undefined : d.training_rating,
           notes: d.notes,
         };
       })
@@ -409,6 +413,18 @@ export function TrainingDetailPanel({
         </div>
       )}
 
+      {canRecord && <>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm" onClick={() => setScoringTab('discipline')}>{t.scoring.attendance}</button>
+          <button type="button" className="min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm" onClick={() => setScoringTab('evaluations')}>{t.matchEvents.evaluations}</button>
+        </div>
+        {scoringTab === 'discipline' && <EventDisciplinePanel key={training.id} type="training" eventId={training.id} onClose={() => setScoringTab(null)} />}
+        {scoringTab === 'evaluations' && <EventEvaluations key={training.id}
+          event={{ id: training.id, type: 'training', name: training.title, date: training.session_date,
+            categoryId: training.category_id, seasonId: training.season_id, playerIds: roster.map((item) => item.player_id) }}
+          players={roster.map((item) => ({ id: item.player_id, first_name: item.first_name, last_name: item.last_name, category_id: training.category_id }))}
+          onClose={() => setScoringTab(null)} />}
+      </>}
       {error && (
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
           {error}
@@ -495,7 +511,7 @@ export function TrainingDetailPanel({
               </p>
               {draftStats.avgRating !== null && (
                 <p className="text-xs font-semibold text-[#16A34A] mt-0.5">
-                  {t.attendance.avgTrainingRating}: {draftStats.avgRating.toFixed(1)}/5
+                  {t.attendance.avgTrainingRating}: {draftStats.avgRating.toFixed(2)}/10
                 </p>
               )}
             </div>
@@ -587,17 +603,13 @@ export function TrainingDetailPanel({
                               {t.attendance.trainingRating}
                             </label>
                             <span className="text-[11px] font-medium text-slate-500">
-                              {draft.training_rating
-                                ? `${draft.training_rating}/5 · ${
-                                    t.attendance.ratingScale[
-                                      draft.training_rating as 1 | 2 | 3 | 4 | 5
-                                    ]
-                                  }`
+                              {draft.training_rating !== null
+                                ? `${draft.training_rating}/10`
                                 : t.attendance.notRated}
                             </span>
                           </div>
                           <div className="grid grid-cols-5 gap-1.5">
-                            {[1, 2, 3, 4, 5].map((score) => {
+                            {ratingChoices.map((score) => {
                               const isSelected = draft.training_rating === score;
                               return (
                                 <button

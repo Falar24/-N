@@ -1,3 +1,4 @@
+import { normalizeEvaluation, normalizedScore } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
 import crypto from 'node:crypto';
 import {
@@ -331,7 +332,7 @@ export class AcademyDataStore {
         absent,
         excused,
         rated_count: ratedCount,
-        avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(1)) : null,
+        avg_training_rating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(2)) : null,
       },
     };
   }
@@ -340,7 +341,9 @@ export class AcademyDataStore {
     const recordByPlayerId = new Map<string, AttendanceRecord>();
     for (const rec of this.attendanceRecords.values()) {
       if (rec.training_session_id === training.id && rec.school_id === training.school_id) {
-        recordByPlayerId.set(rec.player_id, rec);
+        recordByPlayerId.set(rec.player_id, {
+          ...rec, training_rating: rec.training_rating === null ? null : normalizedScore(rec.training_rating, rec.rating_scale),
+        });
       }
     }
 
@@ -391,7 +394,7 @@ export class AcademyDataStore {
         season_name: season?.name ?? '',
         status: rec.status,
         absence_reason: rec.absence_reason,
-        training_rating: rec.training_rating,
+        training_rating: rec.training_rating === null ? null : normalizedScore(rec.training_rating, rec.rating_scale),
         notes: rec.notes,
       });
     }
@@ -405,7 +408,7 @@ export class AcademyDataStore {
     const evaluator = this.users.get(ev.evaluator_user_id);
 
     return {
-      ...ev,
+      ...normalizeEvaluation(ev),
       player_first_name: player?.first_name ?? '',
       player_last_name: player?.last_name ?? '',
       player_position: player?.position ?? PlayerPosition.MF,
@@ -610,7 +613,7 @@ export class AcademyDataStore {
             (
               ratedAttendance.reduce((sum, h) => sum + (h.training_rating ?? 0), 0) /
               ratedAttendance.length
-            ).toFixed(1)
+            ).toFixed(2)
           )
         : null;
 
@@ -705,7 +708,7 @@ export class AcademyDataStore {
       if (!scopedCatIds.has(a.category_id)) return false;
       if (seasonId && a.season_id !== seasonId) return false;
       return true;
-    });
+    }).map((record) => ({ ...record, training_rating: record.training_rating === null ? null : normalizedScore(record.training_rating, record.rating_scale) }));
 
     const scopedMatches = Array.from(this.matches.values()).filter((m) => {
       if (m.school_id !== schoolId) return false;
@@ -719,7 +722,7 @@ export class AcademyDataStore {
       if (!scopedCatIds.has(ev.category_id)) return false;
       if (seasonId && ev.season_id !== seasonId) return false;
       return true;
-    });
+    }).map(normalizeEvaluation);
 
     const scopedPlans = Array.from(this.developmentPlans.values()).filter((dp) => {
       if (dp.school_id !== schoolId) return false;
@@ -743,7 +746,7 @@ export class AcademyDataStore {
             (
               ratedAttendance.reduce((s, a) => s + (a.training_rating ?? 0), 0) /
               ratedAttendance.length
-            ).toFixed(1)
+            ).toFixed(2)
           )
         : null;
 
@@ -775,7 +778,7 @@ export class AcademyDataStore {
       }
     }
 
-    const round1 = (val: number) => Number(val.toFixed(1));
+    const round1 = (val: number) => Number(val.toFixed(2));
     const evalCount = scopedEvaluations.length;
     const evalAvg =
       evalCount > 0
@@ -938,7 +941,7 @@ export class AcademyDataStore {
           minutes_played: stats.minutes_played,
           goals: stats.goals,
           assists: stats.assists,
-          latest_overall_rating: latestEval ? latestEval.overall_rating : null,
+          latest_overall_rating: latestEval ? normalizeEvaluation(latestEval).overall_rating : null,
         };
       })
       .filter((item): item is AnalyticsTopContributor => item !== null)
@@ -1092,7 +1095,7 @@ export class AcademyDataStore {
         const rated = records.filter((r) => r.training_rating !== null);
         const avgTrainingRating =
           rated.length > 0
-            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(1)}/5`
+            ? `${(rated.reduce((s, r) => s + normalizedScore(r.training_rating ?? 0, r.rating_scale), 0) / rated.length).toFixed(2)}/10`
             : '—';
         return [
           `${p.first_name} ${p.last_name}`,
@@ -1164,7 +1167,7 @@ export class AcademyDataStore {
             ev.player_id === p.id &&
             (!seasonId || ev.season_id === seasonId) &&
             (!categoryId || ev.category_id === categoryId)
-        );
+        ).map(normalizeEvaluation);
         const plans = Array.from(this.developmentPlans.values()).filter(
           (dp) =>
             dp.school_id === schoolId &&
@@ -1173,13 +1176,13 @@ export class AcademyDataStore {
             (!categoryId || dp.category_id === categoryId)
         );
         const avg = (getter: (e: PlayerEvaluation) => number) =>
-          evals.length > 0 ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(1)) : '—';
+          evals.length > 0 ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(2)) : '—';
         const adjAvgNum =
           evals.length > 0
-            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(1))
+            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(2))
             : null;
         const adjFormatted =
-          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(1)}` : adjAvgNum.toFixed(1);
+          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(2)}` : adjAvgNum.toFixed(2);
         let praiseCount = 0;
         let warningCount = 0;
         for (const ev of evals) {
@@ -2006,7 +2009,8 @@ export function createSeededStore(): AcademyDataStore {
       season_id: seasonB26Id,
       status: AttendanceStatus.PRESENT,
       absence_reason: AbsenceReason.NONE,
-      training_rating: 4,
+      training_rating: 8,
+      rating_scale: 10,
       notes: 'Dobar tempo u fazi tranzicije',
       recorded_by_user_id: adminBId,
       created_at: now,
@@ -2120,6 +2124,7 @@ export function createSeededStore(): AcademyDataStore {
     },
     {
       id: 'eval-demo-b-1',
+      rating_scale: 10,
       school_id: schoolBId,
       player_id: playerBId,
       category_id: catB26U15,
@@ -2127,14 +2132,14 @@ export function createSeededStore(): AcademyDataStore {
       evaluator_user_id: adminBId,
       evaluation_date: '2026-11-20',
       period_label: 'Jesenski ciklus Jug (Demo)',
-      technical_rating: 4,
-      tactical_rating: 4,
-      physical_rating: 4,
-      mental_rating: 4,
-      base_rating: 4.0,
+      technical_rating: 8,
+      tactical_rating: 8,
+      physical_rating: 8,
+      mental_rating: 8,
+      base_rating: 8.0,
       comment_adjustment: 0,
       remark_tags: [],
-      overall_rating: 4.0,
+      overall_rating: 8.0,
       strengths: 'Igra leđima prema golu',
       improvement_areas: 'Suradnja s krilima',
       notes: 'Izolirani zapis Škole B',

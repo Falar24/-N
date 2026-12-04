@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — sportsko i disciplinsko vrednovanje
+- Uvedena sportska ljestvica 1–10 i normalizirani prikaz povijesnih ocjena. Razvojni ciljevi ostaju postotci.
+- Dodane detaljne evaluacije povezane s treninzima, s prednošću nad brzom ocjenom u periodičnom izračunu.
+- Dodani disciplinska prisutnost, povijest promjena, odvojeni pokazatelji, verzionirana pravila škole i periodični CSV.
+- Pripremljena migracija `0007_scoring_and_discipline.sql`. Migracija još nije izvršena. Primijeniti je prije aplikacije koja koristi nova polja. Nakon prvih upisa na novoj ljestvici stari klijent više ne prikazuje ocjene ispravno.
+
 ## 2026-12-04 — utakmice i turniri
 - Dodani turnirski događaji s pozivima, proizvoljnim rasporedom utakmica, fazama, raspucavanjima i plasmanom. Redovne utakmice imaju strukturiranu vrstu natjecanja i trajanje.
 - Dodane pojedinačne i skupne evaluacije redovnih utakmica i cijelih turnira uz jedinstveni zapis po igraču i događaju. Performanse i Individualni razvoj dobili su filtar izvora.

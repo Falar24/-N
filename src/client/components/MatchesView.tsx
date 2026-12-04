@@ -1,3 +1,4 @@
+import { EventDisciplinePanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, ClipboardList, Clock, Edit2, MapPin, Plus, X } from 'lucide-react';
 import {
@@ -40,6 +41,7 @@ export function MatchesView() {
   const [tournamentId, setTournamentId] = useState('');
   const tournament = tournaments.find((value) => value.id === tournamentId);
   const [tournamentForm, setTournamentForm] = useState<Tournament | 'new' | null>(null);
+  const [disciplineEvent, setDisciplineEvent] = useState<{ type: 'match' | 'tournament'; id: string } | null>(null);
   const [evaluating, setEvaluating] = useState<React.ComponentProps<typeof EventEvaluations>['event'] | null>(null);
   const [players, setPlayers] = useState<PlayerWithDetails[]>([]);
   const [playerId, setPlayerId] = useState('');
@@ -472,7 +474,7 @@ export function MatchesView() {
       <div className="flex flex-wrap gap-2">
         {(['regular', 'tournaments'] as const).map((value) => <button key={value} type="button"
           className={eventButton} aria-pressed={section === value}
-          onClick={() => { setSection(value); setQuickScoreId(''); setTournamentId(''); setStatusFilter('ALL'); setEvaluating(null); setTournamentForm(null); }}>
+          onClick={() => { setSection(value); setDisciplineEvent(null); setQuickScoreId(''); setTournamentId(''); setStatusFilter('ALL'); setEvaluating(null); setTournamentForm(null); }}>
           {labels[value]}
         </button>)}
       </div>
@@ -568,6 +570,8 @@ export function MatchesView() {
             <div className="flex flex-wrap gap-2">
               {!tournament && <button type="button" className={eventButton} onClick={() => setTournamentId(event.id)}>{labels.regular}</button>}
               {canMutateMatches && <button type="button" className={eventButton} onClick={() => setTournamentForm(event)}>{t.common.edit}</button>}
+              {canRecordAppearances && <button type="button" className={eventButton}
+                onClick={() => setDisciplineEvent({ type: 'tournament', id: event.id })}>{t.scoring.attendance}</button>}
               {canRecordAppearances && <button type="button" className={eventButton} onClick={() => setEvaluating({
                 id: event.id, type: 'tournament', name: event.name, date: event.end_date, categoryId: event.category_id,
                 seasonId: event.season_id, playerIds: event.player_ids,
@@ -576,6 +580,8 @@ export function MatchesView() {
           </section>;
         })}
       </>}
+      {disciplineEvent && <EventDisciplinePanel key={disciplineEvent.id} eventId={disciplineEvent.id}
+        type={disciplineEvent.type} onClose={() => setDisciplineEvent(null)} />}
       {evaluating && <EventEvaluations key={evaluating.id} event={evaluating} players={players} onClose={() => setEvaluating(null)} />}
       {!loading && !error && <section className="space-y-1 rounded-xl border border-slate-200 bg-white p-4">
         <h3 className="font-bold">{labels.statistics}</h3>
@@ -679,6 +685,9 @@ export function MatchesView() {
                 <div className="flex flex-wrap items-center gap-2">
                   {canMutateMatches && m.tournament_id && m.status !== MatchStatus.CANCELLED &&
                     <button className={eventButton} type="button" onClick={() => setQuickScoreId(m.id)}>{labels.quickScore}</button>}
+                  {canRecordAppearances && !m.tournament_id && m.status !== MatchStatus.CANCELLED &&
+                    <button className={eventButton} type="button"
+                      onClick={() => setDisciplineEvent({ type: 'match', id: m.id })}>{t.scoring.attendance}</button>}
                   {canRecordAppearances && !m.tournament_id && m.status !== MatchStatus.CANCELLED &&
                     <button className={eventButton} type="button" onClick={() => setEvaluating({
                       id: m.id, type: 'match', name: m.opponent, date: m.match_date, categoryId: m.category_id, seasonId: m.season_id,

@@ -1,3 +1,4 @@
+import type { EventDiscipline, ScoringRuleVersion } from '../../shared/scoring.ts';
 import type { EvaluationEventFields, MatchEventFields, Tournament } from '../../shared/match-events.ts';
 import type {
   AbsenceReason,
@@ -218,10 +219,12 @@ export interface ListTrainingsFilters {
 }
 
 export interface UpsertAttendanceEntry {
+  discipline?: Omit<EventDiscipline, 'history'>;
+  discipline_previous_at?: string | null;
   player_id: string;
   status: AttendanceStatus;
   absence_reason: AbsenceReason;
-  training_rating: number | null;
+  training_rating?: number | null;
   notes: string;
 }
 
@@ -450,6 +453,10 @@ export interface AcademyRepository {
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null>;
 
   // Evaluations
+  listScoringRules(schoolId: string): Promise<ScoringRuleVersion[]>;
+  createScoringRules(rules: ScoringRuleVersion): Promise<void>;
+  listEventDiscipline(schoolId: string, filters: { playerId?: string; eventId?: string }): Promise<EventDiscipline[]>;
+  saveEventDiscipline(record: Omit<EventDiscipline, 'history'>, previousAt: string | null): Promise<EventDiscipline>;
   listPlayerEvaluations(playerId: string, schoolId: string): Promise<PlayerEvaluationWithDetails[]>;
   listEvaluations(
     schoolId: string,

@@ -701,7 +701,7 @@ test('14. Phase 3 RBAC: Performance evaluations scoring and coach ownership chec
       body: { tactical_rating: 5 },
     });
     assert.equal(assistantPatchOwn.status, 200);
-    assert.equal(assistantPatchOwn.json.evaluation.overall_rating, 4.3);
+    assert.equal(assistantPatchOwn.json.evaluation.overall_rating, 4.25);
 
     // Assistant coach CANNOT edit Head Coach's evaluation (eval-demo-2)
     const assistantPatchOther = await api(ctx.baseUrl, '/api/evaluations/eval-demo-2', {
@@ -1349,16 +1349,16 @@ test('23. Structured evaluation praises & warnings weighting, clamping, validati
       },
     });
     assert.equal(posEval.status, 201);
-    assert.equal(posEval.json.evaluation.base_rating, 4.3);
-    assert.equal(posEval.json.evaluation.comment_adjustment, 0.4);
-    assert.equal(posEval.json.evaluation.overall_rating, 4.7);
+    assert.equal(posEval.json.evaluation.base_rating, 4.25);
+    assert.equal(posEval.json.evaluation.comment_adjustment, 1);
+    assert.equal(posEval.json.evaluation.overall_rating, 5.25);
     assert.deepEqual(posEval.json.evaluation.remark_tags, [
       EvaluationRemarkCode.WORK_ETHIC,
       EvaluationRemarkCode.TEAM_PLAY,
     ]);
     const evalId = posEval.json.evaluation.id as string;
 
-    // 2. PATCH updates remark_tags to negative warnings (-0.4) -> 4.3 - 0.4 = 3.9
+    // 2. PATCH updates remark_tags to a sports warning and a discipline warning -> 4.25 - 0.5 = 3.75
     const patchNeg = await api(ctx.baseUrl, `/api/evaluations/${evalId}`, {
       method: 'PATCH',
       token: headToken,
@@ -1370,11 +1370,11 @@ test('23. Structured evaluation praises & warnings weighting, clamping, validati
       },
     });
     assert.equal(patchNeg.status, 200);
-    assert.equal(patchNeg.json.evaluation.base_rating, 4.3);
-    assert.equal(patchNeg.json.evaluation.comment_adjustment, -0.4);
-    assert.equal(patchNeg.json.evaluation.overall_rating, 3.9);
+    assert.equal(patchNeg.json.evaluation.base_rating, 4.25);
+    assert.equal(patchNeg.json.evaluation.comment_adjustment, -0.5);
+    assert.equal(patchNeg.json.evaluation.overall_rating, 3.75);
 
-    // 3. Clamping lower bound (1.0) and upper bound (5.0)
+    // 3. Clamping lower bound (1.0) and upper bound (10.0)
     const minClamp = await api(ctx.baseUrl, '/api/evaluations', {
       method: 'POST',
       token: headToken,
@@ -1391,7 +1391,7 @@ test('23. Structured evaluation praises & warnings weighting, clamping, validati
     });
     assert.equal(minClamp.status, 201);
     assert.equal(minClamp.json.evaluation.base_rating, 1.0);
-    assert.equal(minClamp.json.evaluation.comment_adjustment, -0.2);
+    assert.equal(minClamp.json.evaluation.comment_adjustment, -0.5);
     assert.equal(minClamp.json.evaluation.overall_rating, 1.0);
 
     const maxClamp = await api(ctx.baseUrl, '/api/evaluations', {
@@ -1401,17 +1401,17 @@ test('23. Structured evaluation praises & warnings weighting, clamping, validati
         player_id: 'player-demo-3',
         evaluation_date: '2026-12-18',
         period_label: 'Gornja granica',
-        technical_rating: 5,
-        tactical_rating: 5,
-        physical_rating: 5,
-        mental_rating: 5,
+        technical_rating: 10,
+        tactical_rating: 10,
+        physical_rating: 10,
+        mental_rating: 10,
         remark_tags: [EvaluationRemarkCode.GAME_IMPACT],
       },
     });
     assert.equal(maxClamp.status, 201);
-    assert.equal(maxClamp.json.evaluation.base_rating, 5.0);
-    assert.equal(maxClamp.json.evaluation.comment_adjustment, 0.2);
-    assert.equal(maxClamp.json.evaluation.overall_rating, 5.0);
+    assert.equal(maxClamp.json.evaluation.base_rating, 10);
+    assert.equal(maxClamp.json.evaluation.comment_adjustment, 0.5);
+    assert.equal(maxClamp.json.evaluation.overall_rating, 10);
 
     // 4. Invalid remark_tags returns 400
     const badRemark = await api(ctx.baseUrl, '/api/evaluations', {
@@ -1460,7 +1460,7 @@ test('23. Structured evaluation praises & warnings weighting, clamping, validati
   }
 });
 
-test('24. Training attendance performance ratings (1-5), comments, normalization, analytics, parent & report integration', async () => {
+test('24. Training attendance performance ratings (1-10), comments, normalization, analytics, parent & report integration', async () => {
   const ctx = await startTestServer();
   try {
     const [headLogin, parentLogin] = await Promise.all([
@@ -1479,7 +1479,7 @@ test('24. Training attendance performance ratings (1-5), comments, normalization
     const parentToken = parentLogin.json.token as string;
 
     // 1. Invalid training_rating rejected with 400
-    for (const invalidRating of [0, 6, 3.5, 'odlican']) {
+    for (const invalidRating of [0, 11, 3.5, 'odlican']) {
       const badRes = await api(ctx.baseUrl, '/api/trainings/train-demo-a-26-u11-2/attendance', {
         method: 'POST',
         token: headToken,
@@ -1550,7 +1550,7 @@ test('24. Training attendance performance ratings (1-5), comments, normalization
       )
     );
 
-    // 4. Parent Portal exposes child's training_rating, comment, and avg_training_rating
+    // 4. Parent Portal exposes ratings and redacts internal attendance fields
     const parentRes = await api(ctx.baseUrl, '/api/parent/children', { token: parentToken });
     assert.equal(parentRes.status, 200);
     const matejParent = parentRes.json.children[0];
@@ -1560,7 +1560,7 @@ test('24. Training attendance performance ratings (1-5), comments, normalization
         (h: { training_session_id: string; training_rating: number | null; notes: string }) =>
           h.training_session_id === 'train-demo-a-26-u11-2' &&
           h.training_rating === 4 &&
-          h.notes === 'Vrlo aktivan u igri na skraćenom prostoru'
+          !Object.hasOwn(h, 'notes') && !Object.hasOwn(h, 'absence_reason')
       )
     );
 
@@ -1569,9 +1569,9 @@ test('24. Training attendance performance ratings (1-5), comments, normalization
       token: headToken,
     });
     assert.equal(analyticsRes.status, 200);
-    assert.equal(analyticsRes.json.analytics.attendance_breakdown.avg_training_rating, 4.5);
+    assert.equal(analyticsRes.json.analytics.attendance_breakdown.avg_training_rating, 7);
     assert.equal(analyticsRes.json.analytics.attendance_breakdown.rated_records, 2);
-    assert.equal(analyticsRes.json.analytics.category_breakdown[0].avg_training_rating, 4.5);
+    assert.equal(analyticsRes.json.analytics.category_breakdown[0].avg_training_rating, 7);
 
     const attReportHr = await api(
       ctx.baseUrl,
@@ -1658,6 +1658,96 @@ test('Tournament fixtures, optional stats and evaluations stay scoped and unique
     const regularRating = { ...rating, match_id: regular.json.match.id };
     assert.equal((await write('/api/evaluations', regularRating)).status, 201);
     assert.equal((await write('/api/evaluations', regularRating)).status, 409);
+  } finally {
+    await ctx.close();
+  }
+});
+
+type ScoredEvent = Awaited<ReturnType<typeof import('../src/server/scoring.ts').playerScoring>>['events'][number];
+
+test('Event scoring prioritizes detailed training evaluation, audits corrections, and isolates private data', async () => {
+  const ctx = await startTestServer();
+  try {
+    async function login(email: string) {
+      const result = await api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST', body: { email, password: 'DemoPass2026!' },
+      });
+      assert.equal(result.status, 200);
+      return result.json.token as string;
+    }
+    const token = await login('admin@demo-skola.hr');
+    const assistant = await login('pomocni.trener@demo-skola.hr');
+    const parent = await login('roditelj@demo-skola.hr');
+    const other = await login('admin@demo-jug.hr');
+    const write = (route: string, body: unknown, as = token, method = 'POST') =>
+      api(ctx.baseUrl, route, { token: as, method, body });
+    const futureRule = { effective_on: '2099-01-01', late_cap: 9, late_deduction: 0.5, absence_score: 1, late_discipline: 60 };
+    assert.equal((await write('/api/scoring/rules', { ...futureRule, late_deduction: 0.3 })).status, 400);
+    assert.equal((await write('/api/scoring/rules', { ...futureRule, effective_on: '2020-01-01' })).status, 400);
+    assert.equal((await write('/api/scoring/rules', futureRule, assistant)).status, 403);
+    assert.equal((await write('/api/scoring/rules', futureRule)).status, 201);
+    assert.equal((await write('/api/scoring/rules', futureRule)).status, 409);
+    assert.deepEqual((await api(ctx.baseUrl, '/api/scoring/rules', { token: other })).json.rules, []);
+    const player_id = 'player-demo-3';
+    const training_id = 'train-demo-a-26-u11-2';
+    const event = `/api/scoring/events/training/${training_id}`;
+    const scoring = `/api/players/${player_id}/scoring`;
+    const posted = await write(`/api/trainings/${training_id}/attendance`, {
+      entries: [{ player_id, status: 'late', training_rating: 6 }],
+    });
+    assert.equal(posted.status, 200);
+    const rating = {
+      player_id, training_id, evaluation_date: '2026-11-25', period_label: 'Detaljna procjena',
+      technical_rating: 10, tactical_rating: 10, physical_rating: 10, mental_rating: 10,
+    };
+    assert.equal((await write('/api/evaluations', { ...rating, physical_rating: 11 })).status, 400);
+    const detailed = await write('/api/evaluations', rating);
+    assert.equal(detailed.status, 201);
+    assert.equal((await write('/api/evaluations', rating)).status, 409);
+    assert.equal((await write(`/api/evaluations/${detailed.json.evaluation.id}`, { physical_rating: 10.1 }, token, 'PATCH')).status, 400);
+    assert.equal((await write(event, { player_id, status: 'late_unexcused', expected: true, late_minutes: 8, reason: 'interno' }, assistant)).status, 200);
+    const afterLate = (await api(ctx.baseUrl, scoring, { token })).json.events.find((item: ScoredEvent) => item.event_id === training_id);
+    assert.deepEqual(afterLate.scores, { sport: 10, final: 8, discipline: 50 });
+    assert.equal((await write(event, { player_id, status: 'late_excused', expected: true }, assistant)).status, 403);
+    const corrected = await write(event, { player_id, status: 'late_excused', expected: true, late_minutes: 8, reason: 'privatno' });
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.json.record.history.at(-1).status, 'late_unexcused');
+    assert.ok(corrected.json.record.history.at(-1).changed_by);
+    const afterCorrection = (await api(ctx.baseUrl, scoring, { token: parent })).json.events.find((item: ScoredEvent) => item.event_id === training_id);
+    assert.deepEqual(afterCorrection.scores, { sport: 10, final: 10, discipline: 100 });
+    assert.equal(afterCorrection.reason, undefined);
+    assert.equal((await api(ctx.baseUrl, event, { token: parent })).status, 403);
+    assert.equal((await api(ctx.baseUrl, scoring, { token: other })).status, 403);
+    assert.equal((await write(event, { player_id: 'player-demo-5', status: 'on_time', expected: true })).status, 403);
+
+    const tournament = await write('/api/tournaments', {
+      name: 'Turnir tri dana', category_id: 'cat-demo-a-26-u11', start_date: '2026-11-01', end_date: '2026-11-03',
+      participant_count: 8, duration_minutes: 20, status: 'completed', player_ids: [player_id],
+    });
+    assert.equal(tournament.status, 201);
+    const tournament_id = tournament.json.tournament.id;
+    const tournamentRoute = `/api/scoring/events/tournament/${tournament_id}`;
+    for (const match_date of ['2026-11-01', '2026-11-03']) {
+      const fixture = await write('/api/matches', {
+        tournament_id, category_id: 'cat-demo-a-26-u11', stage: 'group', opponent: 'Gosti', match_date, kickoff_time: '10:00',
+      });
+      assert.equal(fixture.status, 201);
+      assert.equal((await write(`/api/scoring/events/match/${fixture.json.match.id}`, {
+        player_id, status: 'absent_unexcused', expected: true,
+      })).status, 404);
+    }
+    assert.equal((await write(tournamentRoute, { player_id: 'player-demo-4', status: 'absent_unexcused', expected: true })).status, 400);
+    assert.equal((await write(tournamentRoute, { player_id, status: 'absent_unexcused', expected: true })).status, 200);
+    const summary = await api(ctx.baseUrl, scoring + '?from=2026-11-01&to=2026-11-03', { token });
+    assert.equal(summary.json.events.filter((item: ScoredEvent) => item.event_id === tournament_id).length, 1);
+    assert.equal(summary.json.events.find((item: ScoredEvent) => item.event_id === tournament_id).scores.final, 0);
+    const report = await api(ctx.baseUrl, '/api/reports/preview?type=scoring&categoryId=cat-demo-a-26-u11&lang=en', { token });
+    assert.equal(report.status, 200);
+    assert.ok(report.json.report.columns.includes('Final average /10'));
+    const csv = await fetch(ctx.baseUrl + '/api/reports/csv?type=scoring&categoryId=cat-demo-a-26-u11&lang=en',
+      { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(csv.status, 200);
+    assert.match(await csv.text(), /Final average \/10/);
   } finally {
     await ctx.close();
   }

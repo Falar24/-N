@@ -836,7 +836,7 @@ export function PlayersView() {
                       {attendanceSummary.avg_training_rating !== null && (
                         <span className="text-[#16A34A] font-semibold">
                           {' '}
-                          · {t.attendance.avgTrainingRating}: {attendanceSummary.avg_training_rating.toFixed(1)}/5
+                          · {t.attendance.avgTrainingRating}: {attendanceSummary.avg_training_rating.toFixed(2)}/10
                         </span>
                       )}
                     </span>
@@ -885,7 +885,7 @@ export function PlayersView() {
                               </span>
                               {item.training_rating !== null && (
                                 <span className="text-xs font-mono tabular-nums font-bold text-[#0B1D39]">
-                                  · {item.training_rating}/5
+                                  · {item.training_rating}/10
                                 </span>
                               )}
                             </div>
@@ -925,10 +925,10 @@ export function PlayersView() {
                                 </div>
                                 <div className="text-right shrink-0">
                                   <span className="text-sm font-bold font-mono tabular-nums text-[#16A34A]">
-                                    {ev.overall_rating.toFixed(1)}/5
+                                    {ev.overall_rating.toFixed(2)}/10
                                   </span>
                                   <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                                    {t.performance.baseScore}: {ev.base_rating.toFixed(1)}
+                                    {t.performance.baseScore}: {ev.base_rating.toFixed(2)}
                                     {ev.comment_adjustment !== 0 && (
                                       <span
                                         className={`ml-1 font-semibold ${
@@ -936,7 +936,7 @@ export function PlayersView() {
                                         }`}
                                       >
                                         ({ev.comment_adjustment > 0 ? '+' : ''}
-                                        {ev.comment_adjustment.toFixed(1)})
+                                        {ev.comment_adjustment.toFixed(2)})
                                       </span>
                                     )}
                                   </p>
@@ -946,10 +946,10 @@ export function PlayersView() {
                                 </div>
                               </div>
                               <div className="grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums text-slate-700 pt-1 border-t border-slate-200/80">
-                                <span>T: {ev.technical_rating}/5</span>
-                                <span>Tk: {ev.tactical_rating}/5</span>
-                                <span>F: {ev.physical_rating}/5</span>
-                                <span>M: {ev.mental_rating}/5</span>
+                                <span>T: {ev.technical_rating}/10</span>
+                                <span>Tk: {ev.tactical_rating}/10</span>
+                                <span>F: {ev.physical_rating}/10</span>
+                                <span>M: {ev.mental_rating}/10</span>
                               </div>
                               {(ev.remark_tags ?? []).length > 0 && (
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">

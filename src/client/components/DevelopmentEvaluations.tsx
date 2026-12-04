@@ -1,3 +1,4 @@
+import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import { evaluationSource } from '../../shared/match-events.ts';
 import { eventInput } from './MatchEventForms.tsx';
 import { useEffect, useMemo, useState } from 'react';
@@ -12,14 +13,14 @@ const abilities = [
   { key: 'mental', color: '#7e22ce' },
 ] as const;
 
-const ratingTicks = [1, 2, 3, 4, 5];
+const ratingTicks = [1, 2, 4, 6, 8, 10];
 const radarAxes = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const firstColor = '#1d4ed8';
 const lastColor = '#15803d';
 
 function radarPoint(axis: number, rating: number) {
   const [x, y] = radarAxes[axis];
-  return `${180 + x * rating * 16},${110 + y * rating * 16}`;
+  return `${180 + x * rating * 8},${110 + y * rating * 8}`;
 }
 
 function dailyAverages(evaluations: PlayerEvaluationWithDetails[]) {
@@ -93,7 +94,7 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
   const dateInputClass = 'block w-full min-w-0 min-h-[44px] mt-1 px-3 py-2 border border-slate-300 rounded-lg bg-white';
   const dateX = (date: string) => 38 + 514 *
     (Date.parse(date) - Date.parse(first.date)) / (Date.parse(last.date) - Date.parse(first.date));
-  const ratingY = (rating: number) => 156 - (rating - 1) * 34;
+  const ratingY = (rating: number) => 156 - (rating - 1) * (136 / 9);
 
   return (
     <section className="min-w-0 space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
@@ -135,11 +136,11 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
                     fill="none" stroke="#cbd5e1" />
                 ))}
                 {radarAxes.map((_, axis) => {
-                  const [x, y] = radarPoint(axis, 5).split(',');
+                  const [x, y] = radarPoint(axis, 10).split(',');
                   return <line key={axis} x1={180} y1={110} x2={x} y2={y} stroke="#cbd5e1" />;
                 })}
                 {ratingTicks.map((tick) => (
-                  <text key={tick} x={185} y={113 - tick * 16} fontSize={10} fill="#475569">{tick}</text>
+                  <text key={tick} x={185} y={113 - tick * 8} fontSize={10} fill="#475569">{tick}</text>
                 ))}
                 <polygon points={first.ratings.map((rating, axis) => radarPoint(axis, rating)).join(' ')}
                   fill={firstColor} fillOpacity={0.12} stroke={firstColor} strokeWidth={2.5} />
@@ -242,6 +243,7 @@ export function DevelopmentEvaluations({ playerId, seasonFilter, categoryFilter 
           </figure>
         </>
       )}
+      <PlayerScoringPanel key={playerId} playerId={playerId} seasonId={seasonFilter} categoryId={categoryFilter} from={from} to={to} />
     </section>
   );
 }

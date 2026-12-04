@@ -30,12 +30,13 @@ export interface MatchEventFields {
 }
 
 export interface EvaluationEventFields {
+  training_id?: string | null;
   match_id?: string | null;
   tournament_id?: string | null;
 }
 
 export function evaluationSource(evaluation: EvaluationEventFields) {
-  return evaluation.tournament_id ? 'tournament' : evaluation.match_id ? 'match' : 'general';
+  return evaluation.tournament_id ? 'tournament' : evaluation.match_id ? 'match' : evaluation.training_id ? 'training' : 'general';
 }
 
 export function matchOutcome(match: MatchEventFields & {
