@@ -32,6 +32,12 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 - [x] Usporedba s potvrđenim treninzima, prosjekom polusezone i posljednjom detaljnom evaluacijom.
 - [ ] Nakon odobrenja provjeriti migraciju 0008 i RLS na neprodukcijskom PostgreSQL-u.
 
+## Periodično vrednovanje igrača
+- [x] Početni prijedlog 6/6/6/6 i jedna dnevna sportska ocjena s prijedlogom iz prethodne periodične ili početne procjene.
+- [x] Periodične, završne i izvanredne procjene, pregled dovršenosti i raspored po kategoriji.
+- [x] Prikaz povijesti sposobnosti odvojen od dnevnih treninga i discipline.
+- [ ] Nakon odobrenja provjeriti migraciju 0009 i RLS na neprodukcijskom PostgreSQL-u.
+
 ## Obvezno prije stvarnih podataka djece
 - [ ] Uskladiti stanje migracija i konfiguracije s aktualnim kodom; istražiti prethodne auth/TLS regresije.
 - [ ] Zasebno dovršiti sigurnosnu fazu 2: autentikacija, session, RBAC, izolacija škola/kategorija, RLS, TLS, tajne i sigurnost produkcijskog okruženja. Ne primjenjivati stari patch naslijepo.

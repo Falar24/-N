@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — periodično vrednovanje i dnevna sportska ocjena
+- Dodani početni prijedlog 6/6/6/6 i dnevni prijedlog prema prethodnoj periodičnoj ili početnoj procjeni iz iste polusezone. Spremanje zahtijeva potvrdu.
+- Dodane periodične, završne i izvanredne procjene, raspored po kategoriji te pregled potvrđenih i preostalih igrača.
+- Povijest procjena sposobnosti prikazuje se odvojeno od dnevnih treninga i discipline.
+- Pripremljena aditivna migracija `0009_periodic_player_evaluation.sql`. Potrebno ju je provjeriti na neprodukcijskom PostgreSQL-u prije primjene.
+
 ## 2026-12-04 — početna evaluacija polusezone
 - Dodane jesenska i proljetna polusezona te fiksna početna evaluacija pri prvom potvrđenom detaljnom vrednovanju prisutnog igrača.
 - Dodani prijedlozi i vraćanje početnih ocjena, skupna potvrda prisutnih te auditirani ispravci početnih ocjena. Potvrđene ocjene treninga čuvaju se zasebno.

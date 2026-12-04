@@ -127,6 +127,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0006_matches_tournaments.sql',
     '0007_scoring_and_discipline.sql',
     '0008_semester_baseline_evaluation.sql',
+    '0009_periodic_player_evaluation.sql',
   ]);
 
   const secondRun = await runMigrations(pool);
@@ -324,4 +325,14 @@ test('Semester migration adds scoped dates, a unique snapshot, and server-only w
   assert.match(sql, /semester_baselines ENABLE ROW LEVEL SECURITY/);
   assert.match(sql, /FOREIGN KEY \(training_id, school_id, category_id, season_id\)/);
   assert.doesNotMatch(sql, /CREATE POLICY .* FOR (INSERT|UPDATE|ALL)/);
+});
+
+test('Periodic evaluation migration adds scoped assessments without altering training ratings', async () => {
+  const sql = await fs.readFile(path.join(process.cwd(), 'supabase/migrations/0009_periodic_player_evaluation.sql'), 'utf8');
+  assert.match(sql, /WHERE kind = 'periodic'/);
+  assert.match(sql, /WHERE kind = 'final'/);
+  assert.match(sql, /overall_rating numeric\(4,2\) GENERATED ALWAYS AS/);
+  assert.match(sql, /FOREIGN KEY \(school_id, season_id, semester_kind\)/);
+  assert.match(sql, /periodic_player_evaluations ENABLE ROW LEVEL SECURITY/);
+  assert.doesNotMatch(sql, /ALTER TABLE public\.(attendance_records|player_evaluations)/);
 });

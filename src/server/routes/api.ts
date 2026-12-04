@@ -1,3 +1,5 @@
+import { abilityMean, assessmentKinds, evaluationFrequencies, type AssessmentPeriod } from '../../shared/periodic-evaluation.ts';
+import { assessmentWorkspace, playerInAssessmentPeriod, trainingRatingSuggestions } from '../periodic-evaluation.ts';
 import { readAbilityRatings, semesterKinds, semesterOnDate } from '../../shared/semester.ts';
 import { playerSemesterProgress, trainingEvaluationEditor, trainingPresence } from '../semester.ts';
 import { abilityFields, computeSportsScores as computeEvaluationScores, disciplineStatuses, excusedAbsenceReasons, isSportsRating as isValidRating, scoringEventTypes, type ScoringRuleVersion } from '../../shared/scoring.ts';
@@ -1533,7 +1535,10 @@ export function createApiRouter(
       if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
 
       const data = await repo.getTrainingAttendance(training.id);
-      return res.json(data);
+      if (!data) return res.sendStatus(404);
+      const suggestions = await trainingRatingSuggestions(repo, training, data.roster.map((item) => item.player_id));
+      return res.json({ ...data, ...suggestions });
+
     })
   );
 
@@ -1612,6 +1617,10 @@ export function createApiRouter(
         }
         const updateClassification = isClassifiable &&
           (previous?.status !== status || (isAbsentOrExcused && previous?.absence_reason !== absenceReason));
+        if (typeof trainingRating === 'number' && (training.status === TrainingStatus.CANCELLED ||
+          (classified?.status?.startsWith('absent_') && !updateClassification))) {
+          return res.status(400).json({ error: 'An absent player cannot receive a sports evaluation for this event' });
+        }
         const classification = status === AttendanceStatus.PRESENT ? 'on_time'
           : excused ? 'absent_excused' : status === AttendanceStatus.ABSENT ? 'absent_unexcused' : null;
         const rule = updateClassification ? rulesForEvent(scoringRules, training.session_date, classified) : null;
@@ -2950,7 +2959,87 @@ export function createApiRouter(
       ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : undefined;
     const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
     if (seasonId && (await repo.getSeasonById(seasonId))?.school_id !== player.school_id) return res.sendStatus(403);
-    return res.json({ progress: await playerSemesterProgress(repo, player, seasonId, categoryIds) });
+    const [progress, evaluations] = await Promise.all([
+      playerSemesterProgress(repo, player, seasonId, categoryIds),
+      repo.listPeriodicAssessments(player.school_id, { seasonId, playerIds: [player.id] }),
+    ]);
+    const assessments = evaluations.filter((item) => !categoryIds || categoryIds.has(item.category_id))
+      .map(({ notes, ...assessment }) => assessment);
+    return res.json({ progress, assessments });
+  }));
+
+  router.get('/categories/:id/evaluation-frequency', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const category = await repo.getCategoryById(req.params.id);
+    if (!category) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, category.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    return res.json({ frequency: await repo.getEvaluationFrequency(category.school_id, category.id) });
+  }));
+
+  router.patch('/categories/:id/evaluation-frequency', auth, semesterAdministrators, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const category = await repo.getCategoryById(req.params.id);
+    if (!category) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, category.school_id)) return;
+    const frequency = evaluationFrequencies.find((item) => item === req.body?.frequency);
+    if (!frequency) return res.status(400).json({ error: 'Invalid evaluation frequency' });
+    await repo.saveEvaluationFrequency(category.school_id, category.id, category.season_id, frequency);
+    return res.json({ frequency });
+  }));
+
+  function readAssessmentPeriod(body: Record<string, unknown> | undefined): AssessmentPeriod | null {
+    if (!body) return null;
+    const { period_start, period_end } = body;
+    return isCalendarDate(period_start) && isCalendarDate(period_end) && period_start <= period_end
+      ? { period_start, period_end } : null;
+  }
+
+  router.get('/categories/:id/periodic-evaluations', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const category = await repo.getCategoryById(req.params.id);
+    if (!category) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, category.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    const kind = assessmentKinds.find((item) => item === (req.query.kind ?? 'periodic'));
+    const semesterKind = semesterKinds.find((item) => item === req.query.semester_kind);
+    const period = readAssessmentPeriod(req.query);
+    if (!kind || (req.query.semester_kind && !semesterKind) || ((req.query.period_start || req.query.period_end) && !period)) {
+      return res.status(400).json({ error: 'Invalid evaluation filters' });
+    }
+    const caller = req.auth!.user;
+    const categoryIds = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, category.school_id) : undefined;
+    return res.json(await assessmentWorkspace(repo, category, { kind, semesterKind, period: period ?? undefined, categoryIds }));
+  }));
+
+  router.post('/categories/:id/periodic-evaluations', auth, semesterStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    const category = await repo.getCategoryById(req.params.id);
+    if (!category) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, category.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    const body = req.body ?? {};
+    const kind = assessmentKinds.find((item) => item === body.kind);
+    const semesterKind = semesterKinds.find((item) => item === body.semester_kind);
+    const period = readAssessmentPeriod(body);
+    const ratings = readAbilityRatings(body.ratings);
+    const { player_id, evaluation_date, notes } = body;
+    if (!kind || !semesterKind || !period || !ratings || !isNonEmptyString(player_id) ||
+      !isCalendarDate(evaluation_date) || evaluation_date < period.period_start || evaluation_date > scoringToday() ||
+      (notes !== undefined && (typeof notes !== 'string' || notes.length > 2000))) {
+      return res.status(400).json({ error: 'Provide a valid period, evaluation date and four integer ratings from 1 to 10' });
+    }
+    const semester = (await repo.listSemesters(category.school_id, category.season_id)).find((item) => item.kind === semesterKind);
+    if (!semester || period.period_start < semester.start_date || period.period_end > semester.end_date ||
+      (kind === 'final' && (period.period_start !== semester.start_date || period.period_end !== semester.end_date))) {
+      return res.status(400).json({ error: 'Evaluation period is outside the configured half-season' });
+    }
+    const player = await repo.getPlayerDetailsById(player_id);
+    if (!player || player.school_id !== category.school_id || !playerInAssessmentPeriod(player, category.id, period)) return res.sendStatus(403);
+    const assessment = await repo.createPeriodicAssessment({
+      ...ratings, ...period, kind, semester_kind: semesterKind, evaluation_date,
+      school_id: category.school_id, season_id: category.season_id, category_id: category.id, player_id,
+      evaluator_user_id: req.auth!.user.id, id: crypto.randomUUID(), created_at: new Date().toISOString(),
+      overall_rating: abilityMean(ratings), notes: typeof notes === 'string' ? notes.trim() : '',
+    });
+    return res.status(201).json({ assessment });
   }));
 
   return router;

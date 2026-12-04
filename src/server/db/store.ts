@@ -1,3 +1,4 @@
+import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { SeasonSemester, SemesterBaseline } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
@@ -69,6 +70,8 @@ export class AcademyDataStore {
   public trainingSessions = new Map<string, TrainingSession>();
   public attendanceRecords = new Map<string, AttendanceRecord>();
   public playerEvaluations = new Map<string, PlayerEvaluation>();
+  public evaluationFrequencies = new Map<string, EvaluationFrequency>();
+  public periodicAssessments = new Map<string, PeriodicAssessment>();
   public semesters = new Map<string, SeasonSemester>();
   public semesterBaselines = new Map<string, SemesterBaseline>();
   public developmentPlans = new Map<string, DevelopmentPlan>();

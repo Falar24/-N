@@ -1,3 +1,4 @@
+import type { PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { abilityFields, isSportsRating } from '../../shared/scoring.ts';
 import { pickAbilityRatings, semesterKinds, type AbilityRatings, type SeasonSemester, type SemesterKind, type SemesterProgress } from '../../shared/semester.ts';
@@ -128,19 +129,22 @@ function SemesterDateForms({ season }: { season: Season }) {
 
 export function SemesterProgressPanel({ playerId, seasonId }: { playerId: string; seasonId: string }) {
   const { t, token, clearSession, language } = useAuth();
+  const [assessments, setAssessments] = useState<Omit<PeriodicAssessment, 'notes'>[]>([]);
   const [data, setData] = useState<SemesterProgress[] | null>(null);
   const [selected, setSelected] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
     setData(null);
+    setAssessments([]);
     setError('');
     const query = seasonId === 'ALL' ? '' : `?seasonId=${encodeURIComponent(seasonId)}`;
-    apiRequest<{ progress: SemesterProgress[] }>(`/api/players/${encodeURIComponent(playerId)}/semester-progress${query}`, {
+    apiRequest<{ progress: SemesterProgress[]; assessments: Omit<PeriodicAssessment, 'notes'>[] }>(`/api/players/${encodeURIComponent(playerId)}/semester-progress${query}`, {
       token, onUnauthorized: () => { if (active) clearSession(); },
-    }).then(({ progress }) => {
+    }).then(({ progress, assessments }) => {
       if (!active) return;
       setData(progress);
+      setAssessments(assessments);
       setSelected('');
     }).catch((err) => { if (active) setError(err.message); });
     return () => { active = false; };
@@ -149,6 +153,9 @@ export function SemesterProgressPanel({ playerId, seasonId }: { playerId: string
   const current = data?.find((item) => item.baseline.evaluation_id === selected) ?? data?.[0];
   const format = (score?: number | null) => score == null ? '—' :
     new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(score);
+  const visibleAssessments = assessments.filter((item) => !current ||
+    (item.season_id === current.semester.season_id && item.semester_kind === current.semester.kind))
+    .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date) || b.created_at.localeCompare(a.created_at));
   return <section className={semesterPanel}>
     <h3 className="font-bold">{t.semester.progress}</h3>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -188,6 +195,20 @@ export function SemesterProgressPanel({ playerId, seasonId }: { playerId: string
       </div>
       <p className="text-sm">{t.scoring.final} · {format(current.summary.final)} /10 · {t.scoring.discipline} · {format(current.summary.discipline)} %</p>
     </>}
+    {visibleAssessments.length > 0 && <div className="space-y-2 border-t border-slate-200 pt-3">
+      <h4 className="font-semibold">{t.periodic.history}</h4>
+      {visibleAssessments.map((assessment) => <details key={assessment.id} className="rounded-lg border border-slate-100 p-2 text-sm">
+        <summary className="cursor-pointer font-medium">{t.periodic.kinds[assessment.kind]} · {t.semester.kinds[assessment.semester_kind]}
+          {' · '}{assessment.evaluation_date} · {format(assessment.overall_rating)} /10</summary>
+        <dl className="grid gap-1 pt-2 sm:grid-cols-2">
+          {abilityFields.map((field) => <div key={field} className="flex flex-wrap gap-2">
+            <dt>{t.performance[abilityNames[field]]}</dt>
+            <dd>{assessment[field]} /10{current &&
+              ` · ${t.development.difference} ${format(assessment[field] - current.baseline[field])}`}</dd>
+          </div>)}
+        </dl>
+      </details>)}
+    </div>}
   </section>;
 }
 

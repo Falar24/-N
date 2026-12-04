@@ -1,3 +1,5 @@
+import { PeriodicEvaluationPanel } from './PeriodicEvaluationPanel.tsx';
+import { eventButton } from './MatchEventForms.tsx';
 import { computeSportsScores, isDisciplinaryRemark, ratingChoices } from '../../shared/scoring.ts';
 import { evaluationSource } from '../../shared/match-events.ts';
 import { eventInput } from './MatchEventForms.tsx';
@@ -24,6 +26,7 @@ export function PerformanceView() {
     user?.role === UserRole.HEAD_COACH ||
     user?.role === UserRole.ASSISTANT_COACH;
 
+  const [showPeriodic, setShowPeriodic] = useState(false);
   const [evaluations, setEvaluations] = useState<PlayerEvaluationWithDetails[]>([]);
   const [players, setPlayers] = useState<PlayerWithDetails[]>([]);
   const [categories, setCategories] = useState<CategoryWithDetails[]>([]);
@@ -296,6 +299,11 @@ export function PerformanceView() {
           </button>
         )}
       </div>
+
+      {canCreate && <button className={eventButton} type="button" aria-expanded={showPeriodic}
+        onClick={() => setShowPeriodic((value) => !value)}>{t.periodic.title}</button>}
+      {showPeriodic && canCreate && <PeriodicEvaluationPanel categories={categories}
+        onClose={() => setShowPeriodic(false)} />}
 
       {/* Filters */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">

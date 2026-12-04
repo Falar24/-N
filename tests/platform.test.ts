@@ -1898,3 +1898,135 @@ test('Semester baselines follow confirmed attendance, survive category changes, 
     await ctx.close();
   }
 });
+
+test('Periodic assessment and daily training proposals stay separate across dates, semesters and schools', async () => {
+  const ctx = await startTestServer();
+  try {
+    async function login(email: string) {
+      const result = await api(ctx.baseUrl, '/api/auth/login', {
+        method: 'POST', body: { email, password: 'DemoPass2026!' },
+      });
+      assert.equal(result.status, 200);
+      return result.json.token as string;
+    }
+    const token = await login('admin@demo-skola.hr');
+    const assistant = await login('pomocni.trener@demo-skola.hr');
+    const outside = await login('admin@demo-jug.hr');
+    const parent = await login('roditelj@demo-skola.hr');
+    const head = await login('glavni.trener@demo-skola.hr');
+    const write = (route: string, body: unknown, as = token, method = 'POST') =>
+      api(ctx.baseUrl, route, { token: as, method, body });
+    const read = (route: string, as = token) => api(ctx.baseUrl, route, { token: as });
+    const categoryId = 'cat-demo-a-26-u11';
+    const category = '/api/categories/' + categoryId;
+    const endpoint = category + '/periodic-evaluations';
+    const settings = category + '/evaluation-frequency';
+    const autumn = { start_date: '2026-10-01', end_date: '2026-11-30' };
+    const spring = { start_date: '2026-12-01', end_date: '2027-06-30' };
+    const terms = '/api/seasons/season-demo-a-26-27/semesters';
+    assert.equal((await write(terms + '/autumn', autumn, token, 'PATCH')).status, 200);
+    assert.equal((await write(terms + '/spring', spring, token, 'PATCH')).status, 200);
+    assert.equal((await read(settings)).json.frequency, 'monthly');
+    assert.equal((await write(settings, { frequency: 'weekly' }, assistant, 'PATCH')).status, 403);
+    assert.equal((await write(settings, { frequency: 'weekly' }, outside, 'PATCH')).status, 403);
+    assert.equal((await write(settings, { frequency: 'weekly' }, token, 'PATCH')).status, 200);
+    assert.equal((await read(settings, head)).json.frequency, 'weekly');
+    assert.equal((await read('/api/categories/cat-demo-a-26-u13/evaluation-frequency')).json.frequency, 'monthly');
+    assert.equal((await read('/api/categories/cat-demo-a-26-u13/periodic-evaluations', head)).status, 403);
+    assert.equal((await read(endpoint, outside)).status, 403);
+    assert.equal((await read(endpoint, parent)).status, 403);
+
+    const player_id = 'player-demo-3';
+    const otherPlayer = 'player-demo-4';
+    const baseline = { technical_rating: 6, tactical_rating: 7, physical_rating: 6, mental_rating: 7 };
+    const review = { technical_rating: 9, tactical_rating: 8, physical_rating: 8, mental_rating: 9 };
+    const six = { technical_rating: 6, tactical_rating: 6, physical_rating: 6, mental_rating: 6 };
+    async function createTraining(date: string) {
+      const result = await write('/api/trainings', {
+        category_id: categoryId, title: 'Provjera prijedloga treninga', session_date: date, start_time: '10:00', end_time: '11:00',
+      });
+      assert.equal(result.status, 201);
+      return result.json.training.id as string;
+    }
+    const attendance = (id: string) => `/api/trainings/${id}/attendance`;
+    const suggestion = async (id: string) => {
+      const response = await read(attendance(id));
+      assert.equal(response.status, 200);
+      return response.json.suggestions[player_id];
+    };
+
+    const first = await createTraining('2026-10-02');
+    assert.deepEqual(await suggestion(first), { rating: 6, source: 'default', hasBaseline: false });
+    await write(attendance(first), { entries: [{ player_id, status: 'present' }] });
+    const baselineSave = await write('/api/evaluations', {
+      ...baseline, training_id: first, player_id, evaluation_date: '2026-10-02', period_label: 'Početna',
+      remark_tags: ['GAME_IMPACT'],
+    });
+    assert.equal(baselineSave.status, 201);
+    assert.equal(baselineSave.json.evaluation.overall_rating, 7);
+    const before = await createTraining('2026-10-06');
+    assert.deepEqual(await suggestion(before), { rating: 7, source: 'baseline', hasBaseline: true });
+    const storedDaily = await write(attendance(before), { entries: [{ player_id, status: 'present', training_rating: 5 }] });
+    assert.equal(storedDaily.status, 200);
+
+    const originalProgress = (await read(`/api/players/${player_id}/semester-progress`)).json.progress[0];
+    const window = { period_start: '2026-10-01', period_end: '2026-10-07' };
+    const scope = '?kind=periodic&semester_kind=autumn&period_start=2026-10-01&period_end=2026-10-07';
+    const beforeWorkspace = (await read(endpoint + scope)).json;
+    assert.equal(beforeWorkspace.roster.find((row: { id: string }) => row.id === player_id).baseline.technical_rating, 6);
+    assert.equal(beforeWorkspace.roster.find((row: { id: string }) => row.id === otherPlayer).baseline, null);
+    const regular = { ...window, player_id, kind: 'periodic', semester_kind: 'autumn', evaluation_date: '2026-10-07',
+      ratings: review, notes: 'Interna bilješka trenera', overall_rating: 1 };
+    assert.equal((await write(endpoint, { ...regular, ratings: { ...review, tactical_rating: 11 } })).status, 400);
+    assert.equal((await write(endpoint, { ...regular, player_id: 'player-demo-5' })).status, 403);
+    const confirmed = await write(endpoint, regular, head);
+    assert.equal(confirmed.status, 201);
+    assert.equal(confirmed.json.assessment.overall_rating, 8.5);
+    assert.equal((await write(endpoint, regular)).status, 409);
+    const partial = (await read(endpoint + scope)).json;
+    assert.equal(partial.periods[0].completed, 1);
+    assert.equal(partial.periods[0].pending, 1);
+    assert.equal((await write(endpoint, { ...regular, player_id: otherPlayer, ratings: six })).status, 201);
+    assert.equal((await read(endpoint + scope)).json.periods[0].pending, 0);
+
+    const after = await createTraining('2026-10-11');
+    const sameDay = await createTraining('2026-10-07');
+    assert.equal((await suggestion(after)).rating, 9);
+    assert.equal((await suggestion(sameDay)).rating, 7);
+    assert.equal((await suggestion(before)).rating, 7);
+    const savedQuick = (await read(attendance(before))).json.roster.find((row: { player_id: string }) => row.player_id === player_id);
+    assert.equal(savedQuick.record.training_rating, 5);
+
+    assert.equal((await write(endpoint, { ...regular, kind: 'extraordinary', evaluation_date: '2026-10-09', ratings: six })).status, 201);
+    const final = {
+      ...regular, kind: 'final', evaluation_date: '2026-11-30',
+      period_start: autumn.start_date, period_end: autumn.end_date, ratings: { ...six, physical_rating: 1 },
+    };
+    assert.equal((await write(endpoint, final)).status, 201);
+    assert.equal((await write(endpoint, final)).status, 409);
+    const afterFinal = await createTraining('2026-11-30');
+    const newSemester = await createTraining('2026-12-03');
+    assert.equal((await suggestion(afterFinal)).rating, 9);
+    assert.deepEqual(await suggestion(newSemester), { rating: 6, source: 'default', hasBaseline: false });
+
+    assert.equal((await write(settings, { frequency: 'on_demand' }, token, 'PATCH')).status, 200);
+    assert.equal((await read(endpoint + scope)).json.periods[0].completed, 2);
+    const progress = (await read(`/api/players/${player_id}/semester-progress`)).json;
+    assert.deepEqual(new Set(progress.assessments.map((item: { kind: string }) => item.kind)), new Set(['periodic', 'final', 'extraordinary']));
+    assert.equal(progress.assessments.some((item: object) => Object.hasOwn(item, 'notes')), false);
+    assert.equal(progress.progress[0].count, originalProgress.count);
+    assert.deepEqual(progress.progress[0].summary, originalProgress.summary);
+    assert.equal(progress.progress[0].baseline.technical_rating, 6);
+
+    await write(attendance(after), { entries: [{ player_id, status: 'present', training_rating: 9 }] });
+    assert.equal((await write(`/api/scoring/events/training/${after}`, {
+      player_id, expected: true, status: 'late_unexcused', late_minutes: 4,
+    })).status, 200);
+    const scoring = await read(`/api/players/${player_id}/scoring?from=2026-10-11&to=2026-10-11`);
+    assert.deepEqual(scoring.json.summary, { sport: 9, final: 8, discipline: 50 });
+    assert.equal((await suggestion(after)).rating, 9);
+    assert.equal((await read(endpoint + scope, parent)).status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
