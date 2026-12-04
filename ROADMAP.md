@@ -8,10 +8,11 @@ Status na 2026-12-03. Ovo je plan, ne autorizacija za automatsku implementaciju.
 - [x] Izvješća prisutnosti s vremenskim filtrima; vlasnik potvrdio mjesečno izvješće.
 - [x] Višestruke evaluacije istog igrača i grafikon ukupne ocjene kroz vrijeme; vlasnik potvrdio rad.
 
-## Sljedeći predloženi zadatak: individualni razvoj
-- [ ] Pregledati postojeći DevelopmentView i povezani API/model prije izmjena.
-- [ ] Utvrditi što već postoji; predložiti minimalni opseg za prikaz tehničkih, taktičkih, fizičkih i mentalnih sposobnosti, radarski grafikon, usporedbu prve i zadnje evaluacije te razvojne ciljeve.
-- [ ] Implementirati samo odobreni dio, po mogućnosti bez backend izmjena ako postojeći podaci dostaju. Testirati s demo podacima.
+## Individualni razvoj
+- [x] Dodan odabir igrača i razdoblja evaluacija uz filtre sezone i kategorije.
+- [x] Dodani radar na ljestvici 1–5, usporedba početnog i posljednjeg dana te trend četiriju sposobnosti prema dnevnim prosjecima.
+- [x] Prikaz postojećih razvojnih ciljeva filtrira se po odabranom igraču i koristi spremljeni postotak ostvarenja.
+- [ ] Pregled i odobrenje vlasnika prije spajanja ili objave.
 
 ## Obvezno prije stvarnih podataka djece
 - [ ] Uskladiti stanje migracija i konfiguracije s aktualnim kodom; istražiti prethodne auth/TLS regresije.

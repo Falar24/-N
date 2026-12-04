@@ -11,6 +11,7 @@ import {
 } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { DevelopmentEvaluations } from './DevelopmentEvaluations.tsx';
 
 export function DevelopmentView() {
   const { token, user, clearSession, t } = useAuth();
@@ -28,6 +29,8 @@ export function DevelopmentView() {
 
   const [seasonFilter, setSeasonFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [playerFilter, setPlayerFilter] = useState('');
+  const selectedPlayerId = players.find((player) => player.id === playerFilter)?.id ?? '';
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -88,16 +91,17 @@ export function DevelopmentView() {
     return plans.filter((dp) => {
       if (seasonFilter !== 'ALL' && dp.season_id !== seasonFilter) return false;
       if (categoryFilter !== 'ALL' && dp.category_id !== categoryFilter) return false;
+      if (selectedPlayerId && dp.player_id !== selectedPlayerId) return false;
       if (statusFilter !== 'ALL' && dp.status !== statusFilter) return false;
       return true;
     });
-  }, [plans, seasonFilter, categoryFilter, statusFilter]);
+  }, [plans, seasonFilter, categoryFilter, selectedPlayerId, statusFilter]);
 
   const openCreateModal = () => {
     setEditingPlan(null);
     setFormError(null);
     setForm({
-      player_id: players[0]?.id ?? '',
+      player_id: selectedPlayerId || players[0]?.id || '',
       title: '',
       focus_area: DevelopmentFocus.TECHNICAL,
       target_date: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
@@ -198,7 +202,7 @@ export function DevelopmentView() {
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <select
           value={seasonFilter}
           onChange={(e) => setSeasonFilter(e.target.value)}
@@ -226,6 +230,20 @@ export function DevelopmentView() {
         </select>
 
         <select
+          aria-label={t.development.player}
+          value={selectedPlayerId}
+          onChange={(e) => setPlayerFilter(e.target.value)}
+          className="min-w-0 min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+        >
+          <option value="">{t.performance.allPlayers}</option>
+          {players.map((player) => (
+            <option key={player.id} value={player.id}>
+              {player.first_name} {player.last_name}
+            </option>
+          ))}
+        </select>
+
+        <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
           className="min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
@@ -241,6 +259,18 @@ export function DevelopmentView() {
         <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
           {error}
         </div>
+      )}
+
+      {!loading && !error && selectedPlayerId && (
+        <DevelopmentEvaluations
+          playerId={selectedPlayerId}
+          seasonFilter={seasonFilter}
+          categoryFilter={categoryFilter}
+        />
+      )}
+
+      {selectedPlayerId && (
+        <h3 className="text-base font-bold text-slate-900">{t.development.goalsTitle}</h3>
       )}
 
       {loading ? (
@@ -325,7 +355,14 @@ export function DevelopmentView() {
                       {dp.progress_percent}%
                     </span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    role="progressbar"
+                    aria-label={`${dp.title} – ${t.development.progress}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={dp.progress_percent}
+                    className="w-full h-2 rounded-full bg-slate-100 overflow-hidden"
+                  >
                     <div
                       className={`h-full rounded-full ${
                         dp.status === DevelopmentPlanStatus.ACHIEVED
