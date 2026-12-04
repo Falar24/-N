@@ -2,6 +2,9 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-04 — privremeni prijedlozi ocjena
+- Periodične, završne i izvanredne evaluacije za igrače bez početne reference predlažu 6/6/6/6 i omogućuju vraćanje prijedloga. Potvrđena procjena ostaje zasebna od početne evaluacije polusezone.
+
 ## 2026-12-04 — periodično vrednovanje i dnevna sportska ocjena
 - Dodani početni prijedlog 6/6/6/6 i dnevni prijedlog prema prethodnoj periodičnoj ili početnoj procjeni iz iste polusezone. Spremanje zahtijeva potvrdu.
 - Dodane periodične, završne i izvanredne procjene, raspored po kategoriji te pregled potvrđenih i preostalih igrača.

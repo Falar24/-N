@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { abilityMean, assessmentKinds, evaluationFrequencies, type AssessmentKind, type AssessmentPeriod, type AssessmentRosterRow, type AssessmentWorkspace, type EvaluationFrequency } from '../../shared/periodic-evaluation.ts';
+import { abilityMean, assessmentKinds, defaultBaselineRatings, evaluationFrequencies, type AssessmentKind, type AssessmentPeriod, type AssessmentRosterRow, type AssessmentWorkspace, type EvaluationFrequency } from '../../shared/periodic-evaluation.ts';
 import { abilityFields } from '../../shared/scoring.ts';
 import { pickAbilityRatings, semesterKinds, type AbilityRatings, type SemesterKind } from '../../shared/semester.ts';
 import type { CategoryWithDetails } from '../../shared/types.ts';
@@ -77,9 +77,13 @@ function CategoryAssessment({ categoryId }: { categoryId: string }) {
     setRequested(period);
   }
 
+  function proposedRatings(player: AssessmentRosterRow): AbilityRatings {
+    return player.baseline ? pickAbilityRatings(player.baseline) : { ...defaultBaselineRatings };
+  }
+
   function draftFor(player: AssessmentRosterRow): Draft {
     return drafts[player.id] ?? {
-      ratings: player.saved && player.confirmed ? pickAbilityRatings(player.saved) : player.baseline ? pickAbilityRatings(player.baseline) : {},
+      ratings: player.saved && player.confirmed ? pickAbilityRatings(player.saved) : proposedRatings(player),
       notes: player.saved && player.confirmed ? player.saved.notes : '',
     };
   }
@@ -221,6 +225,7 @@ function CategoryAssessment({ categoryId }: { categoryId: string }) {
               </label>}
           </div>
           <p className="text-sm text-slate-700">{player.baseline ? `${t.semester.baseline} · ${format(player.baseline.overall_rating)} /10` : t.semester.noBaseline}</p>
+          {!player.baseline && !player.confirmed && <p className="text-sm text-slate-600">{labels.temporaryRatings}</p>}
           {player.latest && <p className="text-sm text-slate-700">{labels.previousPeriodic} · {player.latest.evaluation_date} · {format(player.latest.overall_rating)} /10
             {' · '}{abilityFields.map((field) => `${t.performance[abilityNames[field]]} ${player.latest![field]}`).join(' · ')}</p>}
           {kind === 'final' && <p className="text-sm text-slate-700">{labels.developmentSoFar} · {format(periodicAverage)} /10</p>}
@@ -239,10 +244,10 @@ function CategoryAssessment({ categoryId }: { categoryId: string }) {
                 ` · ${t.development.difference} ${format(overall - player.baseline.overall_rating)}`}</p>
           </>}
           {!player.confirmed && <div className="flex flex-wrap gap-2">
-            {player.baseline && <button className={eventButton} type="button" disabled={saving}
-              onClick={() => setDrafts((current) => ({ ...current, [player.id]: { ...draft, ratings: pickAbilityRatings(player.baseline!) } }))}>
-              {t.semester.reset}
-            </button>}
+            <button className={eventButton} type="button" disabled={saving}
+              onClick={() => setDrafts((current) => ({ ...current, [player.id]: { ...draft, ratings: proposedRatings(player) } }))}>
+              {player.baseline ? t.semester.reset : labels.resetTemporaryRatings}
+            </button>
             <button type="button" className={eventButton} disabled={saving || !ready(player)} onClick={() => save([player])}>{t.common.save}</button>
           </div>}
         </article>;
