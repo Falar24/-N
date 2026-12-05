@@ -67,6 +67,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
           ? [
               { id: 'trainings' as NavSection, label: t.nav.trainings, icon: Dumbbell },
               { id: 'attendance' as NavSection, label: t.nav.attendance, icon: ClipboardCheck },
+              { id: 'reports' as NavSection, label: t.nav.reports, icon: FileSpreadsheet },
             ]
           : [
               { id: 'categories' as NavSection, label: t.nav.categories, icon: FolderKanban },

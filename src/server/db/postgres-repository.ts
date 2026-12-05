@@ -12,13 +12,10 @@ import {
   AttendanceStatus,
   CoachAssignmentRole,
   DevelopmentPlanStatus,
-  EVALUATION_REMARK_CATALOG,
   EvaluationRemarkCode,
-  EvaluationRemarkSentiment,
   MatchStatus,
   PlayerPosition,
   PlayerStatus,
-  ReportType,
   TrainingStatus,
   UserRole,
   type AnalyticsOverview,
@@ -45,7 +42,6 @@ import {
   type PlayerMatchHistoryItem,
   type PlayerWithDetails,
   type PublicUser,
-  type ReportPreview,
   type School,
   type Season,
   type TrainingCoachOption,
@@ -1744,6 +1740,16 @@ export class PostgresRepository implements AcademyRepository {
     return this.hydratePlayersWithDetails(this.pool, res.rows.map(mapPlayer));
   }
 
+  public async getPlayerCategoryIdsForReport(schoolId: string, playerId: string): Promise<Set<string>> {
+    if (!isUuid(playerId)) return new Set();
+    const res = await this.pool.query(
+      `SELECT category_id FROM public.players WHERE school_id = $1 AND id = $2
+       UNION SELECT category_id FROM public.player_category_history WHERE school_id = $1 AND player_id = $2`,
+      [schoolId, playerId]
+    );
+    return new Set(res.rows.map((row) => String(row.category_id)));
+  }
+
   public async getPlayerById(playerId: string): Promise<Player | null> {
     if (!isUuid(playerId)) return null;
     const res = await this.pool.query('SELECT * FROM public.players WHERE id = $1 LIMIT 1', [playerId]);
@@ -3118,11 +3124,11 @@ export class PostgresRepository implements AcademyRepository {
     return results;
   }
 
-  private async readTournaments(db: QueryableDb, where: string, values: unknown[]): Promise<Tournament[]> {
+  private async readTournaments(db: QueryableDb, where: string, values: unknown[], playerId?: string): Promise<Tournament[]> {
     const result = await db.query(
       `SELECT t.*, ARRAY(SELECT player_id FROM public.tournament_players p
-        WHERE p.tournament_id = t.id ORDER BY player_id) AS player_ids
-       FROM public.tournaments t WHERE ${where} ORDER BY start_date DESC, name`, values
+        WHERE p.tournament_id = t.id ${playerId ? `AND p.player_id = $${values.length + 1}::uuid` : ''} ORDER BY player_id) AS player_ids
+       FROM public.tournaments t WHERE ${where} ORDER BY start_date DESC, name`, playerId ? [...values, playerId] : values
     );
     return result.rows.map((row) => ({
       ...row,
@@ -3431,16 +3437,22 @@ export class PostgresRepository implements AcademyRepository {
     const categories = analyticsCategories(categoryRows.rows.map(mapCategory), schoolId, scope);
     const categoryIds = categories.map((item) => item.id);
     const seasonIds = [...new Set(categories.map((item) => item.season_id))];
-    const scopedRows = (table: string) => this.pool.query(
-      `SELECT * FROM public.${table} WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])`,
-      [schoolId, categoryIds, seasonIds]
-    );
+    const childId = scope.parentReport ? scope.playerId : undefined;
+    const scopedRows = (table: string, perPlayer = false) => {
+      const byChild = perPlayer && childId;
+      return this.pool.query(
+        `SELECT * FROM public.${table} WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])${byChild ? ' AND player_id = $4::uuid' : ''}`,
+        byChild ? [schoolId, categoryIds, seasonIds, childId] : [schoolId, categoryIds, seasonIds]
+      );
+    };
     const [history, trainings, attendance, matches, appearances, evaluations, plans, discipline, baselines, periodic, tournaments, semesters, rules] =
       await Promise.all([
-        scopedRows('player_category_history'), scopedRows('training_sessions'), scopedRows('attendance_records'),
-        scopedRows('matches'), scopedRows('match_appearances'), scopedRows('player_evaluations'),
-        scopedRows('development_plans'), scopedRows('event_discipline'), scopedRows('semester_baselines'),
-        scopedRows('periodic_player_evaluations'), this.listTournaments(schoolId, new Set(categoryIds)),
+        scopedRows('player_category_history', true), scopedRows('training_sessions'), scopedRows('attendance_records', true),
+        scopedRows('matches'), scopedRows('match_appearances', true), scopedRows('player_evaluations', true),
+        childId ? { rows: [] } : scopedRows('development_plans'), scopedRows('event_discipline', true), scopedRows('semester_baselines', true),
+        scopedRows('periodic_player_evaluations', true),
+        childId ? this.readTournaments(this.pool, 'school_id = $1 AND category_id = ANY($2::uuid[])', [schoolId, categoryIds], childId)
+          : this.listTournaments(schoolId, new Set(categoryIds)),
         this.pool.query('SELECT * FROM public.season_semesters WHERE school_id = $1 AND season_id = ANY($2::uuid[])',
           [schoolId, seasonIds]),
         this.listScoringRules(schoolId),
@@ -3448,8 +3460,9 @@ export class PostgresRepository implements AcademyRepository {
     const playerIds = [...new Set([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
       .flatMap(({ rows }) => rows.map((row) => String(row.player_id))))];
     const players = await this.pool.query(
-      'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
-      [schoolId, categoryIds, playerIds]
+      childId ? 'SELECT * FROM public.players WHERE school_id = $1 AND id = $2'
+        : 'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
+      childId ? [schoolId, childId] : [schoolId, categoryIds, playerIds]
     );
     return buildAnalyticsOverview(schoolId, scope, {
       seasons, categories, players: players.rows.map(mapPlayer),
@@ -3466,373 +3479,6 @@ export class PostgresRepository implements AcademyRepository {
       periodic: periodic.rows.map((row) => this.mapPeriodicAssessment(row)),
       rules, discipline: discipline.rows.map((row) => this.mapDiscipline(row)),
     });
-  }
-
-  public async buildReportPreview(
-    schoolId: string,
-    opts: {
-      type: ReportType;
-      language: 'hr' | 'en';
-      assignedCatIds: Set<string> | null;
-      seasonId?: string;
-      categoryId?: string;
-      dateFrom?: string;
-      dateTo?: string;
-      periodLabel?: string;
-    }
-  ): Promise<ReportPreview> {
-    const { type, language, assignedCatIds, seasonId, categoryId, dateFrom, dateTo, periodLabel } = opts;
-
-    const attPromise =
-      type === ReportType.ATTENDANCE
-        ? (() => {
-            const attParams: unknown[] = [schoolId];
-            const attClauses = [
-              'ar.school_id = $1',
-              'ts.school_id = $1',
-              "ts.status = 'completed'",
-            ];
-            if (seasonId) {
-              attParams.push(seasonId);
-              attClauses.push(`ar.season_id = $${attParams.length}`);
-            }
-            if (categoryId) {
-              attParams.push(categoryId);
-              attClauses.push(`ar.category_id = $${attParams.length}`);
-            }
-            if (assignedCatIds) {
-              const catArray = Array.from(assignedCatIds);
-              attParams.push(catArray);
-              attClauses.push(`ar.category_id = ANY($${attParams.length}::uuid[])`);
-              attClauses.push(`ts.category_id = ANY($${attParams.length}::uuid[])`);
-            }
-            if (dateFrom) {
-              attParams.push(dateFrom);
-              attClauses.push(`ts.session_date >= $${attParams.length}`);
-            }
-            if (dateTo) {
-              attParams.push(dateTo);
-              attClauses.push(`ts.session_date <= $${attParams.length}`);
-            }
-            return this.pool.query(
-              `SELECT ar.*
-               FROM public.attendance_records ar
-               JOIN public.training_sessions ts ON ts.id = ar.training_session_id
-               WHERE ${attClauses.join(' AND ')}`,
-              attParams
-            );
-          })()
-        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
-
-    const evalPromise =
-      type === ReportType.PERFORMANCE
-        ? this.pool.query('SELECT * FROM public.player_evaluations WHERE school_id = $1', [schoolId])
-        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
-    const planPromise =
-      type === ReportType.PERFORMANCE
-        ? this.pool.query('SELECT * FROM public.development_plans WHERE school_id = $1', [schoolId])
-        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
-    const appPromise =
-      type === ReportType.MATCHES
-        ? this.pool.query(
-            'SELECT * FROM public.match_appearances WHERE school_id = $1 AND played = TRUE',
-            [schoolId]
-          )
-        : Promise.resolve({ rows: [] as Record<string, unknown>[] });
-
-    const [school, seasonsRes, catsRes, playersRes, attRes, evalRes, planRes, appRes] = await Promise.all([
-      this.getSchoolById(schoolId),
-      this.pool.query('SELECT * FROM public.seasons WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.categories WHERE school_id = $1', [schoolId]),
-      this.pool.query('SELECT * FROM public.players WHERE school_id = $1', [schoolId]),
-      attPromise,
-      evalPromise,
-      planPromise,
-      appPromise,
-    ]);
-
-    const seasonMap = new Map(seasonsRes.rows.map((r) => [String(r.id), mapSeason(r)]));
-    const allCategories = catsRes.rows.map(mapCategory);
-    const catMap = new Map(allCategories.map((c) => [c.id, c]));
-
-    const seasonObj = seasonId ? seasonMap.get(seasonId) : undefined;
-    const categoryObj = categoryId ? catMap.get(categoryId) : undefined;
-
-    const seasonLabel = seasonObj ? seasonObj.name : language === 'hr' ? 'Sve sezone' : 'All seasons';
-    const categoryLabel = categoryObj
-      ? categoryObj.name
-      : language === 'hr'
-        ? 'Sve kategorije'
-        : 'All categories';
-
-    const scopedCategories = allCategories.filter((c) => {
-      if (assignedCatIds && !assignedCatIds.has(c.id)) return false;
-      if (seasonId && c.season_id !== seasonId) return false;
-      if (categoryId && c.id !== categoryId) return false;
-      return true;
-    });
-    const scopedCatIds = new Set(scopedCategories.map((c) => c.id));
-
-    const scopedPlayers = playersRes.rows
-      .map(mapPlayer)
-      .filter((p) => scopedCatIds.has(p.category_id))
-      .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name));
-
-    const hr = language === 'hr';
-
-    if (type === ReportType.ATTENDANCE) {
-      const allAttendance = attRes.rows.map(mapAttendance);
-      const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Evidencija',
-            'Prisutan',
-            'Kasni',
-            'Opravdano',
-            'Odsutan',
-            'Prisutnost %',
-            'Pros. ocjena treninga',
-          ]
-        : [
-            'Player',
-            'Category',
-            'Season',
-            'Records',
-            'Present',
-            'Late',
-            'Excused',
-            'Absent',
-            'Attendance %',
-            'Avg Training Rating',
-          ];
-
-      const rows = scopedPlayers.map((p) => {
-        const cat = catMap.get(p.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const records = allAttendance.filter(
-          (a) =>
-            a.player_id === p.id &&
-            (!seasonId || a.season_id === seasonId) &&
-            (!categoryId || a.category_id === categoryId)
-        );
-        const present = records.filter((r) => r.status === AttendanceStatus.PRESENT).length;
-        const late = records.filter((r) => r.status === AttendanceStatus.LATE).length;
-        const excused = records.filter((r) => r.status === AttendanceStatus.EXCUSED).length;
-        const absent = records.filter((r) => r.status === AttendanceStatus.ABSENT).length;
-        const rate = records.length > 0 ? Math.round(((present + late) / records.length) * 100) : 0;
-        const rated = records.filter((r) => r.training_rating !== null);
-        const avgTrainingRating =
-          rated.length > 0
-            ? `${(rated.reduce((s, r) => s + (r.training_rating ?? 0), 0) / rated.length).toFixed(2)}/10`
-            : '—';
-        return [
-          `${p.first_name} ${p.last_name}`,
-          cat?.name ?? '',
-          season?.name ?? '',
-          records.length,
-          present,
-          late,
-          excused,
-          absent,
-          records.length > 0 ? `${rate}%` : '—',
-          avgTrainingRating,
-        ];
-      });
-      return {
-        type,
-        generated_at: new Date().toISOString(),
-        school_name: school?.name ?? '',
-        season_label: seasonLabel,
-        category_label: categoryLabel,
-        period_label: periodLabel ?? (dateFrom || dateTo ? `${dateFrom ?? ''} – ${dateTo ?? ''}` : undefined),
-        columns,
-        rows,
-      };
-    }
-
-    if (type === ReportType.PERFORMANCE) {
-      const allEvals = evalRes.rows.map(mapEvaluation);
-      const allPlans = planRes.rows.map(mapDevelopmentPlan);
-      const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Broj ocjena',
-            'Tehnika',
-            'Taktika',
-            'Fizika',
-            'Mentalno',
-            'Osnovna',
-            'Korekcija',
-            'Ukupno',
-            'Pohvale',
-            'Opomene',
-            'Aktivni planovi',
-            'Ostvareni planovi',
-          ]
-        : [
-            'Player',
-            'Category',
-            'Season',
-            'Evaluations',
-            'Technical',
-            'Tactical',
-            'Physical',
-            'Mental',
-            'Base Avg',
-            'Adjustment',
-            'Overall Avg',
-            'Praises',
-            'Warnings',
-            'Active Plans',
-            'Achieved Plans',
-          ];
-
-      const rows = scopedPlayers.map((p) => {
-        const cat = catMap.get(p.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const evals = allEvals.filter(
-          (ev) =>
-            ev.player_id === p.id &&
-            (!seasonId || ev.season_id === seasonId) &&
-            (!categoryId || ev.category_id === categoryId)
-        );
-        const plans = allPlans.filter(
-          (dp) =>
-            dp.player_id === p.id &&
-            (!seasonId || dp.season_id === seasonId) &&
-            (!categoryId || dp.category_id === categoryId)
-        );
-        const avg = (getter: (e: PlayerEvaluation) => number) =>
-          evals.length > 0
-            ? Number((evals.reduce((s, e) => s + getter(e), 0) / evals.length).toFixed(2))
-            : '—';
-        const adjAvgNum =
-          evals.length > 0
-            ? Number((evals.reduce((s, e) => s + e.comment_adjustment, 0) / evals.length).toFixed(2))
-            : null;
-        const adjFormatted =
-          adjAvgNum === null ? '—' : adjAvgNum > 0 ? `+${adjAvgNum.toFixed(2)}` : adjAvgNum.toFixed(2);
-        let praiseCount = 0;
-        let warningCount = 0;
-        for (const ev of evals) {
-          for (const code of ev.remark_tags) {
-            if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.POSITIVE) {
-              praiseCount += 1;
-            } else if (EVALUATION_REMARK_CATALOG[code]?.sentiment === EvaluationRemarkSentiment.NEGATIVE) {
-              warningCount += 1;
-            }
-          }
-        }
-        return [
-          `${p.first_name} ${p.last_name}`,
-          cat?.name ?? '',
-          season?.name ?? '',
-          evals.length,
-          avg((e) => e.technical_rating),
-          avg((e) => e.tactical_rating),
-          avg((e) => e.physical_rating),
-          avg((e) => e.mental_rating),
-          avg((e) => e.base_rating),
-          adjFormatted,
-          avg((e) => e.overall_rating),
-          praiseCount,
-          warningCount,
-          plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACTIVE).length,
-          plans.filter((pl) => pl.status === DevelopmentPlanStatus.ACHIEVED).length,
-        ];
-      });
-      return {
-        type,
-        generated_at: new Date().toISOString(),
-        school_name: school?.name ?? '',
-        season_label: seasonLabel,
-        category_label: categoryLabel,
-        columns,
-        rows,
-      };
-    }
-
-    if (type === ReportType.MATCHES) {
-      const allApps = appRes.rows.map(mapMatchAppearance);
-      const columns = hr
-        ? [
-            'Igrač',
-            'Kategorija',
-            'Sezona',
-            'Nastupi',
-            'Početnih 11',
-            'Minute',
-            'Golovi',
-            'Asistencije',
-            'Žuti',
-            'Crveni',
-          ]
-        : ['Player', 'Category', 'Season', 'Appearances', 'Starts', 'Minutes', 'Goals', 'Assists', 'Yellow', 'Red'];
-      const rows = scopedPlayers.map((p) => {
-        const cat = catMap.get(p.category_id);
-        const season = cat ? seasonMap.get(cat.season_id) : undefined;
-        const apps = allApps.filter(
-          (app) =>
-            app.player_id === p.id &&
-            (!seasonId || app.season_id === seasonId) &&
-            (!categoryId || app.category_id === categoryId)
-        );
-        return [
-          `${p.first_name} ${p.last_name}`,
-          cat?.name ?? '',
-          season?.name ?? '',
-          apps.length,
-          apps.filter((a) => a.started).length,
-          apps.reduce((s, a) => s + a.minutes_played, 0),
-          apps.reduce((s, a) => s + a.goals, 0),
-          apps.reduce((s, a) => s + a.assists, 0),
-          apps.reduce((s, a) => s + a.yellow_cards, 0),
-          apps.reduce((s, a) => s + a.red_cards, 0),
-        ];
-      });
-      return {
-        type,
-        generated_at: new Date().toISOString(),
-        school_name: school?.name ?? '',
-        season_label: seasonLabel,
-        category_label: categoryLabel,
-        columns,
-        rows,
-      };
-    }
-
-    // ROSTER
-    const columns = hr
-      ? ['Ime', 'Prezime', 'Datum rođenja', 'Pozicija', 'Noga', 'Status', 'Kategorija', 'Sezona', 'Datum dolaska']
-      : ['First Name', 'Last Name', 'Date of Birth', 'Position', 'Foot', 'Status', 'Category', 'Season', 'Joined Date'];
-    const rows = scopedPlayers.map((p) => {
-      const cat = catMap.get(p.category_id);
-      const season = cat ? seasonMap.get(cat.season_id) : undefined;
-      return [
-        p.first_name,
-        p.last_name,
-        p.date_of_birth,
-        p.position,
-        p.dominant_foot,
-        p.status,
-        cat?.name ?? '',
-        season?.name ?? '',
-        p.joined_date,
-      ];
-    });
-    return {
-      type,
-      generated_at: new Date().toISOString(),
-      school_name: school?.name ?? '',
-      season_label: seasonLabel,
-      category_label: categoryLabel,
-      columns,
-      rows,
-    };
   }
 
   private async buildParentChildProfile(detailed: PlayerWithDetails): Promise<ParentChildProfile> {

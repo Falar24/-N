@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { layoutTimeTicks, timePosition } from '../lib/analytics-chart-layout.ts';
 
+const patterns = ['', '6 3', '2 3', '8 3 2 3'];
 const colors = ['#15803d', '#2563eb', '#7c3aed', '#b45309', '#b91c1c', '#64748b'];
 
 export function useAnalyticsChartWidth() {
@@ -29,6 +30,7 @@ interface TrendProps {
   empty: string;
   samples: string;
   language: 'hr' | 'en';
+  printFriendly?: boolean;
 }
 
 export function AnalyticsTrend(props: TrendProps) {
@@ -38,7 +40,7 @@ export function AnalyticsTrend(props: TrendProps) {
   return <TrendChart {...props} />;
 }
 
-function TrendChart({ labels, series, limit, unit, samples, language }: TrendProps) {
+function TrendChart({ labels, series, limit, unit, samples, language, printFriendly }: TrendProps) {
   const { ref, width } = useAnalyticsChartWidth();
   const id = useId();
   const [active, setActive] = useState<string>();
@@ -77,7 +79,7 @@ function TrendChart({ labels, series, limit, unit, samples, language }: TrendPro
       {points.map(({ key, item, at, index, value }) => {
         const previous = at > 0 ? item.values[at - 1] : null;
         return previous == null ? null : <line key={key} x1={x(at - 1)} x2={x(at)} y1={y(previous)} y2={y(value)}
-          stroke={colors[index % colors.length]} strokeWidth="1.7" />;
+          stroke={colors[index % colors.length]} strokeDasharray={printFriendly ? patterns[index % patterns.length] : undefined} strokeWidth="1.7" />;
       })}
       {points.map((point, index) => <g key={point.key}
         ref={(element) => { if (element) pointRefs.current.set(point.key, element); else pointRefs.current.delete(point.key); }}
@@ -108,7 +110,9 @@ function TrendChart({ labels, series, limit, unit, samples, language }: TrendPro
     </div>
     <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
       {series.map((item, index) => <li key={item.label} className="max-w-full [overflow-wrap:anywhere]">
-        <span aria-hidden className="mr-1.5 inline-block size-2 rounded-full" style={{ backgroundColor: colors[index % colors.length] }} />
+        {printFriendly ? <svg className="mr-1 inline-block h-3 w-7" viewBox="0 0 28 12" aria-hidden>
+          <line x1="0" x2="28" y1="6" y2="6" stroke={colors[index % colors.length]} strokeWidth="2" strokeDasharray={patterns[index % patterns.length]} />
+        </svg> : <span aria-hidden className="mr-1.5 inline-block size-2 rounded-full" style={{ backgroundColor: colors[index % colors.length] }} />}
         {item.label} · {samples} {numbers.format(item.counts.reduce((sum, count) => sum + count, 0))}
       </li>)}
     </ul>

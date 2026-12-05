@@ -2,7 +2,7 @@ import {
   defaultScoringRules, scoreEvent, summarizeEventScores,
   type EventDiscipline, type ScoringEventType, type ScoringRuleVersion,
 } from '../shared/scoring.ts';
-import { MatchStatus, ReportType, TrainingStatus, type Player, type ReportPreview } from '../shared/types.ts';
+import { MatchStatus, TrainingStatus, type Player } from '../shared/types.ts';
 import type { AcademyRepository } from './db/repository.ts';
 
 export async function getScoringEvent(repo: AcademyRepository, type: ScoringEventType, id: string) {
@@ -74,34 +74,4 @@ export async function playerScoring(repo: AcademyRepository, player: Player, fil
     };
   }))).filter((event) => event !== null).sort((a, b) => a.date.localeCompare(b.date) || a.key.localeCompare(b.key));
   return { events, summary: summarizeEventScores(events) };
-}
-
-export async function buildScoringReport(repo: AcademyRepository, schoolId: string, filters: {
-  language: 'hr' | 'en'; assignedCatIds: Set<string> | null; seasonId?: string;
-  categoryId?: string; dateFrom?: string; dateTo?: string; periodLabel?: string;
-}): Promise<ReportPreview> {
-  const { language, assignedCatIds, seasonId, categoryId, dateFrom, dateTo, periodLabel } = filters;
-  const [school, players, season, category] = await Promise.all([
-    repo.getSchoolById(schoolId), repo.listPlayers(schoolId, { assignedCatIds, categoryId, seasonId }),
-    seasonId ? repo.getSeasonById(seasonId) : null, categoryId ? repo.getCategoryById(categoryId) : null,
-  ]);
-  const format = (score: number | null) => score === null ? '—' : score.toFixed(2);
-  const rows = [];
-  for (const player of players) {
-    const { summary } = await playerScoring(repo, player, {
-      seasonId, categoryIds: categoryId ? new Set([categoryId]) : assignedCatIds ?? undefined,
-      from: dateFrom, to: dateTo,
-    });
-    rows.push([`${player.first_name} ${player.last_name}`, format(summary.sport), format(summary.final), format(summary.discipline)]);
-  }
-  return {
-    type: ReportType.SCORING, generated_at: new Date().toISOString(), school_name: school?.name ?? '',
-    season_label: season?.name ?? (language === 'hr' ? 'Sve sezone' : 'All seasons'),
-    category_label: category?.name ?? (language === 'hr' ? 'Sve kategorije' : 'All categories'),
-    period_label: periodLabel,
-    columns: language === 'hr'
-      ? ['Igrač', 'Sportski prosjek /10', 'Konačni prosjek /10', 'Disciplina %']
-      : ['Player', 'Sports average /10', 'Final average /10', 'Discipline %'],
-    rows,
-  };
 }

@@ -1,463 +1,284 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Printer } from 'lucide-react';
-import {
-  ReportType,
-  TrainingPeriodType,
-  type CategoryWithDetails,
-  type ReportPreview,
-  type Season,
-} from '../../shared/types.ts';
-import {
-  formatPeriodDisplayLabel,
-  getPeriodDateRange,
-  getTodayInZagreb,
-  shiftPeriodAnchor,
-} from '../../shared/training-dates.ts';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { defaultReportLayout, reportTemplates, type GeneratedReport, type ReportConfiguration, type ReportPeriodInput, type ReportSectionId, type ReportTemplate } from '../../shared/reports.ts';
+import { reportSectionLabels, reportTemplateLabels } from '../../shared/report-labels.ts';
+import { reportPeriodKinds, resolveReportPeriod } from '../../shared/report-periods.ts';
+import type { SeasonSemester } from '../../shared/semester.ts';
+import { getTodayInZagreb } from '../../shared/training-dates.ts';
+import { UserRole, type Season } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
+import { currentReportPreview, requestReportPreview, type ActiveReportPreview } from '../lib/report-preview.ts';
+import { ReportDocumentView } from './ReportDocumentView.tsx';
+import { useReportOutput } from './useReportOutput.tsx';
 
-const PERIOD_ORDER: TrainingPeriodType[] = [
-  TrainingPeriodType.DAY,
-  TrainingPeriodType.WEEK,
-  TrainingPeriodType.MONTH,
-  TrainingPeriodType.QUARTER,
-  TrainingPeriodType.HALF_YEAR,
-  TrainingPeriodType.YEAR,
-  TrainingPeriodType.SEASON,
-  TrainingPeriodType.CUSTOM,
-  TrainingPeriodType.ALL,
-];
+type Translate = (hr: string, en: string) => string;
+type Option = { id: string; name: string };
+interface ReportMetadata {
+  schools: Option[];
+  school?: Option;
+  seasons?: Season[];
+  semesters?: SeasonSemester[];
+  categories?: (Option & { season_id: string })[];
+  players?: Option[];
+  tournaments?: (Option & { season_id: string; category_id: string })[];
+}
+const surface = 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-6';
+const control = 'mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-green-700';
+const action = 'inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-3 text-sm font-medium disabled:opacity-45';
+const primary = 'inline-flex min-h-11 items-center gap-2 rounded-lg bg-green-700 px-4 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-45';
+
+function initial(language: ReportConfiguration['language']): ReportConfiguration {
+  return {
+    template: 'attendance', language, periods: [{ kind: 'all' }], sections: [...reportTemplates.attendance],
+    tables: true, charts: true, layout: { ...defaultReportLayout }, title: '', conclusion: '', recommendations: '',
+  };
+}
+
+export function Select({ label, value, options, onChange, blank, required = false }: {
+  label: string; value?: string; options: Option[]; onChange: (value: string) => void; blank?: string; required?: boolean;
+}) {
+  return <label className="block min-w-0 text-sm font-medium text-slate-700">{label}{required && ' *'}
+    <select className={control} value={value ?? ''} required={required} onChange={(event) => onChange(event.target.value)}>
+      {blank !== undefined && <option value="">{blank}</option>}
+      {options.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select>
+  </label>;
+}
+
+export function PeriodField({ l, label, value, change, seasons, semesters, seasonId }: {
+  l: Translate; label: string; value: ReportPeriodInput; change: (period: ReportPeriodInput) => void;
+  seasons: Season[]; semesters: SeasonSemester[]; seasonId?: string;
+}) {
+  const names = [l('Svi dostupni podaci', 'All available data'), l('Dan', 'Day'), l('Tjedan', 'Week'), l('Mjesec', 'Month'),
+    l('Kvartal', 'Quarter'), l('Sportska polusezona', 'Sporting half-season'), l('Kalendarsko polugodište', 'Calendar half-year'),
+    l('Sportska sezona', 'Sporting season'), l('Kalendarska godina', 'Calendar year'), l('Proizvoljno razdoblje', 'Custom range')];
+  const range = resolveReportPeriod(value, seasons, semesters);
+  const usesSeason = value.kind === 'season' || value.kind === 'semester';
+  const dateInput = (text: string, key: 'anchor' | 'from' | 'to') => <label className="text-sm font-medium text-slate-700">{text} *
+    <input required type="date" className={control} value={value[key] ?? ''} onChange={(event) => change({ ...value, [key]: event.target.value })} />
+  </label>;
+  return <fieldset className="min-w-0 space-y-3 rounded-lg border border-slate-200 p-3">
+    <legend className="px-1 text-sm font-semibold">{label}</legend>
+    <Select label={l('Vrsta razdoblja', 'Period type')} value={value.kind} options={reportPeriodKinds.map((id, i) => ({ id, name: names[i] }))}
+      onChange={(kind) => change({ kind: kind as ReportPeriodInput['kind'], anchor: getTodayInZagreb(), seasonId: seasonId || value.seasonId, semester: 'autumn' })} />
+    {usesSeason && <Select label={l('Sezona razdoblja', 'Period season')} value={value.seasonId} required blank={l('Odaberite sezonu', 'Choose season')}
+      options={seasons.filter((item) => !seasonId || item.id === seasonId)} onChange={(id) => change({ ...value, seasonId: id || undefined })} />}
+    {value.kind === 'semester' && <Select label={l('Polusezona', 'Half-season')} value={value.semester} options={[
+      { id: 'autumn', name: l('Jesenska', 'Autumn') }, { id: 'spring', name: l('Proljetna', 'Spring') },
+    ]} onChange={(semester) => change({ ...value, semester: semester as ReportPeriodInput['semester'] })} />}
+    {value.kind === 'custom' ? <div className="grid gap-3 sm:grid-cols-2">{dateInput(l('Od', 'From'), 'from')}{dateInput(l('Do', 'To'), 'to')}</div>
+      : !usesSeason && value.kind !== 'all' && dateInput(l('Datum unutar razdoblja', 'Date within the period'), 'anchor')}
+    <p aria-live="polite" className="text-sm text-slate-600">{range
+      ? range.from ? `${range.from} → ${range.to} · Europe/Zagreb` : l('Cijeli dostupni raspon · Europe/Zagreb', 'Full available range · Europe/Zagreb')
+      : l('Odaberite valjano i dostupno razdoblje.', 'Select a valid available period.')}</p>
+  </fieldset>;
+}
 
 export function ReportsView() {
-  const { token, language, clearSession, t } = useAuth();
-
-  const [seasons, setSeasons] = useState<Season[]>([]);
-  const [categories, setCategories] = useState<CategoryWithDetails[]>([]);
-  const [reportType, setReportType] = useState<ReportType>(ReportType.ATTENDANCE);
-  const [seasonFilter, setSeasonFilter] = useState<string>('ALL');
-  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-
-  // Temporal filter state for ATTENDANCE report (default: ALL to preserve full season scope)
-  const [periodType, setPeriodType] = useState<TrainingPeriodType>(TrainingPeriodType.ALL);
-  const [anchorDate, setAnchorDate] = useState<string>(() => getTodayInZagreb());
-  const [customFrom, setCustomFrom] = useState<string>('');
-  const [customTo, setCustomTo] = useState<string>('');
-
-  const [report, setReport] = useState<ReportPreview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [downloading, setDownloading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadMeta = useCallback(async () => {
-    try {
-      const [seasonsRes, categoriesRes] = await Promise.all([
-        apiRequest<{ seasons: Season[] }>('/api/seasons', { token, onUnauthorized: clearSession }),
-        apiRequest<{ categories: CategoryWithDetails[] }>('/api/categories', {
-          token,
-          onUnauthorized: clearSession,
-        }),
-      ]);
-      setSeasons(seasonsRes.seasons);
-      setCategories(categoriesRes.categories);
-      const currentSeason = seasonsRes.seasons.find((s) => s.is_current);
-      if (currentSeason) {
-        setSeasonFilter(currentSeason.id);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
-    }
-  }, [token, clearSession, t.common.errorGeneric]);
-
-  useEffect(() => {
-    loadMeta();
-  }, [loadMeta]);
-
-  const range = useMemo(() => {
-    return getPeriodDateRange(periodType, anchorDate, {
-      seasons,
-      selectedSeasonId: seasonFilter,
-      customFrom,
-      customTo,
-    });
-  }, [periodType, anchorDate, seasons, seasonFilter, customFrom, customTo]);
-
-  const periodDisplayLabel = useMemo(() => {
-    if (periodType === TrainingPeriodType.ALL) {
-      return language === 'hr' ? 'Cijelo dostupno razdoblje' : 'All available time';
-    }
-    return formatPeriodDisplayLabel(periodType, anchorDate, language, range);
-  }, [periodType, anchorDate, language, range]);
-
-  const canShiftPrev =
-    periodType !== TrainingPeriodType.CUSTOM &&
-    periodType !== TrainingPeriodType.ALL &&
-    periodType !== TrainingPeriodType.SEASON;
-  const canShiftNext = canShiftPrev;
-
-  const handleSelectPeriodType = (pt: TrainingPeriodType) => {
-    setPeriodType(pt);
-  };
-
-  const handleShiftPeriod = (direction: -1 | 1) => {
-    setAnchorDate((prev) => shiftPeriodAnchor(periodType, prev, direction));
-  };
-
-  const handleJumpToCurrentPeriod = () => {
-    setAnchorDate(getTodayInZagreb());
-  };
-
-  const buildQueryParams = useCallback(() => {
+  const { token, user, language, clearSession } = useAuth();
+  const l: Translate = (hr, en) => language === 'hr' ? hr : en;
+  const superadmin = user?.role === UserRole.SUPERADMIN;
+  const coach = user?.role === UserRole.HEAD_COACH || user?.role === UserRole.ASSISTANT_COACH;
+  const [config, setConfig] = useState(() => initial(language));
+  const [step, setStep] = useState(0);
+  const [metaResult, setMetaResult] = useState<{ query: string; session: string | null; data: ReportMetadata }>();
+  const [preview, setPreview] = useState<ActiveReportPreview<GeneratedReport> | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [exportSection, setExportSection] = useState('');
+  const [retry, setRetry] = useState(0);
+  const metaQuery = useMemo(() => {
     const params = new URLSearchParams();
-    params.set('type', reportType);
-    params.set('lang', language);
-    if (seasonFilter !== 'ALL') params.set('seasonId', seasonFilter);
-    if (categoryFilter !== 'ALL') params.set('categoryId', categoryFilter);
-    if ((reportType === ReportType.ATTENDANCE || reportType === ReportType.SCORING)) {
-      if (range.dateFrom) params.set('dateFrom', range.dateFrom);
-      if (range.dateTo) params.set('dateTo', range.dateTo);
-      if (periodDisplayLabel) params.set('periodLabel', periodDisplayLabel);
-    }
+    for (const key of ['schoolId', 'seasonId', 'categoryId'] as const) if (config[key]) params.set(key, config[key]);
     return params.toString();
-  }, [reportType, language, seasonFilter, categoryFilter, range.dateFrom, range.dateTo, periodDisplayLabel]);
-
-  const loadPreview = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiRequest<{ report: ReportPreview }>(
-        `/api/reports/preview?${buildQueryParams()}`,
-        {
-          token,
-          onUnauthorized: clearSession,
-        }
-      );
-      setReport(res.report);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
-    } finally {
-      setLoading(false);
-    }
-  }, [buildQueryParams, token, clearSession, t.common.errorGeneric]);
-
+  }, [config.schoolId, config.seasonId, config.categoryId]);
+  const metadata = metaResult?.query === metaQuery && metaResult.session === token ? metaResult.data : undefined;
+  const meta = metaResult?.session === token ? metaResult.data : undefined;
   useEffect(() => {
-    loadPreview();
-  }, [loadPreview]);
+    let current = true;
+    setError('');
+    void apiRequest<ReportMetadata>(`/api/reports/metadata?${metaQuery}`, { token, onUnauthorized: clearSession })
+      .then((data) => { if (current) setMetaResult({ query: metaQuery, session: token, data }); },
+        (failure: Error) => { if (current) setError(failure.message); });
+    return () => { current = false; };
+  }, [metaQuery, token, clearSession, retry]);
 
-  const filteredCategoryOptions = useMemo(() => {
-    if (seasonFilter === 'ALL') return categories;
-    return categories.filter((c) => c.season_id === seasonFilter);
-  }, [categories, seasonFilter]);
+  const configuration = useMemo(() => ({ ...config, language }), [config, language]);
+  const previewKey = JSON.stringify(configuration);
+  const active = currentReportPreview(preview, previewKey, token);
+  const { exporting, output, portal } = useReportOutput({
+    active: step === 3 && !loading ? active : null, token, base: '/api/reports', exportSection, clearSession, l,
+    invalidate: () => setPreview(null), setError,
+  });
+  const layout = config.layout ?? defaultReportLayout;
+  useEffect(() => {
+    if (step !== 3) return;
+    setLoading(true);
+    setPreview(null);
+    setError('');
+    return requestReportPreview(async () =>
+      (await apiRequest<{ document: GeneratedReport }>('/api/reports/generate', {
+        method: 'POST', token, onUnauthorized: clearSession, body: { configuration },
+      })).document,
+    (document) => { setPreview({ query: previewKey, session: token, document }); setLoading(false); },
+    (failure) => { setError(failure instanceof Error ? failure.message : String(failure)); setLoading(false); });
+  }, [step, configuration, previewKey, token, clearSession, retry]);
 
-  const handleSeasonChange = (nextSeason: string) => {
-    setSeasonFilter(nextSeason);
-    if (nextSeason !== 'ALL' && categoryFilter !== 'ALL') {
-      const cat = categories.find((c) => c.id === categoryFilter);
-      if (cat && cat.season_id !== nextSeason) {
-        setCategoryFilter('ALL');
-      }
-    }
+  const update = (patch: Partial<ReportConfiguration>) => setConfig((old) => ({ ...old, ...patch }));
+  const chooseTemplate = (template: ReportTemplate) => update({
+    template, sections: [...reportTemplates[template]], periods: Array.from({ length: template === 'comparison' ? 2 : 1 }, () => ({ kind: 'all' })),
+    categoryId: template === 'school' ? undefined : config.categoryId, playerId: undefined, tournamentId: undefined, source: undefined, trainingStatus: undefined,
+  });
+  const switchSection = (id: ReportSectionId) => update({ sections: config.sections.includes(id) ? config.sections.filter((item) => item !== id) : [...config.sections, id] });
+  const moveSection = (index: number, offset: number) => {
+    const sections = [...config.sections];
+    [sections[index], sections[index + offset]] = [sections[index + offset], sections[index]];
+    update({ sections });
   };
-
-  const handleDownloadCsv = async () => {
-    if (!token) return;
-    setDownloading(true);
-    setError(null);
-    try {
-      const response = await fetch(`/api/reports/csv?${buildQueryParams()}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (response.status === 401) {
-        clearSession();
-        return;
-      }
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || t.common.errorGeneric);
-      }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `academy-${reportType}-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const reportTypes: Array<{ value: ReportType; label: string }> = [
-    { value: ReportType.ATTENDANCE, label: t.reports.types.attendance },
-    { value: ReportType.PERFORMANCE, label: t.reports.types.performance },
-    { value: ReportType.MATCHES, label: t.reports.types.matches },
-    { value: ReportType.SCORING, label: t.reports.types.scoring },
-    { value: ReportType.ROSTER, label: t.reports.types.roster },
+  const rolesAllow = !(superadmin && !config.schoolId) && !!metadata?.school;
+  const periodSeasonId = config.seasonId ?? metadata?.categories?.find((item) => item.id === config.categoryId)?.season_id;
+  const needsPlayer = config.template === 'player' || config.template === 'development' || config.template === 'parent';
+  const validData = rolesAllow && (!needsPlayer || !!config.playerId) && (config.template !== 'category' || !!config.categoryId) &&
+    config.periods.every((period) => Boolean(resolveReportPeriod(period, metadata?.seasons ?? [], metadata?.semesters ?? [])) &&
+      (!periodSeasonId || !['season', 'semester'].includes(period.kind) || period.seasonId === periodSeasonId));
+  const steps = [l('Predložak', 'Template'), l('Podaci i razdoblje', 'Data and period'), l('Sadržaj', 'Content'), l('Pretpregled', 'Preview')];
+  const sourceOptions = [
+    { id: 'general', name: l('Opća', 'General') }, { id: 'baseline', name: l('Početna', 'Baseline') }, { id: 'training', name: l('Trening', 'Training') },
+    { id: 'match', name: l('Utakmica', 'Match') }, { id: 'tournament', name: l('Turnir', 'Tournament') }, { id: 'periodic', name: l('Periodična', 'Periodic') },
+    { id: 'final', name: l('Završna', 'Final') }, { id: 'extraordinary', name: l('Izvanredna', 'Extraordinary') },
   ];
+  const sectionName = (id: ReportSectionId) => l(...reportSectionLabels[id]);
+  const metadataPending = !metadata && !error;
 
-  return (
-    <div className="space-y-6">
-      {/* Header & Export Actions */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 print:hidden">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">{t.reports.title}</h2>
-          <p className="text-sm text-slate-600 mt-1">{t.reports.subtitle}</p>
+  return <div data-report-wizard className="min-w-0 space-y-4 pb-8">
+    <header className={`${surface} flex flex-wrap items-center justify-between gap-3 print:hidden`}>
+      <h1 className="flex items-center gap-2 text-xl font-bold"><FileSpreadsheet className="text-green-700" size={22} />{l('Generator izvješća', 'Report generator')}</h1>
+      <button className={action} onClick={() => { setConfig(initial(language)); setStep(0); setPreview(null); setExportSection(''); setError(''); }}>{l('Novo izvješće', 'New report')}</button>
+      <ol className="grid w-full grid-cols-2 gap-2 text-sm sm:grid-cols-4" aria-label={l('Napredak izrade', 'Report progress')}>
+        {steps.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}
+          className={`rounded-lg px-2 py-2 ${index === step ? 'bg-green-100 font-bold text-green-900' : 'bg-slate-50 text-slate-600'}`}>
+          {index + 1}. {label}
+        </li>)}
+      </ol>
+    </header>
+    {step === 0 && <section className={`${surface} print:hidden`}>
+      <fieldset><legend className="mb-3 font-semibold">{l('Odaberite predložak', 'Choose a template')}</legend>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {(Object.keys(reportTemplates) as ReportTemplate[]).filter((id) => id !== 'school' || !coach).map((id) =>
+            <label key={id} className={`flex min-h-12 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm ${config.template === id ? 'border-green-700 bg-green-50' : 'border-slate-200'}`}>
+              <input type="radio" name="report-template" value={id} checked={config.template === id} onChange={() => chooseTemplate(id)} />{l(...reportTemplateLabels[id])}
+            </label>)}
         </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleDownloadCsv}
-            disabled={downloading || loading}
-            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>{downloading ? t.reports.downloading : t.reports.downloadCsv}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.print()}
-            disabled={loading}
-            className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            <span>{t.reports.printReport}</span>
-          </button>
-        </div>
+      </fieldset>
+    </section>}
+    {step === 1 && <section className={`${surface} space-y-4 print:hidden`}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {superadmin ? <Select label={l('Nogometna škola', 'Football school')} required blank={l('Odaberite školu', 'Choose a school')}
+          options={meta?.schools ?? []} value={config.schoolId} onChange={(schoolId) => update({ schoolId: schoolId || undefined, seasonId: undefined,
+            categoryId: undefined, playerId: undefined, tournamentId: undefined, periods: config.periods.map(() => ({ kind: 'all' })) })} />
+          : <p className="text-sm text-slate-600">{l('Nogometna škola', 'Football school')} · {metadata?.school?.name ?? '—'}</p>}
+        {rolesAllow && <>
+          <Select label={l('Sezona', 'Season')} blank={l('Sve ovlaštene sezone', 'All authorized seasons')} options={metadata?.seasons ?? []}
+            value={config.seasonId} onChange={(id) => update({ seasonId: id || undefined, categoryId: undefined, playerId: undefined,
+              tournamentId: undefined, periods: config.periods.map((period) => ({ ...period, seasonId: id || undefined })) })} />
+          {config.template !== 'school' && <Select label={l('Kategorija', 'Category')} required={config.template === 'category'}
+            blank={config.template === 'category' ? l('Odaberite kategoriju', 'Choose category') : l('Sve ovlaštene kategorije', 'All authorized categories')}
+            options={(metadata?.categories ?? []).filter((item) => !config.seasonId || item.season_id === config.seasonId)
+              .map((item) => ({ id: item.id, name: `${item.name} · ${metadata?.seasons?.find((season) => season.id === item.season_id)?.name ?? ''}` }))}
+            value={config.categoryId} onChange={(id) => {
+              const categorySeason = metadata?.categories?.find((item) => item.id === id)?.season_id;
+              update({ categoryId: id || undefined, playerId: undefined, tournamentId: undefined,
+                periods: config.periods.map((period) => ({ ...period, seasonId: categorySeason ?? config.seasonId ?? period.seasonId })) });
+            }} />}
+          {config.template !== 'school' && <Select label={l('Igrač', 'Player')} required={needsPlayer}
+            blank={needsPlayer ? l('Odaberite igrača', 'Choose player') : l('Svi ovlašteni igrači', 'All authorized players')}
+            options={metadata?.players ?? []} value={config.playerId} onChange={(id) => update({ playerId: id || undefined })} />}
+          {config.template === 'training' && <Select label={l('Status treninga', 'Training status')} blank={l('Svi statusi', 'All statuses')}
+            options={[{ id: 'scheduled', name: l('Planirani', 'Scheduled') }, { id: 'completed', name: l('Održani', 'Completed') },
+              { id: 'cancelled', name: l('Otkazani', 'Cancelled') }]} value={config.trainingStatus}
+            onChange={(id) => update({ trainingStatus: (id || undefined) as ReportConfiguration['trainingStatus'] })} />}
+          {config.template === 'tournaments' && <Select label={l('Turnir', 'Tournament')} blank={l('Svi ovlašteni turniri', 'All authorized tournaments')}
+            options={(metadata?.tournaments ?? []).filter((item) => (!config.seasonId || item.season_id === config.seasonId) &&
+              (!config.categoryId || item.category_id === config.categoryId))}
+            value={config.tournamentId} onChange={(id) => update({ tournamentId: id || undefined })} />}
+          {['player', 'category', 'abilities', 'development', 'comparison'].includes(config.template) &&
+            <Select label={l('Izvor evaluacije', 'Assessment source')} blank={config.template === 'comparison' ? l('Periodične (zadano)', 'Periodic (default)') : l('Svi potvrđeni izvori', 'All confirmed sources')}
+              options={sourceOptions} value={config.source} onChange={(id) => update({ source: (id || undefined) as ReportConfiguration['source'] })} />}
+        </>}
       </div>
-
-      {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 md:grid-cols-3 gap-3 print:hidden">
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">{t.reports.reportType}</label>
-          <select
-            value={reportType}
-            onChange={(e) => setReportType(e.target.value as ReportType)}
-            className="w-full min-h-[44px] px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-          >
-            {reportTypes.map((rt) => (
-              <option key={rt.value} value={rt.value}>
-                {rt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">{t.categories.seasonLabel}</label>
-          <select
-            value={seasonFilter}
-            onChange={(e) => handleSeasonChange(e.target.value)}
-            className="w-full min-h-[44px] px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="ALL">{t.categories.allSeasons}</option>
-            {seasons.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">{t.players.category}</label>
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="w-full min-h-[44px] px-3.5 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="ALL">{t.players.allCategories}</option>
-            {filteredCategoryOptions.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · {c.season_name}
-              </option>
-            ))}
-          </select>
-        </div>
+      {metadataPending && <p role="status">{l('Učitavanje dostupnih podataka…', 'Loading available data…')}</p>}
+      {rolesAllow && (config.template === 'roster' ? <p className="text-sm text-slate-600">{l('Popis prikazuje trenutačno stanje igrača.', 'The roster shows current player records.')}</p>
+        : <div className="grid gap-3 md:grid-cols-2">{config.periods.map((period, index) =>
+          <PeriodField key={index} l={l} label={l('Razdoblje', 'Period') + (config.periods.length === 2 ? ` ${['A', 'B'][index]}` : '')}
+            value={period} seasons={metadata?.seasons ?? []} semesters={metadata?.semesters ?? []} seasonId={periodSeasonId}
+            change={(value) => update({ periods: config.periods.map((item, i) => i === index ? value : item) })} />)}</div>)}
+    </section>}
+    {step === 2 && <section className={`${surface} space-y-4 print:hidden`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">{l('Odabir i redoslijed odjeljaka', 'Select and order sections')}</h2>
+        <button className={action} onClick={() => update({ sections: [...reportTemplates[config.template]], charts: true, tables: true, title: '', conclusion: '', recommendations: '' })}>
+          {l('Vrati zadane postavke', 'Restore defaults')}
+        </button>
       </div>
-
-      {/* Attendance Temporal Filter Bar */}
-      {(reportType === ReportType.ATTENDANCE || reportType === ReportType.SCORING) && (
-        <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              {t.reports.periodLabel || (language === 'hr' ? 'Vremensko razdoblje' : 'Time period')}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t.reports.period}>
-            {PERIOD_ORDER.map((period) => {
-              const isActive = periodType === period;
-              return (
-                <button
-                  key={period}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => handleSelectPeriodType(period)}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#0B1D39] text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {t.reports.periods?.[period] || t.trainings.periods[period] || period}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-2 border-t border-slate-100">
-            {periodType === TrainingPeriodType.CUSTOM ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
-                    {t.trainings.dateFrom}:
-                  </label>
-                  <input
-                    type="date"
-                    value={customFrom}
-                    onChange={(e) => setCustomFrom(e.target.value)}
-                    className="min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
-                    {t.trainings.dateTo}:
-                  </label>
-                  <input
-                    type="date"
-                    value={customTo}
-                    onChange={(e) => setCustomTo(e.target.value)}
-                    className="min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono tabular-nums"
-                  />
-                </div>
-                <span className="text-xs font-mono tabular-nums text-slate-500">
-                  {periodDisplayLabel}
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                {periodType !== TrainingPeriodType.ALL && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={!canShiftPrev}
-                      onClick={() => handleShiftPeriod(-1)}
-                      aria-label={t.trainings.prevPeriod}
-                      title={t.trainings.prevPeriod}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 cursor-pointer"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canShiftNext}
-                      onClick={() => handleShiftPeriod(1)}
-                      aria-label={t.trainings.nextPeriod}
-                      title={t.trainings.nextPeriod}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 cursor-pointer"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </>
-                )}
-
-                <span className="text-sm font-bold text-slate-900 font-mono tabular-nums px-1">
-                  {periodDisplayLabel}
-                </span>
-
-                {periodType !== TrainingPeriodType.ALL && (
-                  <button
-                    type="button"
-                    onClick={handleJumpToCurrentPeriod}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0B1D39] cursor-pointer whitespace-nowrap"
-                  >
-                    {t.trainings.currentPeriod}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+      <ul className="divide-y divide-slate-100">
+        {[...config.sections, ...reportTemplates[config.template].filter((id) => !config.sections.includes(id))].map((id, index) =>
+          <li key={id} className="flex flex-wrap items-center justify-between gap-2 py-1">
+            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={config.sections.includes(id)} onChange={() => switchSection(id)} />{sectionName(id)}</label>
+            {config.sections.includes(id) && <div className="flex gap-2">
+              <button className={action} disabled={index === 0} aria-label={l('Pomakni gore', 'Move up') + ` · ${sectionName(id)}`} onClick={() => moveSection(index, -1)}><ArrowUp size={16} /></button>
+              <button className={action} disabled={index === config.sections.length - 1} aria-label={l('Pomakni dolje', 'Move down') + ` · ${sectionName(id)}`} onClick={() => moveSection(index, 1)}><ArrowDown size={16} /></button>
+            </div>}
+          </li>)}
+      </ul>
+      <div className="flex flex-wrap gap-4 text-sm">
+        <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={config.tables} onChange={(event) => update({ tables: event.target.checked })} />{l('Prikaži tablice', 'Show tables')}</label>
+        <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={config.charts} onChange={(event) => update({ charts: event.target.checked })} />{l('Prikaži grafikone gdje su dostupni', 'Show charts where available')}</label>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Select label={l('Orijentacija A4', 'A4 orientation')} value={layout.orientation} options={[
+          { id: 'portrait', name: l('Portretna', 'Portrait') }, { id: 'landscape', name: l('Pejzažna', 'Landscape') },
+        ]} onChange={(id) => update({ layout: { ...layout, orientation: id as typeof layout.orientation } })} />
+        <Select label={l('Gustoća dokumenta', 'Document density')} value={layout.density} options={[
+          { id: 'standard', name: l('Standardna', 'Standard') }, { id: 'compact', name: l('Kompaktna', 'Compact') },
+        ]} onChange={(id) => update({ layout: { ...layout, density: id as typeof layout.density } })} />
+      </div>
+      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={layout.showLogo}
+        onChange={(event) => update({ layout: { ...layout, showLogo: event.target.checked } })} />
+        {l('Prikaži grb ako je dostupan', 'Show school crest if available')}</label>
+      {config.template === 'parent' && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+        {l('Zaključak i preporuke bit će vidljivi roditelju. Unesite samo podatke za dijeljenje.', 'Parents will see the conclusion and recommendations. Enter only information intended for sharing.')}
+      </p>}
+      <label className="block text-sm">{l('Vlastiti naslov', 'Custom title')}<input className={control} maxLength={160} value={config.title} onChange={(event) => update({ title: event.target.value })} /></label>
+      <label className="block text-sm">{l('Zaključak', 'Conclusion')}<textarea className={control} rows={3} maxLength={2000} value={config.conclusion} onChange={(event) => update({ conclusion: event.target.value })} /></label>
+      <label className="block text-sm">{l('Preporuke trenera', 'Coach recommendations')}<textarea className={control} rows={3} maxLength={2000} value={config.recommendations} onChange={(event) => update({ recommendations: event.target.value })} /></label>
+    </section>}
+    {step === 3 && <>
+      <div className={`${surface} space-y-3 print:hidden`}>
+        {exporting && <p role="status">{l('Priprema izvoza…', 'Preparing export…')}</p>}
+        <Select label={l('Opseg Excel i CSV izvoza', 'Excel and CSV export scope')} value={exportSection}
+          blank={l('Cijeli dokument', 'Whole document')} options={(active?.document.sections ?? []).filter((item) => item.showTable)
+            .map((item) => ({ id: item.id, name: item.title }))} onChange={setExportSection} />
+        <div className="flex flex-wrap gap-2">
+          <button className={action} disabled={!active || loading || exporting} onClick={() => output('xlsx')}><Download size={16} />{l('Preuzmi Excel (.xlsx)', 'Download Excel (.xlsx)')}</button>
+          <button className={action} disabled={!active || loading || exporting} onClick={() => output('csv')}><Download size={16} />{l('Preuzmi CSV', 'Download CSV')}</button>
+          <button className={action} disabled={!active || loading || exporting} onClick={() => output('print')}><Printer size={16} />{l('Spremi kao PDF', 'Save as PDF')}</button>
+          <button className={action} disabled={!active || loading || exporting} onClick={() => output('print')}><Printer size={16} />{l('Ispiši izvješće', 'Print report')}</button>
         </div>
-      )}
-
-      {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 print:hidden">
-          {error}
-        </div>
-      )}
-
-      {/* Printable Report Sheet */}
-      {loading || !report ? (
-        <div className="p-6 bg-white border border-slate-200 rounded-xl text-sm text-slate-600">{t.common.loading}</div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print:border-0">
-          <div className="p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold text-[#16A34A] uppercase tracking-wider">{report.school_name}</p>
-              <h3 className="text-lg font-bold text-slate-900 mt-1 flex items-center gap-2">
-                <FileSpreadsheet className="w-5 h-5 text-[#0B1D39] print:hidden" />
-                <span>{t.reports.types[report.type]}</span>
-              </h3>
-              <p className="text-xs text-slate-600 mt-1">
-                {t.categories.seasonLabel}: {report.season_label} · {t.players.category}: {report.category_label}
-                {report.period_label && ` · ${t.reports.period || (language === 'hr' ? 'Razdoblje' : 'Period')}: ${report.period_label}`}
-              </p>
-            </div>
-            <div className="text-xs text-slate-500 font-mono tabular-nums sm:text-right">
-              <p>
-                {t.reports.generatedAt}: {report.generated_at.slice(0, 16).replace('T', ' ')}
-              </p>
-              <p className="mt-0.5 font-semibold text-slate-800">
-                {t.reports.recordsCount}: {report.rows.length}
-              </p>
-            </div>
-          </div>
-
-          {report.rows.length === 0 ? (
-            <div className="p-6 text-sm text-slate-500">{t.reports.emptyRows}</div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                    {report.columns.map((col, idx) => (
-                      <th key={`${col}-${idx}`} className="py-3 px-4 whitespace-nowrap">
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
-                  {report.rows.map((row, rowIdx) => (
-                    <tr key={rowIdx} className="hover:bg-slate-50/70">
-                      {row.map((cell, cellIdx) => (
-                        <td
-                          key={cellIdx}
-                          className={`py-3 px-4 text-slate-700 ${
-                            typeof cell === 'number' ? 'font-mono tabular-nums font-medium text-slate-900' : ''
-                          }`}
-                        >
-                          {cell}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+        <p className="text-sm text-slate-600">{l('Za PDF u dijalogu preglednika odaberite „Spremi kao PDF”. Za široke tablice preporučuje se pejzažna orijentacija.',
+          'Choose “Save as PDF” in the browser print dialog. Landscape is recommended for wide tables.')}</p>
+      </div>
+      {loading && <p role="status" className="text-sm">{l('Izrada pretpregleda…', 'Generating preview…')}</p>}
+      {!loading && active && <div className="print:hidden"><ReportDocumentView report={active.document} /></div>}
+      {portal}
+    </>}
+    {error && <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800 print:hidden">{error}
+      <button className="ml-3 min-h-11 font-semibold underline" onClick={() => setRetry((value) => value + 1)}>{l('Pokušaj ponovno', 'Try again')}</button>
+    </div>}
+    <footer className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+      <button className={action} disabled={step === 0} onClick={() => { setPreview(null); setError(''); setStep(step - 1); }}><ArrowLeft size={16} />{l('Natrag', 'Back')}</button>
+      {step < 3 && <button className={primary} disabled={(step === 1 && !validData) || (step === 2 && !config.sections.length)}
+        onClick={() => { setError(''); setStep(step + 1); }}>{step === 2 ? l('Prikaži pretpregled', 'Show preview') : l('Nastavi', 'Continue')}<ArrowRight size={16} /></button>}
+    </footer>
+  </div>;
 }

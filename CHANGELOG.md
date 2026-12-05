@@ -2,6 +2,34 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-05 — Izvješća, faza 5
+- Dodan je poslužiteljski izvoz u izvorni Excel .xlsx za svih 13 predložaka. Za cijelo izvješće i pojedinačnu vidljivu tablicu koristi se isti potvrđeni dokument kao za pretpregled, CSV, PDF i ispis.
+- Radna knjiga sadrži sažetak, odabrane tablične listove u zadanom redoslijedu, metodologiju i, pri izvozu cijelog izvješća, ručno unesene zaključke i preporuke ako postoje. Tablice imaju filtre i zamrznuta zaglavlja. Datumi, postoci i brojevi koriste Excelove tipove. Prazna vrijednost razlikuje se od nule. Grafikoni ostaju u pretpregledu i PDF-u.
+- Excel koristi `write-excel-file` 4.1.1 (MIT) i `fflate` 0.8.3 (MIT). Biblioteka se učitava na zahtjev na poslužitelju. Lokalna procjena minificiranog poslužiteljskog modula iznosi 82,7 kB (24,0 kB gzip). Biblioteka ne ulazi u klijentski paket.
+- Prije izvoza poslužitelj ponovno provjerava ovlasti, opseg i reviziju. Roditeljski Excel koristi istu ograničenu projekciju kao PDF i CSV. Tekst se zapisuje kao tekstualna ćelija. Radne knjige ne sadrže formule, makronaredbe ni vanjske veze. Odgovori koriste `no-store`, a datoteke se ne pohranjuju na poslužitelju.
+- U lokalnom testu sa šest radnih listova i glavnom tablicom od 1 do 5.000 redaka generiranje je trajalo 61–289 ms. Najveći uzorak imao je 118 kB i povećanje vršnog RSS-a oko 53 MiB. Jedan izvoz ograničen je na 100.000 tabličnih ćelija ili 4 MB rezultata radi zaštite memorije i veličine serverless odgovora. Prekoračenje vraća uputu za sužavanje izvješća. Produkcijski hladni start i RLS na stvarnom PostgreSQL-u ostaju za zasebnu provjeru.
+
+## 2026-12-05 — Izvješća, faza 4
+- Dodano izvješće o razvoju djeteta u roditeljski portal i generator za ovlašteno osoblje. Oba koriste istu poslužiteljsku projekciju jednog igrača. Prije izrade i izvoza ponovno se provjeravaju ovlasti, uključujući aktivnu vezu roditelja s djetetom.
+- Izvješće prikazuje prisutnost, sportske i disciplinske pokazatelje, sposobnosti, potvrđeni napredak te dostupne podatke o utakmicama i turnirima. Projekcija izostavlja grupne i interne podatke. Razvojni ciljevi izostavljeni su jer model nema oznaku vidljivosti roditeljima.
+- Roditeljski izvještaj podržava vremenske filtre, portretni i pejzažni A4, preglednički PDF i ispis te strukturirani CSV. Dokument se generira na zahtjev. PDF prolazi kroz preglednički dijalog, a numeriranje stranica ovisi o podršci preglednika. Opoziv veze zaustavlja nove izvoze, dok već preuzete datoteke ostaju kod primatelja.
+
+## 2026-12-05 — Izvješća, faza 3
+- Svih 12 predložaka koristi isti svijetli dokument s grbom kada postoji, metapodacima, tablicama i grafikonima. A4 ispis podržava portretnu i pejzažnu orijentaciju, ponavljanje zaglavlja tablica i brojeve stranica u podržanom Chromiumu.
+- „Spremi kao PDF” i „Ispiši izvješće” otvaraju preglednički dijalog. Za PDF treba odabrati „Spremi kao PDF”. Naziv predložen za datoteku koristi tip izvješća i razdoblje bez imena igrača. Brojevi stranica ovise o podršci preglednika za CSS rubne okvire.
+- Strukturirani CSV koristi UTF-8 BOM, točku-zarez, decimalni zarez za hrvatski i zaštitu od formula. Cijeli dokument sadrži metapodatke i redom odjeljke s oznakom, metodologijom, uzorkom, tablicom ili podacima grafikona. Zaseban CSV sadrži samo odabrani vidljivi tablični odjeljak i metapodatke. Stare CSV rute zadržavaju ravni format.
+- Poslužitelj ponovno provjerava autorizaciju i reviziju prije CSV izvoza i neposredno prije pregledničkog PDF-a ili ispisa. Dokumenti se generiraju na zahtjev.
+
+## 2026-12-05 — Izvješća, faza 2
+- Dodan četverokoračni generator za osoblje s 12 predložaka, povratkom kroz korake, uređivanjem sadržaja i pretpregledom.
+- Dodana su kalendarska i sportska razdoblja, uključujući neovisne raspone A/B, te odabir ovlaštene škole, kategorije, igrača i primjenjivih izvora i turnira.
+- Pretpregled ponovno koristi grafikone Analitike. CSV provjerava reviziju dokumenta i aktualne ovlasti. Dokumenti se generiraju na zahtjev.
+
+## 2026-12-05 — Izvješća, faza 1
+- Postojeća izvješća koriste ovlaštenu analitičku projekciju u oba repozitorija. Povijesni zapisi provjeravaju se prema kategoriji događaja. Superadmin mora izričito odabrati školu.
+- Dodana je zajednička kalendarska validacija i dokument s odjeljcima, nazivnicima i pokrivenošću. Izvori evaluacija, redovne utakmice i turniri prikazuju se odvojeno.
+- Pretpregled odbacuje zastarjele odgovore, a CSV provjerava reviziju dokumenta kad je izvoz pokrenut iz sučelja. Odgovori s izvješćima koriste no-store. Iz popisa igrača uklonjeni su datum rođenja i datum dolaska.
+
 ## 2026-12-05 — čitljivost grafikona Analitike
 - Vremenske osi prilagođavaju broj lokaliziranih oznaka širini grafikona i zadržavaju sve podatkovne točke na stvarnim vremenskim razmacima.
 - Detalji točke dostupni su mišem, tipkovnicom i dodirom. Prilagođeni su radar, raspršeni grafikoni, stupčaste oznake i matrice za uske zaslone i ispis.
