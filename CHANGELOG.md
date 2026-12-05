@@ -2,6 +2,10 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-05 — čitljivost grafikona Analitike
+- Vremenske osi prilagođavaju broj lokaliziranih oznaka širini grafikona i zadržavaju sve podatkovne točke na stvarnim vremenskim razmacima.
+- Detalji točke dostupni su mišem, tipkovnicom i dodirom. Prilagođeni su radar, raspršeni grafikoni, stupčaste oznake i matrice za uske zaslone i ispis.
+
 ## 2026-12-05 — Analitika, faza 4
 - Dodana Napredna analitika po sezoni, polusezoni i potvrđenom izvoru vrednovanja. Spearmanova korelacija koristi prosječne rangove kod izjednačenja, potpune parove i pragove 5, 10 i 30 igrača. Od 30 do 2.000 parova koristi se ponovljivi percentilni bootstrap uz provjeru valjanosti.
 - Dodani raspršeni grafikoni, korelacijska i razvojna matrica, deskriptivna statistika, raspodjele i deterministička zapažanja. Prisutnost, disciplina i minutaža računaju se između potvrđene početne i odabrane naknadne evaluacije.

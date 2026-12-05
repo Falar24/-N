@@ -7,7 +7,7 @@ import { getTodayInZagreb } from '../../shared/training-dates.ts';
 import type { AnalyticsOverview } from '../../shared/types.ts';
 import type { AnalyticsCsvRow } from '../lib/analytics-export.ts';
 import { AnalyticsExportButtons } from './AnalyticsAdvanced.tsx';
-import { AnalyticsBars } from './AnalyticsCharts.tsx';
+import { AnalyticsBars, useAnalyticsChartWidth } from './AnalyticsCharts.tsx';
 
 const box = 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 const field = 'mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm';
@@ -27,22 +27,28 @@ function Scatter({ points, x, y, open, focus, active }: {
   };
   const horizontal = scale(points.map((point) => point.x));
   const vertical = scale(points.map((point) => point.y));
-  const xp = (value: number) => 64 + (value - horizontal.min) / (horizontal.max - horizontal.min) * 340;
-  const yp = (value: number) => 198 - (value - vertical.min) / (vertical.max - vertical.min) * 168;
-  return <svg viewBox="0 0 436 256" className="mx-auto w-full max-w-3xl" role="group" aria-label={`${x} × ${y}`}>
-    <desc>{`${x} × ${y} · n = ${points.length}`}</desc>
-    {[0, 0.5, 1].map((share) => {
-      const vx = horizontal.min + (horizontal.max - horizontal.min) * share;
-      const vy = vertical.min + (vertical.max - vertical.min) * share;
-      return <g key={share} className="fill-slate-600" fontSize="10">
-        <line x1={xp(vx)} y1="30" x2={xp(vx)} y2="198" stroke="#e2e8f0" />
-        <line x1="64" y1={yp(vy)} x2="404" y2={yp(vy)} stroke="#e2e8f0" />
-        <text x={xp(vx)} y="216" textAnchor="middle">{short(vx)}</text>
-        <text x="58" y={yp(vy) + 3} textAnchor="end">{short(vy)}</text>
-      </g>;
-    })}
-    <text x="234" y="243" textAnchor="middle" fontSize="11" fill="#334155">{x}</text>
-    <text transform="translate(16 113) rotate(-90)" textAnchor="middle" fontSize="11" fill="#334155">{y}</text>
+  const { ref, width } = useAnalyticsChartWidth();
+  const left = 64;
+  const right = width - 28;
+  const height = width < 450 ? 220 : 280;
+  const top = 14;
+  const bottom = height - 31;
+  const xp = (value: number) => left + (value - horizontal.min) / (horizontal.max - horizontal.min) * (right - left);
+  const yp = (value: number) => bottom - (value - vertical.min) / (vertical.max - vertical.min) * (bottom - top);
+  return <figure ref={ref} data-analytics-scatter className="my-2 min-w-0 print:break-inside-avoid">
+    <div className="text-xs text-slate-700 [overflow-wrap:anywhere]">Y · {y}</div>
+    <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" role="group" aria-label={`${x} × ${y}`}>
+      <desc>{`${x} × ${y} · n = ${points.length}`}</desc>
+      {[0, 0.5, 1].map((share) => {
+        const vx = horizontal.min + (horizontal.max - horizontal.min) * share;
+        const vy = vertical.min + (vertical.max - vertical.min) * share;
+        return <g key={share} className="fill-slate-600" fontSize="12">
+          <line x1={xp(vx)} y1={top} x2={xp(vx)} y2={bottom} stroke="#e2e8f0" />
+          <line x1={left} y1={yp(vy)} x2={right} y2={yp(vy)} stroke="#e2e8f0" />
+          <text data-axis="x" x={xp(vx)} y={height - 8} textAnchor="middle">{short(vx)}</text>
+          <text data-axis="y" x={left - 7} y={yp(vy) + 4} textAnchor="end">{short(vy)}</text>
+        </g>;
+      })}
     {points.map((point) => <g key={point.id} role="button" tabIndex={0} aria-label={`${point.name} · ${x} ${short(point.x)} · ${y} ${short(point.y)}`}
       className="cursor-pointer outline-none focus-visible:stroke-blue-800"
       onFocus={() => focus(point.id)} onMouseEnter={() => focus(point.id)}
@@ -53,7 +59,9 @@ function Scatter({ points, x, y, open, focus, active }: {
         stroke="white" strokeWidth="1.25" opacity="0.88" />
       <title>{point.name} · {x} {short(point.x)} · {y} {short(point.y)}</title>
     </g>)}
-  </svg>;
+    </svg>
+    <figcaption className="text-center text-xs text-slate-700 [overflow-wrap:anywhere]">X · {x}</figcaption>
+  </figure>;
 }
 
 function histogram(values: number[]) {
@@ -255,16 +263,16 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       <section className={box}>
         <h3 className="font-bold">{titles.matrix}</h3>
         <p className="my-2 text-sm text-slate-600">{l('Svaka ćelija koristi svoje potpune parove. Zeleno označava pozitivnu, crveno negativnu povezanost.', 'Each cell uses its own complete pairs. Green denotes positive and red negative association.')}</p>
-        <div className="overflow-x-auto print:overflow-visible"><table className="w-full text-center text-xs">
-          <thead><tr><th scope="col">ρ / n</th>{statisticalAxes.map((axis) => <th scope="col" className="min-w-20 break-words p-2" key={axis}>{axes[axis]}</th>)}</tr></thead>
+        <div className="overflow-x-auto print:overflow-visible"><table data-analytics-correlation className="w-full text-center text-xs print:table-fixed">
+          <thead><tr><th scope="col">ρ / n</th>{statisticalAxes.map((axis) => <th scope="col" className="min-w-20 p-2 [overflow-wrap:anywhere] print:min-w-0 print:p-1" key={axis}>{axes[axis]}</th>)}</tr></thead>
           <tbody>{statisticalAxes.map((row, i) => <tr key={row}>
-            <th scope="row" className="p-2 text-left">{axes[row]}</th>
+            <th scope="row" className="p-2 text-left [overflow-wrap:anywhere] print:p-1">{axes[row]}</th>
             {statisticalAxes.map((column, j) => {
               const result = cell(i, j);
               const color = result.coefficient === null ? '#f1f5f9' : result.coefficient >= 0
                 ? `rgba(22, 163, 74, ${Math.abs(result.coefficient) * 0.42})`
                 : `rgba(220, 38, 38, ${Math.abs(result.coefficient) * 0.42})`;
-              return <td key={column} className="border border-white p-1.5" style={{ backgroundColor: color }}>
+              return <td key={column} className="border border-white p-1.5 tabular-nums print:p-1" style={{ backgroundColor: color }}>
                 {row !== column ? <button className="block min-h-10 w-full" aria-label={`${axes[row]} × ${axes[column]} · ρ ${short(result.coefficient, 3)} · n ${result.included}`}
                   onClick={() => { setX(column); setY(row); }}><b>{short(result.coefficient, 3)}</b><br />n = {result.included}{result.small && <small className="block">{smallNote}</small>}</button>
                   : <><b>{short(result.coefficient, 3)}</b><br />n = {result.included}{result.small && <small className="block">{smallNote}</small>}</>}
@@ -298,14 +306,14 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
           </select></label>
         </div>
         <p className="my-3 text-sm text-slate-600">{modeNames[mode]} · {mode === 'difference' ? l('Zeleno +, crveno −, neutralno 0, crtica —.', 'Green +, red −, neutral 0, dash —.') : l('Ljestvica 1–10. Crtica označava nedostupnu ocjenu.', 'Scale 1–10. A dash indicates a missing rating.')}</p>
-        {heat.length ? <div className="overflow-x-auto print:overflow-visible"><table className="w-full text-left text-sm">
+        {heat.length ? <div className="overflow-x-auto print:overflow-visible"><table data-analytics-development className="w-full text-left text-sm print:table-fixed">
           <thead><tr>{(['name', ...abilityFields] as const).map((key, index) => <th key={key} scope="col"
             aria-sort={sort.key !== key ? undefined : sort.ascending ? 'ascending' : 'descending'}>
-            <button className="min-h-11 px-2 text-left" onClick={() => setSort({ key, ascending: sort.key !== key || !sort.ascending })}>
+            <button className="min-h-11 px-2 text-left [overflow-wrap:anywhere]" onClick={() => setSort({ key, ascending: sort.key !== key || !sort.ascending })}>
               {index === 0 ? l('Igrač', 'Player') : attributes[index - 1]} {sort.key === key ? sort.ascending ? '↑' : '↓' : ''}
             </button></th>)}</tr></thead>
           <tbody>{heat.map((player) => <tr key={player.id} className="border-t border-slate-100">
-            <th scope="row"><button onClick={() => openPlayer(player.id)} className="min-h-11 px-2 text-left underline">{player.name}</button></th>
+            <th scope="row"><button onClick={() => openPlayer(player.id)} className="min-h-11 px-2 text-left underline [overflow-wrap:anywhere]">{player.name}</button></th>
             {abilityFields.map((key) => {
               const value = getScore(player, key, mode);
               const color = value === null ? 'bg-slate-100 text-slate-500' : mode !== 'difference' ? 'bg-blue-50 text-blue-900'

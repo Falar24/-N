@@ -47,20 +47,26 @@ export function AnalyticsExportButtons({ hr, rows }: { hr: boolean; rows: Analyt
 
 function Radar({ ratings, labels, hr }: { ratings: { label: string; values: AbilityRatings | null }[]; labels: string[]; hr: boolean }) {
   const angles = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
-  const point = (index: number, radius: number) => [120 + radius * Math.cos(angles[index]), 104 + radius * Math.sin(angles[index])];
-  const polygon = (values: number[]) => values.map((value, index) => point(index, 68 * value / 10).join(',')).join(' ');
-  return <div>
-    <svg viewBox="0 0 240 214" className="mx-auto max-h-64 w-full" role="img" aria-label={txt(hr, 'Radar sposobnosti, ljestvica 1–10', 'Ability radar, scale 1–10')}>
-      {[2, 4, 6, 8, 10].map((step) => <polygon key={step} points={polygon(Array(4).fill(step))} fill="none" stroke="#cbd5e1" />)}
-      {angles.map((_, index) => { const [x, y] = point(index, 68); const [, scaleY] = point(0, 68); return <g key={index}>
-        <line x1="120" y1="104" x2={x} y2={y} stroke="#cbd5e1" />
-        <text x={index === 1 ? 190 : index === 3 ? 50 : x} y={index === 2 ? 193 : index === 0 ? scaleY - 12 : y + 3} fontSize="9"
-          textAnchor={index === 1 ? 'start' : index === 3 ? 'end' : 'middle'}>{labels[index]}</text>
-      </g>; })}
-      {ratings.map(({ label, values }, index) => values && <polygon key={label} points={polygon(abilityFields.map((key) => values[key]))}
-        fill={index ? '#2563eb' : '#15803d'} fillOpacity="0.15" stroke={index ? '#2563eb' : '#15803d'} strokeWidth="2"><title>{label}</title></polygon>)}
-    </svg>
-    <ul className="flex flex-wrap justify-center gap-3 text-sm">{ratings.map(({ label, values }, index) => <li key={label}>
+  const point = (index: number, radius: number) => [88 + radius * Math.cos(angles[index]), 88 + radius * Math.sin(angles[index])];
+  const polygon = (values: number[]) => values.map((value, index) => point(index, 78 * value / 10).join(',')).join(' ');
+  return <div data-analytics-radar className="min-w-0 print:break-inside-avoid">
+    <div className="mx-auto grid max-w-md grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center gap-x-1 gap-y-1 text-center text-xs text-slate-700 sm:text-sm">
+      <span className="col-start-2 [overflow-wrap:anywhere]">{labels[0]}</span>
+      <span className="col-start-1 row-start-2 text-right [overflow-wrap:anywhere]">{labels[3]}</span>
+      <svg viewBox="0 0 176 176" className="col-start-2 row-start-2 block h-auto w-full" role="img"
+        aria-label={txt(hr, 'Radar sposobnosti, ljestvica 1–10', 'Ability radar, scale 1–10')}>
+        {[2, 4, 6, 8, 10].map((step) => <polygon key={step} points={polygon(Array(4).fill(step))} fill="none" stroke="#cbd5e1" />)}
+        {angles.map((_, index) => {
+          const [x, y] = point(index, 78);
+          return <line key={index} x1="88" y1="88" x2={x} y2={y} stroke="#cbd5e1" />;
+        })}
+        {ratings.map(({ label, values }, index) => values && <polygon key={label} points={polygon(abilityFields.map((key) => values[key]))}
+          fill={index ? '#2563eb' : '#15803d'} fillOpacity="0.15" stroke={index ? '#2563eb' : '#15803d'} strokeWidth="2"><title>{label}</title></polygon>)}
+      </svg>
+      <span className="col-start-3 row-start-2 text-left [overflow-wrap:anywhere]">{labels[1]}</span>
+      <span className="col-start-2 [overflow-wrap:anywhere]">{labels[2]}</span>
+    </div>
+    <ul className="flex flex-wrap justify-center gap-3 text-sm">{ratings.map(({ label, values }, index) => <li key={label} className="max-w-full [overflow-wrap:anywhere]">
       <span className={index ? 'text-blue-700' : 'text-green-700'}>●</span> {label}{!values && ' · —'}
     </li>)}</ul>
   </div>;
@@ -130,7 +136,7 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
       <label className="mb-3 block max-w-xs">{l('Izvor evaluacije', 'Assessment source')}<select className={field} value={source} onChange={(e) => setSource(e.target.value as AnalyticsEvaluationSource)}>
         {Object.entries(sourceNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
-      <AnalyticsTrend labels={days} limit={10} unit="" empty={empty} samples={l('Zapisa', 'Records')}
+      <AnalyticsTrend labels={days} limit={10} unit="" empty={empty} samples={l('Zapisa', 'Records')} language={hr ? 'hr' : 'en'}
         series={abilityFields.map((key, index) => ({ label: names[index], values: means.map((mean) => mean?.[key] ?? null), counts: daily.map((items) => items.length) }))} />
       <DataTable headings={evaluationHead} rows={evaluationRows} empty={empty} openPlayer={(index) => openPlayer(records[index].player_id)} />
     </section>
@@ -383,10 +389,10 @@ export function AnalyticsComparisons({ result, categories, seasons, season, cate
 function MetricChart({ title, unit, entries }: { title: string; unit: string; entries: { label: string; value: number | null }[] }) {
   const max = unit === '%' ? 100 : unit === '/10' ? 10 : Math.max(1, ...entries.map((item) => Math.abs(item.value ?? 0)));
   const signed = entries.some((item) => (item.value ?? 0) < 0);
-  return <figure className="min-w-0 rounded-lg border p-3">
-    <figcaption className="mb-2 text-sm font-semibold">{title}{unit && ` (${unit})`}</figcaption>
+  return <figure data-analytics-metric className="min-w-0 rounded-lg border p-3 print:break-inside-avoid">
+    <figcaption className="mb-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}{unit && ` (${unit})`}</figcaption>
     <ul className="space-y-2 text-xs">{entries.map(({ label, value }) => <li key={label}>
-      <div className="flex justify-between gap-2"><span>{label}</span><b>{show(value)}</b></div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2"><span className="[overflow-wrap:anywhere]">{label}</span><b className="tabular-nums">{show(value)}</b></div>
       {value !== null && <svg viewBox={signed ? '-100 0 200 6' : '0 0 100 6'} preserveAspectRatio="none" aria-hidden
         className="mt-1 h-1.5 w-full rounded bg-slate-100">
         <rect x={Math.min(0, value * 100 / max)} width={Math.abs(value) * 100 / max} height="6" fill={value < 0 ? '#b91c1c' : '#15803d'} />
