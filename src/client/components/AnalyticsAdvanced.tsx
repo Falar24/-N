@@ -45,7 +45,7 @@ export function AnalyticsExportButtons({ hr, rows }: { hr: boolean; rows: Analyt
   </div>;
 }
 
-function Radar({ ratings, labels, hr }: { ratings: { label: string; values: AbilityRatings | null }[]; labels: string[]; hr: boolean }) {
+export function Radar({ ratings, labels, hr, printFriendly }: { printFriendly?: boolean; ratings: { label: string; values: AbilityRatings | null }[]; labels: string[]; hr: boolean }) {
   const angles = [-Math.PI / 2, 0, Math.PI / 2, Math.PI];
   const point = (index: number, radius: number) => [88 + radius * Math.cos(angles[index]), 88 + radius * Math.sin(angles[index])];
   const polygon = (values: number[]) => values.map((value, index) => point(index, 78 * value / 10).join(',')).join(' ');
@@ -61,13 +61,15 @@ function Radar({ ratings, labels, hr }: { ratings: { label: string; values: Abil
           return <line key={index} x1="88" y1="88" x2={x} y2={y} stroke="#cbd5e1" />;
         })}
         {ratings.map(({ label, values }, index) => values && <polygon key={label} points={polygon(abilityFields.map((key) => values[key]))}
-          fill={index ? '#2563eb' : '#15803d'} fillOpacity="0.15" stroke={index ? '#2563eb' : '#15803d'} strokeWidth="2"><title>{label}</title></polygon>)}
+          fill={index ? '#2563eb' : '#15803d'} fillOpacity="0.15" strokeDasharray={printFriendly && index ? '6 3' : undefined} stroke={index ? '#2563eb' : '#15803d'} strokeWidth="2"><title>{label}</title></polygon>)}
       </svg>
       <span className="col-start-3 row-start-2 text-left [overflow-wrap:anywhere]">{labels[1]}</span>
       <span className="col-start-2 [overflow-wrap:anywhere]">{labels[2]}</span>
     </div>
     <ul className="flex flex-wrap justify-center gap-3 text-sm">{ratings.map(({ label, values }, index) => <li key={label} className="max-w-full [overflow-wrap:anywhere]">
-      <span className={index ? 'text-blue-700' : 'text-green-700'}>●</span> {label}{!values && ' · —'}
+      {printFriendly ? <svg className="mr-1 inline-block h-3 w-7" viewBox="0 0 28 12" aria-hidden>
+        <line x1="0" x2="28" y1="6" y2="6" stroke={index ? '#2563eb' : '#15803d'} strokeWidth="2" strokeDasharray={index ? '6 3' : undefined} />
+      </svg> : <span className={index ? 'text-blue-700' : 'text-green-700'}>●</span>} {label}{!values && ' · —'}
     </li>)}</ul>
   </div>;
 }

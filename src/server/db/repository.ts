@@ -33,8 +33,6 @@ import type {
   PlayerStatus,
   PlayerWithDetails,
   PublicUser,
-  ReportPreview,
-  ReportType,
   School,
   Season,
   TrainingCoachOption,
@@ -435,6 +433,7 @@ export interface AcademyRepository {
       status?: string;
     }
   ): Promise<PlayerWithDetails[]>;
+  getPlayerCategoryIdsForReport(schoolId: string, playerId: string): Promise<Set<string>>;
   getPlayerById(playerId: string): Promise<Player | null>;
   getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null>;
   createPlayer(input: CreatePlayerInput): Promise<PlayerWithDetails>;
@@ -548,19 +547,7 @@ export interface AcademyRepository {
     schoolId: string,
     opts: AnalyticsScope
   ): Promise<AnalyticsOverview>;
-  buildReportPreview(
-    schoolId: string,
-    opts: {
-      type: ReportType;
-      language: 'hr' | 'en';
-      assignedCatIds: Set<string> | null;
-      seasonId?: string;
-      categoryId?: string;
-      dateFrom?: string;
-      dateTo?: string;
-      periodLabel?: string;
-    }
-  ): Promise<ReportPreview>;
+
   getParentChildrenProfiles(parentUserId: string, schoolId: string): Promise<ParentChildProfile[]>;
   getParentChildProfileByPlayerId(playerId: string): Promise<ParentChildProfile | null>;
 }

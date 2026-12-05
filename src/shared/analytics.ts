@@ -1,3 +1,4 @@
+import type { ReportPlayerFacts } from './reports.ts';
 import type { AnalyticsStatistics, StatisticsSelection } from './analytics-statistics.ts';
 import type { Tournament } from './match-events.ts';
 import type { AssessmentKind } from './periodic-evaluation.ts';
@@ -15,6 +16,10 @@ export interface AnalyticsScope extends AnalyticsDateRange {
   seasonId?: string;
   categoryId?: string;
   playerId?: string;
+  reportFacts?: boolean;
+  parentReport?: boolean;
+  tournamentId?: string;
+  trainingStatus?: import('./types.ts').TrainingStatus;
   statistics?: StatisticsSelection;
 }
 
@@ -66,6 +71,12 @@ export interface AnalyticsProgress {
 
 export interface AnalyticsDetails {
   dashboard: AnalyticsDashboard;
+  reportPlayers?: ReportPlayerFacts[];
+  reportEvents?: {
+    ratedTrainingCount: number;
+    trainings: Pick<import('./types.ts').TrainingSession, 'title' | 'session_date' | 'focus_area' | 'status'>[];
+    fixtures: Pick<import('./types.ts').MatchSession, 'opponent' | 'match_date' | 'stage' | 'status' | 'goals_for' | 'goals_against' | 'penalties_for' | 'penalties_against' | 'tournament_id'>[];
+  };
   statistics?: AnalyticsStatistics;
   baseline_references: AnalyticsEvaluationPoint[];
   player_profile: AnalyticsPlayerProfile | null;

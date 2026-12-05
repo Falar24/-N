@@ -1,3 +1,5 @@
+import type { ReportDocument } from '../src/shared/reports.ts';
+import { reportCsv } from '../src/server/reports.ts';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
@@ -161,6 +163,75 @@ test('Reports ATTENDANCE temporal filters: preview, CSV, held trainings exclusiv
       { token: headToken }
     );
     assert.equal(crossRes.status, 403);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('report documents and CSV enforce staff scope, historical categories and revision matching', async () => {
+  const ctx = await startTestServer();
+  try {
+    async function login(email: string, password = 'DemoPass2026!') {
+      const session = await api(ctx.baseUrl, '/api/auth/login', { method: 'POST', body: { email, password } });
+      assert.equal(session.status, 200);
+      return session.json.token as string;
+    }
+    const [head, assistant, admin, superadmin, parent] = await Promise.all([
+      login('glavni.trener@demo-skola.hr'), login('pomocni.trener@demo-skola.hr'), login('admin@demo-skola.hr'),
+      login('superadmin@academy-platform.hr', 'SuperAdmin2026!'), login('roditelj@demo-skola.hr'),
+    ]);
+    const current = 'cat-demo-a-26-u11';
+    const old = 'cat-demo-a-25-u9';
+    const preview = (query: string, token: string) => api(ctx.baseUrl, '/api/reports/preview?' + query, { token });
+    assert.equal((await preview('type=roster', superadmin)).status, 400);
+    assert.equal((await preview('type=roster&schoolId=school-demo-b', superadmin)).status, 200);
+    assert.equal((await preview('type=roster&schoolId=school-demo-b', admin)).status, 403);
+    assert.equal((await preview('type=roster', parent)).status, 403);
+    assert.equal((await preview('type=performance&categoryId=' + old, head)).status, 403);
+    assert.equal((await preview('type=matches&categoryId=' + old, assistant)).status, 403);
+
+    for (const token of [head, assistant]) {
+      const match = await preview('type=matches', token);
+      assert.equal(match.status, 200);
+      const rows = match.json.report.rows as (string | number)[][];
+      const row = rows.find((item) => String(item[0]).includes('Horvat'));
+      assert.ok(row);
+      assert.equal(row[3], 1); // The historical appearance is from an unassigned category.
+      assert.doesNotMatch(String(row[1]), /U9/);
+    }
+    const historic = await preview('type=matches&categoryId=' + old, admin);
+    const historicRow = (historic.json.report.rows as (string | number)[][]).find((row) => String(row[0]).includes('Horvat'));
+    assert.equal(historicRow?.[3], 1);
+    const performance = await preview('type=performance&categoryId=' + current, head);
+    const scopedEvaluations = (performance.json.report.rows as (string | number)[][]).filter((row) => String(row[0]).includes('Horvat'));
+    assert.equal(scopedEvaluations.reduce((sum, row) => sum + Number(row[3]), 0), 1);
+
+    for (const query of ['type=matches&dateFrom=2026-02-29', 'type=scoring&dateFrom=2026-12-01&dateTo=2026-11-30',
+      'type=roster&dateFrom=2026-11-28', 'type=attendance&seasonId=season-demo-a-25-26&categoryId=' + current]) {
+      assert.equal((await preview(query, admin)).status, 400);
+    }
+    const query = 'type=attendance&categoryId=' + current + '&dateFrom=2026-11-28&dateTo=2026-11-28';
+    const headers = { Authorization: `Bearer ${head}` };
+    const response = await fetch(ctx.baseUrl + '/api/reports/preview?' + query, { headers });
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const { report } = await response.json() as { report: ReportDocument };
+    const csv = await fetch(ctx.baseUrl + '/api/reports/csv?' + query + '&revision=' + report.revision, { headers });
+    assert.equal(csv.status, 200);
+    assert.equal(csv.headers.get('cache-control'), 'no-store');
+    assert.equal(await csv.text(), reportCsv(report, true).slice(1)); // Fetch strips UTF-8 BOM from text responses.
+    assert.equal((await fetch(ctx.baseUrl + '/api/reports/csv?' + query + '&revision=' + '0'.repeat(64), { headers })).status, 409);
+    const analytics = await api(ctx.baseUrl, '/api/analytics?categoryId=' + current + '&dateFrom=2026-11-28&dateTo=2026-11-28', { token: head });
+    assert.equal(report.sections[0].recordCount, analytics.json.analytics.attendance_breakdown.total_records);
+    assert.equal(report.sections[0].coverage, analytics.json.analytics.details.attendance_quality.explicit_coverage);
+    assert.equal(report.sections[1].rows[1][1], analytics.json.analytics.details.training.completed);
+    const original = ctx.store.attendanceRecords.get('att-demo-4')!;
+    ctx.store.attendanceRecords.set(original.id, { ...original, status: 'excused' });
+    assert.equal((await fetch(ctx.baseUrl + '/api/reports/csv?' + query + '&revision=' + report.revision, { headers })).status, 409);
+
+
+    const empty = await preview('type=matches&categoryId=' + current + '&dateFrom=2020-01-01&dateTo=2020-01-01', head);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.json.report.rows, []);
   } finally {
     await ctx.close();
   }

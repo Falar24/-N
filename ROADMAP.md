@@ -57,3 +57,10 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Faza 3. Individualni analitički profili, radar i napredak na usporedivim skupovima, usporedbe igrača, kategorija i dvaju razdoblja te CSV i ispis/PDF.
 - [x] Faza 4. Spearmanova korelacija, raspršeni grafikoni, korelacijska i razvojna matrica, opisna statistika i deterministička analitička zapažanja.
 - [x] Ispis trenutačne stranice ili cijelog filtriranog i sortiranog rezultata. CSV obuhvaća i naprednu analitiku.
+
+## Izvješća
+- [x] Faza 1/5. Ovlasti po školi i kategoriji zapisa, zajednički analitički izračuni, validacija razdoblja i tipizirani dokument za pretpregled i CSV.
+- [x] Faza 2/5. Četverokoračni generator, 12 predložaka za osoblje, vremenski filtri i A/B, prilagodba sekcija, pretpregled i CSV.
+- [x] Faza 3/5. Profesionalni A4 u portretnoj i pejzažnoj orijentaciji, autorizirani preglednički PDF/ispis i strukturirani CSV cijelog dokumenta ili pojedine tablice.
+- [x] Faza 4/5. Zasebno izvješće o razvoju djeteta za roditelje i ovlašteno osoblje, uz zajedničku sigurnosnu projekciju te A4 ispis, PDF i CSV.
+- [x] Faza 5/5. Poslužiteljski Excel .xlsx za svih 13 predložaka i pojedinačne vidljive tablice, uz ponovnu provjeru ovlasti i revizije.

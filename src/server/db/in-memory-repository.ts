@@ -33,8 +33,6 @@ import {
   type PlayerMatchHistoryItem,
   type PlayerWithDetails,
   type PublicUser,
-  type ReportPreview,
-  type ReportType,
   type School,
   type Season,
   type TrainingCoachOption,
@@ -771,6 +769,13 @@ export class InMemoryRepository implements AcademyRepository {
         return true;
       })
       .map((player) => this.store.getPlayerWithDetails(player));
+  }
+
+  public async getPlayerCategoryIdsForReport(schoolId: string, playerId: string): Promise<Set<string>> {
+    const player = this.store.players.get(playerId);
+    if (!player || player.school_id !== schoolId) return new Set();
+    return new Set([player.category_id, ...[...this.store.playerHistory.values()]
+      .filter((item) => item.school_id === schoolId && item.player_id === playerId).map((item) => item.category_id)]);
   }
 
   public async getPlayerById(playerId: string): Promise<Player | null> {
@@ -1594,32 +1599,20 @@ export class InMemoryRepository implements AcademyRepository {
 
   public async getAnalyticsOverview(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsOverview> {
     const store = this.store;
+    const childId = scope.parentReport ? scope.playerId : undefined;
+    const records = <T extends { player_id: string }>(values: Iterable<T>) => [...values]
+      .filter((item) => !childId || item.player_id === childId);
     return buildAnalyticsOverview(schoolId, scope, {
-      seasons: [...store.seasons.values()], categories: [...store.categories.values()], players: [...store.players.values()],
-      history: [...store.playerHistory.values()], trainings: [...store.trainingSessions.values()],
-      attendance: [...store.attendanceRecords.values()],
-      matches: [...store.matches.values()], appearances: [...store.matchAppearances.values()],
-      evaluations: [...store.playerEvaluations.values()], plans: [...store.developmentPlans.values()],
-      tournaments: [...this.tournaments.values()], semesters: [...store.semesters.values()],
-      baselines: [...store.semesterBaselines.values()], periodic: [...store.periodicAssessments.values()],
-      rules: [...this.scoringRules.values()], discipline: [...this.eventDiscipline.values()],
+      seasons: [...store.seasons.values()], categories: [...store.categories.values()],
+      players: [...store.players.values()].filter((item) => !childId || item.id === childId),
+      history: records(store.playerHistory.values()), trainings: [...store.trainingSessions.values()],
+      attendance: records(store.attendanceRecords.values()),
+      matches: [...store.matches.values()], appearances: records(store.matchAppearances.values()),
+      evaluations: records(store.playerEvaluations.values()), plans: childId ? [] : [...store.developmentPlans.values()],
+      tournaments: [...this.tournaments.values()].map((item) => childId ? { ...item, player_ids: item.player_ids.filter((id) => id === childId) } : item),
+      semesters: [...store.semesters.values()], baselines: records(store.semesterBaselines.values()),
+      periodic: records(store.periodicAssessments.values()), rules: [...this.scoringRules.values()], discipline: records(this.eventDiscipline.values()),
     });
-  }
-
-  public async buildReportPreview(
-    schoolId: string,
-    opts: {
-      type: ReportType;
-      language: 'hr' | 'en';
-      assignedCatIds: Set<string> | null;
-      seasonId?: string;
-      categoryId?: string;
-      dateFrom?: string;
-      dateTo?: string;
-      periodLabel?: string;
-    }
-  ): Promise<ReportPreview> {
-    return this.store.buildReportPreview(schoolId, opts);
   }
 
   public async getParentChildrenProfiles(

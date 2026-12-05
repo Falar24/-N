@@ -98,7 +98,7 @@ test('analytics distinguishes recorded assessment, training discipline, tourname
   store.playerEvaluations.set('duplicate', { ...detail, id: 'duplicate', training_id: null, tournament_id: 'tournament' });
   store.playerEvaluations.set('invalid-fixture', { ...detail, id: 'invalid-fixture', training_id: null, match_id: 'fixture-1' });
 
-  const analytics = await repo.getAnalyticsOverview(school, scope);
+  const analytics = await repo.getAnalyticsOverview(school, { ...scope, reportFacts: true });
   const details = analytics.details;
   assert.deepEqual(details.training, { completed: 1, scheduled: 1, cancelled: 1, known_duration_count: 1,
     total_minutes: 75, average_minutes: 75 });
@@ -117,6 +117,12 @@ test('analytics distinguishes recorded assessment, training discipline, tourname
   assert.equal(details.matches.tournament.goals_for, 2);
   assert.equal(details.matches.tournament.appearances, 1);
   assert.deepEqual(details.matches.tournament.player_stats.goals, { total: null, count: 0 });
+  const reportPlayer = details.reportPlayers?.find((item) => item.name.includes('Horvat'));
+  assert.equal(reportPlayer?.attendance.sport, 8);
+  assert.equal(reportPlayer?.scoringByEvent.training.final, 6);
+  assert.equal(reportPlayer?.matches[2].minutes, null);
+  assert.equal(reportPlayer?.matches[2].appearances, 1);
+  assert.equal(reportPlayer?.evaluations.find((item) => item.source === 'tournament')?.count, 1);
   assert.equal(details.tournaments[0].placement, 1);
   assert.deepEqual(details.progress.filter((item) => ['periodic', 'final', 'extraordinary'].includes(item.source))
     .map((item) => [item.players, item.evaluations, item.change.technical_rating]), [[1, 1, 2], [1, 1, 2], [1, 1, 2]]);
@@ -126,7 +132,7 @@ test('repositories return equal analytics using the same scoped legacy data', as
   const store = createSeededStore();
   const memory = new InMemoryRepository(store);
   const scopedSchool = toDeterministicUuid(school);
-  const sqlScope = { assignedCatIds: new Set([category]), categoryId: category };
+  const sqlScope = { reportFacts: true, assignedCatIds: new Set([category]), categoryId: category };
   const replaceSchool = (row: { school_id: string }) => ({ ...row, school_id: row.school_id === school ? scopedSchool : row.school_id });
   const tables = {
     seasons: store.seasons, categories: store.categories, players: store.players, player_category_history: store.playerHistory,
@@ -137,13 +143,18 @@ test('repositories return equal analytics using the same scoped legacy data', as
     async query(sql: string, values: unknown[]) {
       const table = /FROM public\.(\w+)/.exec(sql)?.[1] as keyof typeof tables;
       assert.equal(values[0], scopedSchool);
-      const rows = [...(tables[table]?.values() ?? [])].map(replaceSchool).filter((row) => row.school_id === values[0]);
+      let rows = [...(tables[table]?.values() ?? [])].map(replaceSchool).filter((row) => row.school_id === values[0]);
+      if (sql.includes('player_id = $4')) rows = rows.filter((row) => (row as { player_id?: string }).player_id === values[3]);
+      if (table === 'players' && sql.includes('AND id = $2')) rows = rows.filter((row) => (row as { id?: string }).id === values[1]);
       if (sql.includes('category_id = ANY') && table !== 'players') assert.deepEqual(values[1], [category]);
       return { rows };
     },
   } as unknown as PgConnectionLike;
   const pg = new PostgresRepository(pool);
-  assert.deepEqual(await pg.getAnalyticsOverview(scopedSchool, sqlScope), await memory.getAnalyticsOverview(school, scope));
+  assert.deepEqual(await pg.getAnalyticsOverview(scopedSchool, sqlScope), await memory.getAnalyticsOverview(school, { ...scope, reportFacts: true }));
+  const childOnly = { playerId, parentReport: true };
+  assert.deepEqual(await pg.getAnalyticsOverview(scopedSchool, { ...sqlScope, ...childOnly }),
+    await memory.getAnalyticsOverview(school, { ...scope, reportFacts: true, ...childOnly }));
 });
 
 test('analytics calendar period starts on the Zagreb date during a UTC date boundary', () => {

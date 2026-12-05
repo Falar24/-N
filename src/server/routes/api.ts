@@ -1,10 +1,12 @@
-import { sanitizeCsvCell } from '../../shared/csv.ts';
+import { buildParentReport, listReportChildren, parentReportScope } from '../parent-reports.ts';
+import { buildGeneratedReport, generatedReportCsv, parseReportConfiguration, reportMetadata } from '../report-generator.ts';
+import { buildReportDocument, reportCsv } from '../reports.ts';
 import { abilityMean, assessmentKinds, evaluationFrequencies, type AssessmentPeriod } from '../../shared/periodic-evaluation.ts';
 import { assessmentWorkspace, playerInAssessmentPeriod, trainingRatingSuggestions } from '../periodic-evaluation.ts';
 import { readAbilityRatings, semesterKinds, semesterOnDate } from '../../shared/semester.ts';
 import { playerSemesterProgress, trainingEvaluationEditor, trainingPresence } from '../semester.ts';
 import { abilityFields, computeSportsScores as computeEvaluationScores, disciplineStatuses, excusedAbsenceReasons, isSportsRating as isValidRating, scoringEventTypes, type ScoringRuleVersion } from '../../shared/scoring.ts';
-import { buildScoringReport, getScoringEvent, playerScoring, rulesForEvent } from '../scoring.ts';
+import { getScoringEvent, playerScoring, rulesForEvent } from '../scoring.ts';
 import { competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
 import { RepositoryError } from '../db/repository.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
@@ -2565,172 +2567,160 @@ export function createApiRouter(
   // ---------------------------------------------------------------------------
   // 14. REPORTS & CSV EXPORTS (PHASE 4)
   // ---------------------------------------------------------------------------
+  const reportRoles = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
+  router.get('/reports/metadata', auth, reportRoles, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = req.auth!.user;
+    const { schoolId, seasonId, categoryId } = req.query;
+    if ([schoolId, seasonId, categoryId].some((value) => value !== undefined && typeof value !== 'string')) {
+      return res.status(400).json({ error: 'Invalid report filter' });
+    }
+    const schools = caller.role === UserRole.SUPERADMIN
+      ? (await repo.listSchoolsWithCounts()).map(({ id, name }) => ({ id, name })) : [];
+    if (caller.role === UserRole.SUPERADMIN && !schoolId) return res.json({ schools });
+    const target = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
+    if (!target) return;
+    const season = typeof seasonId === 'string' ? seasonId : undefined;
+    const category = typeof categoryId === 'string' ? categoryId : undefined;
+    const meta = await reportMetadata(repo, target, caller, season, category);
+    const overview = await repo.getAnalyticsOverview(target, { assignedCatIds: meta.assignedCatIds, seasonId: season, categoryId: category });
+    return res.json({
+      schools, school: { id: meta.school.id, name: meta.school.name }, seasons: meta.seasons, semesters: meta.semesters,
+      categories: meta.categories.map(({ id, name, season_id }) => ({ id, name, season_id })),
+      tournaments: meta.tournaments.map(({ id, name, category_id, season_id }) => ({ id, name, category_id, season_id })),
+      players: overview.details.dashboard.players,
+    });
+  }));
+
+  const submitReport = asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT && req.body?.configuration?.template !== 'parent') {
+      return res.status(403).json({ error: 'Parent reports are restricted to linked children' });
+    }
+    const config = parseReportConfiguration(req.body?.configuration);
+    if (caller.role === UserRole.SUPERADMIN && !config.schoolId?.trim()) {
+      return res.status(400).json({ error: 'Select a school for the report' });
+    }
+    const target = await resolveScopedSchoolId(req, res, repo, config.schoolId);
+    if (!target) return;
+    const exporting = !req.path.endsWith('/generate');
+    const revision = req.body?.revision;
+    if (exporting && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
+      return res.status(400).json({ error: 'Invalid report revision' });
+    }
+    const document = config.template === 'parent'
+      ? await buildParentReport(repo, target, caller, config)
+      : await buildGeneratedReport(repo, target, caller, config);
+    if (!exporting) return res.json({ document });
+    if (revision !== document.revision) return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
+    if (req.path.endsWith('/validate-print')) return res.status(204).end();
+    const section = req.body?.section;
+    if (section !== undefined && (typeof section !== 'string' || !document.sections.some((item) => item.id === section && item.showTable))) {
+      return res.status(400).json({ error: 'Select a visible table section' });
+    }
+    if (req.path.endsWith('/generated-xlsx')) {
+      const { generatedReportXlsx } = await import('../report-xlsx.ts');
+      try {
+        const workbook = await generatedReportXlsx(document, section, config);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        const suffix = section ? `-${section}` : '';
+        res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}${suffix}-${scoringToday()}.xlsx"`);
+        return res.send(workbook);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'REPORT_XLSX_TOO_LARGE') {
+          return res.status(413).json({ error: error.message });
+        }
+        throw error;
+      }
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}-${scoringToday()}.csv"`);
+    return res.send(generatedReportCsv(document, section));
+  });
+  router.post(['/reports/generate', '/reports/generated-csv', '/reports/generated-xlsx', '/reports/validate-print'], auth, reportRoles, submitReport);
+  const parentReportRole = requireRole(UserRole.PARENT);
+  router.post(['/parent/reports/generate', '/parent/reports/generated-csv', '/parent/reports/generated-xlsx', '/parent/reports/validate-print'], auth, parentReportRole, submitReport);
+  router.get('/parent/reports/options', auth, parentReportRole, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = req.auth!.user;
+    const playerId = req.query.playerId;
+    if (playerId !== undefined && (typeof playerId !== 'string' || !playerId.trim())) {
+      return res.status(400).json({ error: 'Invalid child identifier' });
+    }
+    const children = await listReportChildren(repo, caller);
+    const selected = typeof playerId === 'string' ? playerId : children.length === 1 ? children[0].id : undefined;
+    if (!selected) return res.json({ children, seasons: [], semesters: [] });
+    const scope = await parentReportScope(repo, caller.school_id, caller, selected);
+    return res.json({ children, selected, seasons: scope.seasons, semesters: scope.semesters });
+  }));
+
   router.get(
-    '/reports/preview',
+    ['/reports/preview', '/reports/csv'],
     auth,
     requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
     asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
       const caller = req.auth!.user;
-      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
+      const { schoolId, type, lang, seasonId, categoryId, dateFrom, dateTo, periodLabel, revision } = req.query;
+      if (caller.role === UserRole.SUPERADMIN && (typeof schoolId !== 'string' || !schoolId.trim())) {
+        return res.status(400).json({ error: 'Select a school for the report' });
+      }
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
       if (!scopedSchoolId) return;
 
-      const typeParam = typeof req.query.type === 'string' ? req.query.type : ReportType.ATTENDANCE;
-      if (!VALID_REPORT_TYPES.has(typeParam)) {
+      const reportType = type ?? ReportType.ATTENDANCE;
+      if (typeof reportType !== 'string' || !VALID_REPORT_TYPES.has(reportType)) {
         return res.status(400).json({ error: 'Invalid report type' });
       }
-      const language = req.query.lang === 'en' ? 'en' : 'hr';
-
-      const seasonIdFilter =
-        typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL' ? req.query.seasonId : undefined;
-      const categoryIdFilter =
-        typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
-          ? req.query.categoryId
-          : undefined;
-      const dateFromFilter =
-        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
-          ? req.query.dateFrom.trim()
-          : undefined;
-      const dateToFilter =
-        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
-          ? req.query.dateTo.trim()
-          : undefined;
-      const periodLabelParam =
-        typeof req.query.periodLabel === 'string' && req.query.periodLabel.trim()
-          ? req.query.periodLabel.trim()
-          : undefined;
-
-      if (dateFromFilter && !isValidDateString(dateFromFilter)) {
-        return res.status(400).json({ error: 'Invalid dateFrom format (expected YYYY-MM-DD)' });
+      const from = typeof dateFrom === 'string' ? dateFrom.trim() : dateFrom;
+      const to = typeof dateTo === 'string' ? dateTo.trim() : dateTo;
+      if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) ||
+        (typeof from === 'string' && typeof to === 'string' && from > to)) {
+        return res.status(400).json({ error: 'Invalid report date range' });
       }
-      if (dateToFilter && !isValidDateString(dateToFilter)) {
-        return res.status(400).json({ error: 'Invalid dateTo format (expected YYYY-MM-DD)' });
+      if (reportType === ReportType.ROSTER && (from || to)) {
+        return res.status(400).json({ error: 'The current roster does not accept a date range' });
+      }
+      if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
+        return res.status(400).json({ error: 'Invalid report revision' });
       }
 
+      const seasonFilter = typeof seasonId === 'string' && seasonId !== 'ALL' ? seasonId : undefined;
+      const categoryFilter = typeof categoryId === 'string' && categoryId !== 'ALL' ? categoryId : undefined;
       const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
       const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
 
-      if (seasonIdFilter) {
-        const season = await repo.getSeasonById(seasonIdFilter);
+      if (seasonFilter) {
+        const season = await repo.getSeasonById(seasonFilter);
         if (!season || season.school_id !== scopedSchoolId) {
           return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
         }
       }
-
-      if (categoryIdFilter) {
-        const cat = await repo.getCategoryById(categoryIdFilter);
-        if (!cat || cat.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+      if (categoryFilter) {
+        const category = await repo.getCategoryById(categoryFilter);
+        if (!category || category.school_id !== scopedSchoolId || (assignedCatIds && !assignedCatIds.has(categoryFilter))) {
+          return res.status(403).json({ error: 'Forbidden: Report category is outside the authorized scope' });
         }
-        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
-          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
-        }
-      }
-
-      const options = {
-        type: typeParam as ReportType,
-        language,
-        assignedCatIds,
-        seasonId: seasonIdFilter,
-        categoryId: categoryIdFilter,
-        dateFrom: dateFromFilter,
-        dateTo: dateToFilter,
-        periodLabel: periodLabelParam,
-      } as const;
-      const report = options.type === ReportType.SCORING
-        ? await buildScoringReport(repo, scopedSchoolId, options)
-        : await repo.buildReportPreview(scopedSchoolId, options);
-
-      return res.json({ report });
-    })
-  );
-
-  router.get(
-    '/reports/csv',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const caller = req.auth!.user;
-      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
-      if (!scopedSchoolId) return;
-
-      const typeParam = typeof req.query.type === 'string' ? req.query.type : ReportType.ATTENDANCE;
-      if (!VALID_REPORT_TYPES.has(typeParam)) {
-        return res.status(400).json({ error: 'Invalid report type' });
-      }
-      const language = req.query.lang === 'en' ? 'en' : 'hr';
-
-      const seasonIdFilter =
-        typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL' ? req.query.seasonId : undefined;
-      const categoryIdFilter =
-        typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
-          ? req.query.categoryId
-          : undefined;
-      const dateFromFilter =
-        typeof req.query.dateFrom === 'string' && req.query.dateFrom.trim()
-          ? req.query.dateFrom.trim()
-          : undefined;
-      const dateToFilter =
-        typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
-          ? req.query.dateTo.trim()
-          : undefined;
-      const periodLabelParam =
-        typeof req.query.periodLabel === 'string' && req.query.periodLabel.trim()
-          ? req.query.periodLabel.trim()
-          : undefined;
-
-      if (dateFromFilter && !isValidDateString(dateFromFilter)) {
-        return res.status(400).json({ error: 'Invalid dateFrom format (expected YYYY-MM-DD)' });
-      }
-      if (dateToFilter && !isValidDateString(dateToFilter)) {
-        return res.status(400).json({ error: 'Invalid dateTo format (expected YYYY-MM-DD)' });
-      }
-
-      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
-      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
-
-      if (seasonIdFilter) {
-        const season = await repo.getSeasonById(seasonIdFilter);
-        if (!season || season.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        if (seasonFilter && category.season_id !== seasonFilter) {
+          return res.status(400).json({ error: 'Category is outside the selected season' });
         }
       }
 
-      if (categoryIdFilter) {
-        const cat = await repo.getCategoryById(categoryIdFilter);
-        if (!cat || cat.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
-        }
-        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
-          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
-        }
+      const report = await buildReportDocument(repo, scopedSchoolId, {
+        type: reportType as ReportType, language: lang === 'en' ? 'en' : 'hr', assignedCatIds,
+        seasonId: seasonFilter, categoryId: categoryFilter,
+        dateFrom: isCalendarDate(from) ? from : undefined, dateTo: isCalendarDate(to) ? to : undefined,
+        periodLabel: typeof periodLabel === 'string' ? periodLabel.trim().slice(0, 160) || undefined : undefined,
+      });
+      if (req.path === '/reports/preview') return res.json({ report });
+      if (revision && revision !== report.revision) {
+        return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
       }
-
-      const options = {
-        type: typeParam as ReportType,
-        language,
-        assignedCatIds,
-        seasonId: seasonIdFilter,
-        categoryId: categoryIdFilter,
-        dateFrom: dateFromFilter,
-        dateTo: dateToFilter,
-        periodLabel: periodLabelParam,
-      } as const;
-      const report = options.type === ReportType.SCORING
-        ? await buildScoringReport(repo, scopedSchoolId, options)
-        : await repo.buildReportPreview(scopedSchoolId, options);
-
-      const lines = [
-        report.columns.map((cell) => sanitizeCsvCell(cell)).join(','),
-        ...report.rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(',')),
-      ];
-      const csvBody = '\uFEFF' + lines.join('\r\n');
-      const safeDate = new Date().toISOString().slice(0, 10);
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="academy-${typeParam}-${safeDate}.csv"`);
-      return res.status(200).send(csvBody);
+      res.setHeader('Content-Disposition', `attachment; filename="academy-${reportType}-${scoringToday()}.csv"`);
+      return res.status(200).send(reportCsv(report, Boolean(revision)));
     })
   );
 

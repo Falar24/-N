@@ -1,3 +1,4 @@
+import { ParentReportView } from './ParentReportView.tsx';
 import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Award, Calendar, ClipboardCheck, Lock, TrendingUp, Trophy, UserSquare2 } from 'lucide-react';
@@ -9,10 +10,10 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 
-type ChildTab = 'overview' | 'attendance' | 'performance' | 'matches';
+type ChildTab = 'overview' | 'attendance' | 'performance' | 'matches' | 'report';
 
 export function ParentPortalView() {
-  const { token, clearSession, t } = useAuth();
+  const { token, clearSession, t, language } = useAuth();
 
   const [children, setChildren] = useState<ParentChildProfile[]>([]);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
@@ -203,6 +204,7 @@ export function ParentPortalView() {
                   { id: 'attendance', label: t.parentPortal.tabs.attendance },
                   { id: 'performance', label: t.parentPortal.tabs.performance },
                   { id: 'matches', label: t.parentPortal.tabs.matches },
+                  { id: 'report', label: language === 'hr' ? 'Izvješće o razvoju djeteta' : 'Child development report' },
                 ] as Array<{ id: ChildTab; label: string }>
               ).map((tab) => (
                 <button
@@ -221,6 +223,7 @@ export function ParentPortalView() {
             </div>
 
             <div className="p-6">
+              {activeTab === 'report' && <ParentReportView selectedChild={selectedPlayerId} onSelectChild={setSelectedPlayerId} />}
               {activeTab === 'overview' && (
                 <div className="space-y-3">
                   <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">

@@ -68,8 +68,7 @@ function AuthenticatedWorkspace() {
               activeSection === 'performance' ||
               activeSection === 'development' ||
               activeSection === 'matches' ||
-              activeSection === 'analytics' ||
-              activeSection === 'reports') &&
+              activeSection === 'analytics') &&
             user.role === UserRole.SUPERADMIN
           ? 'dashboard'
           : activeSection;
