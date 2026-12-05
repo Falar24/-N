@@ -1,3 +1,4 @@
+import type { AnalyticsScope } from '../../shared/analytics.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import type { EventDiscipline, ScoringRuleVersion } from '../../shared/scoring.ts';
@@ -545,7 +546,7 @@ export interface AcademyRepository {
   // Analytics, Reports & Parent Portal
   getAnalyticsOverview(
     schoolId: string,
-    opts: { assignedCatIds: Set<string> | null; seasonId?: string; categoryId?: string }
+    opts: AnalyticsScope
   ): Promise<AnalyticsOverview>;
   buildReportPreview(
     schoolId: string,

@@ -1111,6 +1111,8 @@ test('19. Phase 4 Parent Portal RBAC, child ownership, and admin linking', async
     // Parent CANNOT access academy-wide lists, analytics, reports, or mutations
     assert.equal((await api(ctx.baseUrl, '/api/players', { token: parentToken })).status, 403);
     assert.equal((await api(ctx.baseUrl, '/api/analytics', { token: parentToken })).status, 403);
+    const stats = '/api/analytics?seasonId=season-demo-a-26-27&statSource=periodic&statSemester=autumn';
+    assert.equal((await api(ctx.baseUrl, stats, { token: parentToken })).status, 403);
     assert.equal((await api(ctx.baseUrl, '/api/reports/preview', { token: parentToken })).status, 403);
     assert.equal(
       (
@@ -1230,6 +1232,26 @@ test('21. Phase 4 Analytics aggregation, coach category scoping, and tenant isol
         (c: { category_id: string }) => c.category_id !== 'cat-demo-a-26-u13'
       )
     );
+
+    const dateScope = await api(ctx.baseUrl,
+      '/api/analytics?categoryId=cat-demo-a-26-u11&dateFrom=2026-11-22&dateTo=2026-11-22', { token: headToken });
+    assert.equal(dateScope.status, 200);
+    assert.deepEqual(dateScope.json.analytics.details.period, { dateFrom: '2026-11-22', dateTo: '2026-11-22' });
+    assert.equal(dateScope.json.analytics.top_contributors[0].latest_overall_rating, null);
+    assert.equal((await api(ctx.baseUrl, '/api/analytics?dateFrom=2026-11-31', { token: headToken })).status, 400);
+
+    const unauthorizedPlayer = await api(ctx.baseUrl,
+      '/api/analytics?categoryId=cat-demo-a-26-u11&playerId=player-demo-5', { token: headToken });
+    assert.equal(unauthorizedPlayer.status, 200);
+    assert.equal(unauthorizedPlayer.json.analytics.details.dashboard.rows.length, 0);
+    assert.equal(unauthorizedPlayer.json.analytics.summary.evaluation_count, 0);
+
+    const statisticsUrl = '/api/analytics?seasonId=season-demo-a-26-27&statSource=periodic&statSemester=autumn';
+    const statsResponse = await api(ctx.baseUrl, statisticsUrl + '&categoryId=cat-demo-a-26-u11', { token: headToken });
+    assert.equal(statsResponse.status, 200);
+    assert.deepEqual(Object.keys(statsResponse.json), ['statistics']);
+    assert.equal((await api(ctx.baseUrl, statisticsUrl + '&categoryId=cat-demo-a-26-u13', { token: headToken })).status, 403);
+    assert.equal((await api(ctx.baseUrl, statisticsUrl + '&schoolId=school-demo-b', { token: adminToken })).status, 403);
 
     // Coach cannot filter analytics by unassigned category (U13)
     const unassignedFilter = await api(ctx.baseUrl, '/api/analytics?categoryId=cat-demo-a-26-u13', {

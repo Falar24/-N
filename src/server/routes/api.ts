@@ -1,3 +1,4 @@
+import { sanitizeCsvCell } from '../../shared/csv.ts';
 import { abilityMean, assessmentKinds, evaluationFrequencies, type AssessmentPeriod } from '../../shared/periodic-evaluation.ts';
 import { assessmentWorkspace, playerInAssessmentPeriod, trainingRatingSuggestions } from '../periodic-evaluation.ts';
 import { readAbilityRatings, semesterKinds, semesterOnDate } from '../../shared/semester.ts';
@@ -146,15 +147,7 @@ function parseRemarkTags(raw: unknown): EvaluationRemarkCode[] | null {
 
 
 
-function sanitizeCsvCell(value: string | number): string {
-  const raw = String(value ?? '');
-  // Guard against spreadsheet formula injection (=, +, -, @, tab, CR)
-  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  if (/[",\n\r]/.test(formulaSafe)) {
-    return `"${formulaSafe.replace(/"/g, '""')}"`;
-  }
-  return formulaSafe;
-}
+
 
 
 
@@ -2544,13 +2537,28 @@ export function createApiRouter(
         }
       }
 
+      const { dateFrom, dateTo, playerId, statSource, statSemester } = req.query;
+      const statistical = statSource !== undefined || statSemester !== undefined;
+      const statistics = (statSource === 'periodic' || statSource === 'final') && (statSemester === 'autumn' || statSemester === 'spring')
+        ? { source: statSource, semester: statSemester } as const : undefined;
+      if (statistical && (!statistics || !seasonIdFilter)) return res.status(400).json({ error: 'Select a season, half-season and confirmed evaluation source' });
+      if (playerId !== undefined && !isNonEmptyString(playerId)) return res.status(400).json({ error: 'Invalid player filter' });
+      if ((dateFrom !== undefined && !isCalendarDate(dateFrom)) || (dateTo !== undefined && !isCalendarDate(dateTo)) ||
+        (typeof dateFrom === 'string' && typeof dateTo === 'string' && dateFrom > dateTo)) {
+        return res.status(400).json({ error: 'Invalid analytics date range' });
+      }
+
       const analytics = await repo.getAnalyticsOverview(scopedSchoolId, {
         assignedCatIds,
+        statistics,
         seasonId: seasonIdFilter,
         categoryId: categoryIdFilter,
+        playerId: typeof playerId === 'string' ? playerId : undefined,
+        dateFrom: isCalendarDate(dateFrom) ? dateFrom : undefined,
+        dateTo: isCalendarDate(dateTo) ? dateTo : undefined,
       });
 
-      return res.json({ analytics });
+      return statistics ? res.json({ statistics: analytics.details.statistics }) : res.json({ analytics });
     })
   );
 
@@ -2714,8 +2722,8 @@ export function createApiRouter(
         : await repo.buildReportPreview(scopedSchoolId, options);
 
       const lines = [
-        report.columns.map(sanitizeCsvCell).join(','),
-        ...report.rows.map((row) => row.map(sanitizeCsvCell).join(',')),
+        report.columns.map((cell) => sanitizeCsvCell(cell)).join(','),
+        ...report.rows.map((row) => row.map((cell) => sanitizeCsvCell(cell)).join(',')),
       ];
       const csvBody = '\uFEFF' + lines.join('\r\n');
       const safeDate = new Date().toISOString().slice(0, 10);
