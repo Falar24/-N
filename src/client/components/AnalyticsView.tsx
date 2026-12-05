@@ -285,7 +285,7 @@ export function AnalyticsView() {
     const series = (label: string, key: 'sport' | 'final' | 'discipline' | 'attendance' | 'trainingSport' | 'trainingFinal', count: 'sportCount' | 'finalCount' | 'disciplineCount' | 'known' | 'trainingSportCount' | 'trainingFinalCount') =>
       ({ label, values: trends.map((item) => item[key]), counts: trends.map((item) => item[count]) });
     const trend = (title: string, items: ReturnType<typeof series>[], limit: number, unit: string) =>
-      <Panel title={title}><AnalyticsTrend labels={trends.map((item) => item.date)} series={items} limit={limit} unit={unit} empty={empty} samples={samples} /></Panel>;
+      <Panel title={title}><AnalyticsTrend labels={trends.map((item) => item.date)} series={items} limit={limit} unit={unit} empty={empty} samples={samples} language={language} /></Panel>;
     const durations = [
       { label: totalDuration, value: training.total_minutes, unit: ' min', note: pair(training.known_duration_count, training.completed) },
       { label: avgDuration, value: training.average_minutes, unit: ' min', note: pair(training.known_duration_count, training.completed) },
