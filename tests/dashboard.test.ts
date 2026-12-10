@@ -150,12 +150,39 @@ test('calendar summaries, detail pagination, obligation filtering and legacy red
       body: JSON.stringify({ email: head.email, password }) });
     const { token } = await login.json();
     const headers = { Authorization: 'Bearer ' + token };
+    const plan = [...store.developmentPlans.values()].find((item) => item.category_id === category)!;
+    store.developmentPlans.set('foreign-category-goal', {
+      ...plan, id: 'foreign-category-goal', category_id: otherCategory, title: 'Private historical goal',
+    });
+    for (const path of ['/development-plans', '/players/' + plan.player_id + '/development-plans']) {
+      const result = await fetch(base + path, { headers });
+      assert.equal(result.status, 200);
+      const payload = await result.text();
+      assert.ok(payload.includes(plan.id));
+      assert.doesNotMatch(payload, /foreign-category-goal|Private historical goal/);
+    }
+    const patch = await fetch(base + '/development-plans/foreign-category-goal', {
+      method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ progress_percent: 100 }),
+    });
+    assert.equal(patch.status, 403);
+    assert.equal(store.developmentPlans.get('foreign-category-goal')?.progress_percent, plan.progress_percent);
     for (const path of ['/dashboard', '/dashboard/advanced', '/dashboard/advanced/calendar', '/dashboard/advanced/obligations']) {
       const response = await fetch(base + path, { headers });
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('cache-control'), 'no-store');
       assert.doesNotMatch(await response.text(), /head_coaches|assistant_coaches|password_hash|absence_reason|PRIVATE_FIXTURE_NOTE/);
-      assert.equal((await fetch(base + path + '?categoryId=' + otherCategory, { headers })).status, 403);
+      for (const query of ['categoryId=' + otherCategory, 'schoolId=school-demo-b']) {
+        const denied = await fetch(base + path + '?' + query, { headers });
+        assert.equal(denied.status, 403);
+        assert.equal(denied.headers.get('cache-control'), 'no-store');
+      }
+      const unauthorized = await fetch(base + path);
+      assert.equal(unauthorized.status, 401);
+      assert.equal(unauthorized.headers.get('cache-control'), 'no-store');
+      const malformed = await fetch(base + path + '?schoolId=' + school + '&schoolId=school-demo-b', { headers });
+      assert.equal(malformed.status, 400);
+      assert.equal(malformed.headers.get('cache-control'), 'no-store');
     }
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
@@ -188,7 +215,7 @@ test('batched PostgreSQL operational projection matches in-memory output and que
         assert.ok(sql.includes('season.id = c.season_id AND season.school_id = c.school_id'));
         assert.ok(sql.includes('t.category_id = a.category_id AND t.season_id = a.season_id'));
         const selected = current.filter((item) => ids.has(item.id));
-        const projection = await memory.getDashboardOperations(school, selected, String(values[2]), String(values[3]));
+        const projection = await memory.getDashboardOperations(school, selected, String(values[2]), String(values[3]), Boolean(values[4]));
         const { frequencies, ...facts } = projection;
         return { rows: [{ ...facts, frequencies: [...frequencies].map(([category_id, frequency]) => ({ category_id, frequency })) }] };
       }
@@ -268,4 +295,51 @@ test('dashboard current counts use status and unique staff; operational and lega
   assert.equal(openCount, before.operations!.obligations.OVERDUE + 1);
   store.developmentPlans.set(allowed.id, { ...allowed, status: 'achieved' });
   assert.equal((await summarize()).operations!.obligations.OVERDUE, openCount - 1);
+});
+
+
+test('dashboard rejects unsupported identifiers and invalid filters; summary agrees with paginated operational totals', async () => {
+  const store = createSeededStore();
+  const repo = new InMemoryRepository(store);
+  const user = store.users.get(coach)!;
+  for (const mode of ['summary', 'calendar', 'obligations'] as const) {
+    for (const key of ['playerId', 'trainingId', 'matchId', 'tournamentId', 'developmentPlanId']) {
+      assert.equal((await request(repo, user, { [key]: 'synthetic-id' }, mode)).code, 400);
+    }
+  }
+  for (const query of [{ period: 'unknown' }, { dateFrom: '2026-02-29' }, { dateFrom: '2026-03-01', dateTo: '2026-02-01' }]) {
+    assert.equal((await request(repo, user, query)).code, 400);
+  }
+  for (const query of [{ page: '-1' }, { limit: '101' }, { page: '1000001' }, { window: '365' }]) {
+    assert.equal((await request(repo, user, query, 'calendar')).code, 400);
+  }
+  for (const query of [{ status: 'invalid' }, { type: 'invalid' }, { limit: ['10', '20'] }]) {
+    assert.equal((await request(repo, user, query, 'obligations')).code, 400);
+  }
+  const template = store.trainingSessions.get('train-demo-a-26-u11-1')!;
+  const training = { ...template, id: 'completed-today', session_date: '2026-12-10', start_time: '09:00',
+    end_time: '10:00', status: 'completed' as const };
+  store.trainingSessions.set(training.id, training);
+  await repo.saveSemester({ school_id: school, season_id: training.season_id, kind: 'autumn',
+    start_date: '2026-08-01', end_date: '2027-01-31' });
+  await repo.saveEvaluationFrequency(school, category, training.season_id, 'training');
+  const player = [...store.players.values()].find((item) => item.category_id === category && item.status === 'active')!;
+  const attendance = [...store.attendanceRecords.values()][0];
+  store.attendanceRecords.set('record-today', {
+    ...attendance, id: 'record-today', school_id: school, category_id: category, season_id: training.season_id,
+    training_session_id: training.id, player_id: player.id, status: 'present', training_rating: null,
+  });
+  const summary = (await request(repo, user)).body.operations!;
+  assert.ok(summary.today.items.some((item) => item.type === 'PERIODIC'));
+  const allToday = (await request<DashboardPage<DashboardEvent>>(repo, user, { window: 'today' }, 'calendar')).body;
+  assert.ok(allToday.items.some((item) => item.type === 'PERIODIC'));
+  for (const status of ['INCOMPLETE', 'UPCOMING', 'OVERDUE'] as const) {
+    const { body } = await request<DashboardPage<DashboardObligation>>(repo, user, { status, limit: '1' }, 'obligations');
+    assert.equal(body.total, summary.obligations[status]);
+    assert.ok(body.items.every((item) => item.status === status));
+  }
+  for (const [window, count] of [['today', summary.today.total], ['7', summary.next7Days], ['30', summary.next30Days]] as const) {
+    const { body } = await request<DashboardPage<DashboardEvent>>(repo, user, { window, limit: '1' }, 'calendar');
+    assert.equal(body.total, count);
+  }
 });

@@ -2,7 +2,7 @@ import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import { getTodayInZagreb } from '../../shared/training-dates.ts';
 import type { AnalyticsData } from '../analytics.ts';
-import type { DashboardOperationsData } from '../dashboard-operations-data.ts';
+import { emptyDashboardOperations, type DashboardOperationsData } from '../dashboard-operations-data.ts';
 import type { AnalyticsScope } from '../../shared/analytics.ts';
 import { analyticsCategories, buildAnalyticsOverview } from '../analytics.ts';
 import { abilityMean, type EvaluationFrequency, type PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
@@ -1224,11 +1224,7 @@ export class InMemoryRepository implements AcademyRepository {
     return Array.from(this.store.developmentPlans.values())
       .filter((dp) => {
         if (dp.school_id !== schoolId) return false;
-        if (filters.assignedCatIds) {
-          const player = this.store.players.get(dp.player_id);
-          const canSeeViaCurrentPlayer = player && filters.assignedCatIds.has(player.category_id);
-          if (!filters.assignedCatIds.has(dp.category_id) && !canSeeViaCurrentPlayer) return false;
-        }
+        if (filters.assignedCatIds && !filters.assignedCatIds.has(dp.category_id)) return false;
         if (filters.categoryId && dp.category_id !== filters.categoryId) return false;
         if (filters.seasonId && dp.season_id !== filters.seasonId) return false;
         if (filters.playerId && dp.player_id !== filters.playerId) return false;
@@ -1554,10 +1550,12 @@ export class InMemoryRepository implements AcademyRepository {
     };
   }
 
-  public async getDashboardOperations(schoolId: string, categories: Category[], _today: string, through: string): Promise<DashboardOperationsData> {
+  public async getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string, calendarOnly = false): Promise<DashboardOperationsData> {
+    if (!categories.length) return emptyDashboardOperations();
     const data = await this.getAnalyticsData(schoolId, { assignedCatIds: new Set(categories.map((item) => item.id)) });
-    return { ...data, trainings: data.trainings.filter((item) => item.session_date <= through),
-      matches: data.matches.filter((item) => item.match_date <= through),
+    const inWindow = (date: string) => date <= through && (!calendarOnly || date >= today);
+    return { ...data, trainings: data.trainings.filter((item) => inWindow(item.session_date)),
+      matches: data.matches.filter((item) => inWindow(item.match_date)),
       tournaments: data.tournaments.filter((item) => item.start_date <= through),
       frequencies: new Map(categories.flatMap((item) => {
         const frequency = this.store.evaluationFrequencies.get(schoolId + ':' + item.id);

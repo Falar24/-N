@@ -1,7 +1,7 @@
 import type { Response } from 'express';
 import { dashboardPeriods, obligationStatuses, obligationTypes, type AdvancedDashboard, type CalendarWindow,
   type DashboardHistory, type DashboardScopeQuery, type DashboardPage, type DashboardPeriod } from '../shared/dashboard.ts';
-import { resolveReportPeriod } from '../shared/report-periods.ts';
+import { isReportCalendarDate, resolveReportPeriod } from '../shared/report-periods.ts';
 import { getTodayInZagreb } from '../shared/training-dates.ts';
 import { PlayerStatus, TrainingStatus, UserRole, type DashboardSummary, type User } from '../shared/types.ts';
 import { buildAnalyticsOverview, type AnalyticsData } from './analytics.ts';
@@ -79,9 +79,20 @@ export async function advancedDashboard(repo: AcademyRepository, req: Authentica
   res.set('Cache-Control', 'no-store');
   const user = req.auth!.user;
   if (user.role === UserRole.PARENT) return res.status(403).json({ error: 'Staff access required' });
+  const allowedParams = ['schoolId', 'seasonId', 'categoryId', ...(mode === 'summary'
+    ? ['period', 'semester', 'dateFrom', 'dateTo']
+    : mode === 'calendar' ? ['window', 'page', 'limit'] : ['status', 'type', 'page', 'limit'])];
+  if (Object.keys(req.query).some((key) => !allowedParams.includes(key))) {
+    return res.status(400).json({ error: 'Unsupported dashboard filter' });
+  }
   const { schoolId, seasonId, categoryId, period, semester, dateFrom, dateTo, page, limit, window, status, type } = req.query;
   if ([schoolId, seasonId, categoryId].some((value) => value !== undefined && (typeof value !== 'string' || !value.trim()))) {
     return res.status(400).json({ error: 'Invalid dashboard scope' });
+  }
+  if ((dateFrom !== undefined && !isReportCalendarDate(dateFrom)) ||
+    (dateTo !== undefined && !isReportCalendarDate(dateTo)) ||
+    (typeof dateFrom === 'string' && typeof dateTo === 'string' && dateFrom > dateTo)) {
+    return res.status(400).json({ error: 'Invalid dashboard date range' });
   }
   const today = getTodayInZagreb(now);
   const pageNumber = integer(page, 1, 1_000_000);
@@ -163,30 +174,23 @@ export async function advancedDashboard(repo: AcademyRepository, req: Authentica
   };
   const currentCategoryIds = new Set(availableCategories.filter((item) => categoryIds.has(item.id) &&
     (!selectedSeason || item.season_id === selectedSeason.id)).map((item) => item.id));
+  const through = calendarEnd(today, mode === 'calendar' ? (window ?? 'today') as CalendarWindow : '30');
   const [operationsData, historicalData, coaches] = await Promise.all([
-    repo.getDashboardOperations(school, opsCategories, today, calendarEnd(today, mode === 'calendar' ? (window ?? 'today') as CalendarWindow : '30')),
+    repo.getDashboardOperations(school, opsCategories, today, through, mode === 'calendar'),
     mode === 'summary' ? repo.getAnalyticsData(school, historyScope) : null,
     mode === 'summary' ? repo.countDashboardCoaches(school, currentCategoryIds, Boolean(assignments || category)) : 0,
   ]);
-  const { obligations, evaluationEvents } = dashboardObligations(operationsData, today, now, mode === 'calendar');
+  const { obligations, evaluationEvents, totals, byType, byCategory } = dashboardObligations(operationsData, today, now, mode);
   if (mode === 'obligations') return res.json(paginate(obligations.filter((item) => (!type || item.type === type) &&
     (!status || item.status === status)), today, pageNumber!, pageLimit!));
 
-  const calendar = dashboardCalendar(operationsData, evaluationEvents);
-  const inWindow = (window: CalendarWindow) => calendar.filter((item) => item.date <= calendarEnd(today, window) &&
-    (item.endDate ?? item.date) >= today);
-  if (mode === 'calendar') return res.json(paginate(inWindow((window ?? 'today') as CalendarWindow), today, pageNumber!, pageLimit!));
-  const activitiesToday = inWindow('today');
-  const counts = { UPCOMING: 0, OVERDUE: 0, INCOMPLETE: 0 };
-  const byType: NonNullable<AdvancedDashboard['operations']>['byType'] = {};
-  const byCategory: Record<string, number> = Object.create(null);
-  for (const item of obligations) {
-    counts[item.status]++;
-    byType[item.type] = (byType[item.type] ?? 0) + 1;
-    byCategory[item.context.categoryId] = (byCategory[item.context.categoryId] ?? 0) + 1;
-  }
+  const calendar = dashboardCalendar(operationsData, evaluationEvents, today, through);
+  if (mode === 'calendar') return res.json(paginate(calendar, today, pageNumber!, pageLimit!));
+  const activitiesToday = calendar.filter((item) => item.date <= today);
+  const weekEnd = calendarEnd(today, '7');
   response.operations = { today: { total: activitiesToday.length, items: activitiesToday.slice(0, 10) },
-    next7Days: inWindow('7').length, next30Days: inWindow('30').length, obligations: counts, byType, byCategory };
+    next7Days: calendar.filter((item) => item.date <= weekEnd).length, next30Days: calendar.length,
+    obligations: totals, byType, byCategory };
   const data = historicalData!;
   const currentCategories = new Set(data.categories.map((item) => item.id));
   const currentPlayers = data.players.filter((item) => currentCategories.has(item.category_id));

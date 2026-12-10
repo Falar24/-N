@@ -90,6 +90,8 @@ export function DevelopmentView({ context }: { context?: NavigationContext } = {
     loadData();
   }, [loadData]);
 
+  const assignedCategoryIds = new Set(categories.map((item) => item.id));
+  const editablePlayers = new Set(players.filter((item) => assignedCategoryIds.has(item.category_id)).map((item) => item.id));
   const filteredPlans = useMemo(() => {
     return plans.filter((dp) => {
       if (linkedPlan && (linkedPlan !== dp.id || (context?.playerId && context.playerId !== dp.player_id))) return false;
@@ -383,7 +385,8 @@ export function DevelopmentView({ context }: { context?: NavigationContext } = {
                   </div>
                 </div>
 
-                {canMutatePlans && (
+                {canMutatePlans && (user?.role !== UserRole.HEAD_COACH ||
+                  (assignedCategoryIds.has(dp.category_id) && editablePlayers.has(dp.player_id))) && (
                   <button
                     type="button"
                     onClick={() => openEditModal(dp)}

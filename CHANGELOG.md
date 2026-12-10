@@ -2,6 +2,15 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-10 — Napredna nadzorna ploča, faza 4
+
+- Veći odredišni moduli koriste `React.lazy` i `Suspense`. Navigacija ostaje dostupna tijekom učitavanja. Za pogrešku ili dugotrajno čekanje sučelje nudi kontrolirano osvježavanje, a granica pogreške omogućuje povratak na Dashboard.
+- Početni minificirani JS smanjen je sa 751.205 B na 337.526 B. Ukupni minificirani JS porastao je sa 751.205 B na 764.830 B. Chromium je do početnog Dashboarda zabilježio jedan JS zahtjev u obje verzije.
+- Kalendar prije izrade događaja provjerava traženi prozor. SQL kalendara sužava treninge i utakmice na prozor, a sažetak zbraja obveze tijekom računanja. Simulirani broj SQL poziva ostao je 20 za sažetak i po 3 za detaljne prikaze. U paru s 10.000 dodatnih treninga na više kategorija medijan in-memory obrade sažetka smanjen je s 86,9 na 37,4 ms, a vršni RSS s 273,5 na 113,2 MiB.
+- Uklonjeno je odobravanje povijesnih planova prema samoj trenutačnoj kategoriji igrača. Odredišni modul provjerava kategoriju plana, a uređivanje zahtijeva postojeću ovlast i nad trenutačnom kategorijom igrača. Dashboard prije obrade odbija nevaljane filtre, a odgovori na odbijene zahtjeve također nose `Cache-Control: no-store`.
+- Na postojećem roditeljskom portalu omogućen je prijelom vrlo dugog naziva kategorije radi sprječavanja vodoravnog pomicanja na uskim zaslonima.
+- Prošli su TypeScript provjera, produkcijski build, provjera diffa, 100 automatiziranih testova i lokalni Chromium scenariji. Preskočen je test RLS-a na stvarnom PostgreSQL-u. Cijela matrica, postupci i ograničenja nalaze se u [izvješću faze 4](docs/dashboard-phase4.md).
+
 ## 2026-12-10 — Napredna nadzorna ploča, faza 3
 
 - Globalni prikaz superadministratora prikazuje agregate platforme i poveznice za upravljanje školama i korisnicima. Školski administrator dobiva trenutačno stanje škole, a treneri prioritetno vide današnje aktivnosti, operativne obveze i brze akcije. Kartice prikazuju nedostupne vrijednosti, jedinice, broj zapisa i dostupnu pokrivenost. Realizacija treninga po kategoriji prikazuje se tablicom.

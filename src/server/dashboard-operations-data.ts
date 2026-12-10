@@ -57,15 +57,17 @@ function calendarTime(time: string | null) {
   return time?.replace(/^(\d{2}:\d{2}):00$/, '$1') || null;
 }
 
-export function dashboardCalendar(data: DashboardOperationsData, evaluations: DashboardEvent[]) {
-  const events: DashboardEvent[] = [...evaluations];
-  for (const item of data.trainings) events.push({
+export function dashboardCalendar(data: DashboardOperationsData, evaluations: DashboardEvent[], from = '', through = '9999-12-31') {
+  const overlaps = (start: string, end = start) => start <= through && end >= from && isReportCalendarDate(start);
+  const events = evaluations.filter((item) => overlaps(item.date));
+  for (const item of data.trainings) if (overlaps(item.session_date)) events.push({
     id: 'training:' + item.id, type: 'TRAINING', title: item.title, date: item.session_date, endDate: null,
     startTime: calendarTime(item.start_time), endTime: calendarTime(item.end_time), location: item.location || null,
     status: item.status, context: { ...dashboardContext(item), trainingId: item.id },
   });
   const tournaments = new Map(data.tournaments.map((item) => [item.id, item]));
   for (const item of data.matches) {
+    if (!overlaps(item.match_date)) continue;
     const tournament = item.tournament_id ? tournaments.get(item.tournament_id) : undefined;
     if (item.tournament_id && (!tournament || tournament.category_id !== item.category_id || tournament.season_id !== item.season_id)) continue;
     events.push({
@@ -75,16 +77,16 @@ export function dashboardCalendar(data: DashboardOperationsData, evaluations: Da
       context: { ...dashboardContext(item), matchId: item.id, ...(tournament && { tournamentId: tournament.id }) },
     });
   }
-  for (const item of data.tournaments) events.push({
+  for (const item of data.tournaments) if (overlaps(item.start_date, item.end_date)) events.push({
     id: 'tournament:' + item.id, type: 'TOURNAMENT', title: item.name, date: item.start_date,
     endDate: item.end_date, startTime: null, endTime: null, location: item.location || null, status: item.status,
     context: { ...dashboardContext(item), tournamentId: item.id },
   });
-  for (const item of data.plans.filter(openGoal)) events.push({
+  for (const item of data.plans) if (item.target_date >= from && item.target_date <= through && openGoal(item)) events.push({
     id: 'goal:' + item.id, type: 'DEVELOPMENT_GOAL', title: item.title, date: item.target_date,
     endDate: null, startTime: null, endTime: null, location: null, status: item.status,
     context: { ...dashboardContext(item), developmentPlanId: item.id, playerId: item.player_id },
   });
-  return [...new Map(events.map((item) => [item.id, item])).values()].filter((item) => isReportCalendarDate(item.date))
+  return [...new Map(events.map((item) => [item.id, item])).values()]
     .sort((a, b) => a.date.localeCompare(b.date) || (a.startTime ?? '').localeCompare(b.startTime ?? '') || a.id.localeCompare(b.id));
 }

@@ -386,7 +386,7 @@ export interface AcademyRepository {
   getDashboardGlobal(from: string, to: string): Promise<DashboardGlobal>;
   countDashboardCoaches(schoolId: string, categoryIds: Set<string>, assignedOnly: boolean): Promise<number>;
   getAnalyticsData(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsData>;
-  getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string): Promise<DashboardOperationsData>;
+  getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string, calendarOnly?: boolean): Promise<DashboardOperationsData>;
   getDashboardSummary(user: User, scopedSchoolId: string, filters?: DashboardScopeQuery): Promise<DashboardSummary>;
 
   // Schools

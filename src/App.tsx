@@ -3,26 +3,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { AnalyticsView } from './client/components/AnalyticsView.tsx';
+import React, { lazy, Suspense, useState } from 'react';
+import { WorkspaceModuleBoundary, WorkspaceModuleLoading } from './client/components/WorkspaceModuleBoundary.tsx';
 import { AppShell, type NavSection } from './client/components/AppShell.tsx';
-import { AttendanceView } from './client/components/AttendanceView.tsx';
-import { CategoriesView } from './client/components/CategoriesView.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
-import { DevelopmentView } from './client/components/DevelopmentView.tsx';
 import { LoginView } from './client/components/LoginView.tsx';
-import { MatchesView } from './client/components/MatchesView.tsx';
-import { ParentPortalView } from './client/components/ParentPortalView.tsx';
-import { PerformanceView } from './client/components/PerformanceView.tsx';
-import { PlayersView } from './client/components/PlayersView.tsx';
-import { ReportsView } from './client/components/ReportsView.tsx';
-import { SchoolView } from './client/components/SchoolView.tsx';
-import { SettingsView } from './client/components/SettingsView.tsx';
-import { TrainingsView } from './client/components/TrainingsView.tsx';
-import { UsersView } from './client/components/UsersView.tsx';
 import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
 import { initialDashboardFilters, type DashboardNavigate, type NavigationContext } from './client/lib/dashboard-navigation.ts';
 import { UserRole } from './shared/types.ts';
+
+const AnalyticsView = lazy(() => import('./client/components/AnalyticsView.tsx').then((module) => ({ default: module.AnalyticsView })));
+const AttendanceView = lazy(() => import('./client/components/AttendanceView.tsx').then((module) => ({ default: module.AttendanceView })));
+const CategoriesView = lazy(() => import('./client/components/CategoriesView.tsx').then((module) => ({ default: module.CategoriesView })));
+const DevelopmentView = lazy(() => import('./client/components/DevelopmentView.tsx').then((module) => ({ default: module.DevelopmentView })));
+const MatchesView = lazy(() => import('./client/components/MatchesView.tsx').then((module) => ({ default: module.MatchesView })));
+const ParentPortalView = lazy(() => import('./client/components/ParentPortalView.tsx').then((module) => ({ default: module.ParentPortalView })));
+const PerformanceView = lazy(() => import('./client/components/PerformanceView.tsx').then((module) => ({ default: module.PerformanceView })));
+const PlayersView = lazy(() => import('./client/components/PlayersView.tsx').then((module) => ({ default: module.PlayersView })));
+const ReportsView = lazy(() => import('./client/components/ReportsView.tsx').then((module) => ({ default: module.ReportsView })));
+const SchoolView = lazy(() => import('./client/components/SchoolView.tsx').then((module) => ({ default: module.SchoolView })));
+const SettingsView = lazy(() => import('./client/components/SettingsView.tsx').then((module) => ({ default: module.SettingsView })));
+const TrainingsView = lazy(() => import('./client/components/TrainingsView.tsx').then((module) => ({ default: module.TrainingsView })));
+const UsersView = lazy(() => import('./client/components/UsersView.tsx').then((module) => ({ default: module.UsersView })));
 
 function AuthenticatedWorkspace() {
   const { initializing, token, user, language } = useAuth();
@@ -45,6 +47,7 @@ function AuthenticatedWorkspace() {
 }
 
 function Workspace({ role }: { role: UserRole }) {
+  const { language } = useAuth();
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
@@ -77,31 +80,36 @@ function Workspace({ role }: { role: UserRole }) {
 
   return (
     <AppShell activeSection={resolvedSection} onSelectSection={navigate}>
-      {resolvedSection === 'dashboard' &&
-        (role === UserRole.PARENT ? (
-          <ParentPortalView />
-        ) : (
-          <DashboardView filters={filters} onFilters={setFilters} onNavigate={navigate} />
-        ))}
-      {resolvedSection === 'school' && <SchoolView />}
-      {resolvedSection === 'users' && <UsersView />}
-      {resolvedSection === 'categories' && <CategoriesView />}
-      {resolvedSection === 'players' && <PlayersView key={sequence} context={context} />}
-      {resolvedSection === 'trainings' && <TrainingsView key={sequence} context={context} onOpenAttendance={(trainingId) => navigate('attendance', { trainingId })} />}
-      {resolvedSection === 'attendance' && (
-        <AttendanceView
-          key={sequence}
-          context={context}
-          selectedTrainingId={selectedTrainingId}
-          onSelectTraining={setSelectedTrainingId}
-        />
-      )}
-      {resolvedSection === 'performance' && <PerformanceView key={sequence} context={context} />}
-      {resolvedSection === 'development' && <DevelopmentView key={sequence} context={context} />}
-      {resolvedSection === 'matches' && <MatchesView key={sequence} context={context} />}
-      {resolvedSection === 'analytics' && <AnalyticsView key={sequence} context={context} />}
-      {resolvedSection === 'reports' && <ReportsView key={sequence} context={context} />}
-      {resolvedSection === 'settings' && <SettingsView />}
+      <WorkspaceModuleBoundary key={resolvedSection + ':' + sequence} language={language}
+        onBack={resolvedSection !== 'dashboard' ? () => navigate('dashboard') : undefined}>
+        <Suspense fallback={<WorkspaceModuleLoading language={language} />}>
+          {resolvedSection === 'dashboard' &&
+            (role === UserRole.PARENT ? (
+              <ParentPortalView />
+            ) : (
+              <DashboardView filters={filters} onFilters={setFilters} onNavigate={navigate} />
+            ))}
+          {resolvedSection === 'school' && <SchoolView />}
+          {resolvedSection === 'users' && <UsersView />}
+          {resolvedSection === 'categories' && <CategoriesView />}
+          {resolvedSection === 'players' && <PlayersView key={sequence} context={context} />}
+          {resolvedSection === 'trainings' && <TrainingsView key={sequence} context={context} onOpenAttendance={(trainingId) => navigate('attendance', { trainingId })} />}
+          {resolvedSection === 'attendance' && (
+            <AttendanceView
+              key={sequence}
+              context={context}
+              selectedTrainingId={selectedTrainingId}
+              onSelectTraining={setSelectedTrainingId}
+            />
+          )}
+          {resolvedSection === 'performance' && <PerformanceView key={sequence} context={context} />}
+          {resolvedSection === 'development' && <DevelopmentView key={sequence} context={context} />}
+          {resolvedSection === 'matches' && <MatchesView key={sequence} context={context} />}
+          {resolvedSection === 'analytics' && <AnalyticsView key={sequence} context={context} />}
+          {resolvedSection === 'reports' && <ReportsView key={sequence} context={context} />}
+          {resolvedSection === 'settings' && <SettingsView />}
+        </Suspense>
+      </WorkspaceModuleBoundary>
     </AppShell>
   );
 }

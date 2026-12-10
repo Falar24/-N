@@ -16,17 +16,31 @@ function group<T>(items: T[], key: (item: T) => string) {
   return groups;
 }
 
-export function dashboardObligations(data: DashboardOperationsData, today: string, now: Date, evaluationOnly = false) {
+export function dashboardObligations(data: DashboardOperationsData, today: string, now: Date,
+  projection: 'summary' | 'calendar' | 'obligations' = 'obligations') {
+  const evaluationOnly = projection === 'calendar';
   const obligations: DashboardObligation[] = [];
   const evaluationEvents: DashboardEvent[] = [];
+  const totals = { UPCOMING: 0, OVERDUE: 0, INCOMPLETE: 0 };
+  const byType: Partial<Record<ObligationType, number>> = {};
+  const byCategory: Record<string, number> = Object.create(null);
   const add = (type: ObligationType, status: ObligationStatus, key: string, title: string, context: DashboardContext,
     counts?: { expected: number | null; completed: number | null; affectedPlayers: number | null }, dueDate: string | null = null,
     evaluationPhase?: DashboardObligation['evaluationPhase']) => {
+    if (evaluationOnly) return;
+    if (projection === 'summary') {
+      totals[status]++;
+      byType[type] = (byType[type] ?? 0) + 1;
+      byCategory[context.categoryId] = (byCategory[context.categoryId] ?? 0) + 1;
+      return;
+    }
     obligations.push({ id: type + ':' + key, type, status, title, context, dueDate, ...(evaluationPhase && { evaluationPhase }),
       expected: counts?.expected ?? null, completed: counts?.completed ?? null, affectedPlayers: counts?.affectedPlayers ?? null });
   };
   const counted = (expected: number, completed: number) => ({ expected, completed, affectedPlayers: expected - completed });
-  const held = data.trainings.filter((item) => item.status === TrainingStatus.COMPLETED && ended(item.session_date, item.end_time, today, now));
+  const held = data.trainings.filter((item) => item.status === TrainingStatus.COMPLETED &&
+    (!evaluationOnly || (item.session_date === today && data.frequencies.get(item.category_id) === 'training')) &&
+    ended(item.session_date, item.end_time, today, now));
   const history = group(data.history, (item) => item.category_id);
   const players = new Map(data.players.map((item) => [item.id, item]));
   const currentMemberships = new Map(data.history.filter((item) => item.valid_from <= today && (!item.valid_to || item.valid_to >= today) &&
@@ -45,21 +59,33 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
   for (const item of staleTrainings) {
     add('TRAINING_STATUS', 'INCOMPLETE', item.id, item.title, { ...dashboardContext(item), trainingId: item.id });
   }
-  for (const item of held.sort((a, b) => a.session_date.localeCompare(b.session_date) || a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id))) {
+  // Without any persisted outcome, no roster can be confirmed and no player
+  // qualifies for a rating or baseline. Only the recorded sessions need ordering.
+  const recordedSessions = held.filter((item) => {
+    if (attendance.has(item.id) || discipline.has(item.id)) return true;
+    if (!evaluationOnly) add('ATTENDANCE', 'INCOMPLETE', item.id, item.title,
+      { ...dashboardContext(item), trainingId: item.id }, { expected: null, completed: 0, affectedPlayers: null });
+    return false;
+  });
+  recordedSessions.sort((a, b) => a.session_date.localeCompare(b.session_date) ||
+    a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id));
+  for (const item of recordedSessions) {
     const context = { ...dashboardContext(item), trainingId: item.id };
     const records = new Map((attendance.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => [row.player_id, row]));
     const outcomes = new Map((discipline.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => [row.player_id, row]));
-    const memberIds = new Set((history.get(item.category_id) ?? []).filter((row) => sameCategory(row, item) &&
-      row.valid_from <= item.session_date && (!row.valid_to || row.valid_to >= item.session_date) &&
-      players.has(row.player_id) && players.get(row.player_id)!.joined_date <= item.session_date).map((row) => row.player_id));
     const observed = [...new Set([...records.keys(), ...outcomes.keys()])].filter((id) => players.has(id));
-    const known = (id: string) => attendanceStatus(records.get(id), outcomes.get(id)) !== 'unknown';
     const present = observed.filter((id) => {
       const status = attendanceStatus(records.get(id), outcomes.get(id));
       return status === 'present' || status === 'late';
     });
-    participating.set(item.id, present);
+    if (present.length && item.session_date === today && data.frequencies.get(item.category_id) === 'training') {
+      participating.set(item.id, present);
+    }
     if (evaluationOnly) continue;
+    const memberIds = new Set((history.get(item.category_id) ?? []).filter((row) => sameCategory(row, item) &&
+      row.valid_from <= item.session_date && (!row.valid_to || row.valid_to >= item.session_date) &&
+      players.has(row.player_id) && players.get(row.player_id)!.joined_date <= item.session_date).map((row) => row.player_id));
+    const known = (id: string) => attendanceStatus(records.get(id), outcomes.get(id)) !== 'unknown';
     const expected = new Set([...memberIds].filter((id) => outcomes.get(id)?.expected ?? records.has(id)));
     const rosterKnown = memberIds.size > 0 && [...memberIds].every((id) => outcomes.has(id) || known(id)) &&
       observed.every((id) => memberIds.has(id));
@@ -133,7 +159,7 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     }
   }
 
-  if (evaluationOnly) return { obligations: [], evaluationEvents };
+  if (evaluationOnly) return { obligations, evaluationEvents, totals, byType, byCategory };
 
   const tournaments = new Map(data.tournaments.map((item) => [item.id, item]));
   const tournamentMatches = group(data.matches.filter((item) => item.tournament_id), (item) => item.tournament_id!);
@@ -162,13 +188,14 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     }
   }
 
+  const nearDeadline = addDaysToIsoDate(today, 7);
   for (const plan of data.plans.filter(openGoal)) {
-    if (plan.target_date > addDaysToIsoDate(today, 7)) continue;
+    if (plan.target_date > nearDeadline) continue;
     add('DEVELOPMENT_GOAL', plan.target_date < today ? 'OVERDUE' : 'UPCOMING', plan.id, plan.title,
       { ...dashboardContext(plan), playerId: plan.player_id, developmentPlanId: plan.id }, counted(1, 0), plan.target_date);
   }
   const statusOrder = { OVERDUE: 0, INCOMPLETE: 1, UPCOMING: 2 };
   obligations.sort((a, b) => statusOrder[a.status] - statusOrder[b.status] ||
     (a.dueDate ?? '').localeCompare(b.dueDate ?? '') || a.id.localeCompare(b.id));
-  return { obligations, evaluationEvents };
+  return { obligations, evaluationEvents, totals, byType, byCategory };
 }

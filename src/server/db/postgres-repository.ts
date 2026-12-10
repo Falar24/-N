@@ -2679,7 +2679,7 @@ export class PostgresRepository implements AcademyRepository {
       if (catIds.length === 0) return [];
       const arrParam = `$${idx++}::uuid[]`;
       params.push(catIds);
-      conditions.push(`(dp.category_id = ANY(${arrParam}) OR p.category_id = ANY(${arrParam}))`);
+      conditions.push(`dp.category_id = ANY(${arrParam})`);
     }
     if (filters.categoryId) {
       if (!isUuid(filters.categoryId)) return [];
@@ -2704,7 +2704,6 @@ export class PostgresRepository implements AcademyRepository {
     const res = await this.pool.query(
       `SELECT dp.*
        FROM public.development_plans dp
-       LEFT JOIN public.players p ON p.id = dp.player_id
        WHERE ${conditions.join(' AND ')}
        ORDER BY dp.updated_at DESC`,
       params
@@ -3361,7 +3360,7 @@ export class PostgresRepository implements AcademyRepository {
     return result.rows[0] as DashboardGlobal;
   }
 
-  public async getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string): Promise<DashboardOperationsData> {
+  public async getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string, calendarOnly = false): Promise<DashboardOperationsData> {
     if (!categories.length) return emptyDashboardOperations();
     // Every fact joins the authorized category and its own season before projection.
     const scope = (alias: string) => `JOIN scope s ON s.id = ${alias}.category_id AND s.season_id = ${alias}.season_id
@@ -3373,11 +3372,11 @@ export class PostgresRepository implements AcademyRepository {
         WHERE c.school_id = $1 AND c.id = ANY($2::uuid[]) AND season.end_date >= $3::date
       ), training AS (
         SELECT t.id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status
-        FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date
+        FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date AND (NOT $5::boolean OR t.session_date >= $3::date)
       ), matches AS (
         SELECT m.id, m.category_id, m.season_id, m.opponent, m.match_date, m.kickoff_time, m.location, m.status,
           m.tournament_id, m.goals_for, m.goals_against, m.penalties_for, m.penalties_against
-        FROM public.matches m ${scope('m')} AND m.match_date <= $4::date
+        FROM public.matches m ${scope('m')} AND m.match_date <= $4::date AND (NOT $5::boolean OR m.match_date >= $3::date)
       ), tournaments AS (
         SELECT t.id, t.category_id, t.season_id, t.name, t.location, t.start_date, t.end_date, t.status
         FROM public.tournaments t ${scope('t')} AND t.start_date <= $4::date
@@ -3405,11 +3404,11 @@ export class PostgresRepository implements AcademyRepository {
           SELECT a.match_id, a.player_id, a.category_id, a.season_id, a.played
           FROM public.match_appearances a
           JOIN matches m ON m.id = a.match_id AND m.category_id = a.category_id AND m.season_id = a.season_id
-          WHERE a.school_id = $1 AND a.played AND m.tournament_id IS NOT NULL AND m.match_date <= $3::date
+          WHERE NOT $5::boolean AND a.school_id = $1 AND a.played AND m.tournament_id IS NOT NULL AND m.match_date <= $3::date
         ) a) AS appearances,
         ARRAY(SELECT row_to_json(e) FROM (
           SELECT e.training_id, e.match_id, e.tournament_id, e.player_id, e.category_id, e.season_id
-          FROM public.player_evaluations e ${scope('e')} AND (
+          FROM public.player_evaluations e ${scope('e')} AND NOT $5::boolean AND (
             e.training_id IN (SELECT id FROM training WHERE status = 'completed' AND session_date <= $3::date)
             OR e.tournament_id IN (SELECT id FROM tournaments WHERE status = 'completed' AND end_date <= $3::date))
         ) e) AS evaluations,
@@ -3421,7 +3420,7 @@ export class PostgresRepository implements AcademyRepository {
         ARRAY(SELECT row_to_json(sem) FROM public.season_semesters sem
           WHERE sem.school_id = $1 AND sem.season_id IN (SELECT season_id FROM scope)) AS semesters,
         ARRAY(SELECT row_to_json(b) FROM (
-          SELECT b.player_id, b.category_id, b.season_id, b.kind FROM public.semester_baselines b ${scope('b')}
+          SELECT b.player_id, b.category_id, b.season_id, b.kind FROM public.semester_baselines b ${scope('b')} AND NOT $5::boolean
         ) b) AS baselines,
         ARRAY(SELECT row_to_json(p) FROM (
           SELECT p.player_id, p.category_id, p.season_id, p.semester_kind, p.kind, p.period_start, p.period_end
@@ -3437,7 +3436,7 @@ export class PostgresRepository implements AcademyRepository {
         ARRAY(SELECT row_to_json(f) FROM (
           SELECT f.category_id, f.frequency FROM public.category_evaluation_frequency f ${scope('f')}
         ) f) AS frequencies`,
-      [schoolId, categories.map((item) => item.id), today, through]);
+      [schoolId, categories.map((item) => item.id), today, through, calendarOnly]);
     const { frequencies, ...facts } = result.rows[0] as Omit<DashboardOperationsData, 'categories' | 'frequencies'> & {
       frequencies: { category_id: string; frequency: EvaluationFrequency }[];
     };
