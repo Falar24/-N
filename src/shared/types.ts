@@ -630,7 +630,7 @@ export interface DashboardSummary {
   active_development_plans_count?: number;
   linked_children_count?: number;
   active_season_name?: string | null;
-  assigned_categories?: CategoryWithDetails[];
+  assigned_categories?: Pick<CategoryWithDetails, 'id' | 'name' | 'age_group' | 'season_name' | 'player_count'>[];
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,7 @@
+import { legacyStaffDashboard } from '../dashboard.ts';
+import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
+import type { AnalyticsData } from '../analytics.ts';
+import { emptyDashboardOperations, type DashboardOperationsData } from '../dashboard-operations-data.ts';
 import type { AnalyticsScope } from '../../shared/analytics.ts';
 import { analyticsCategories, buildAnalyticsOverview } from '../analytics.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
@@ -511,7 +515,7 @@ export class PostgresRepository implements AcademyRepository {
     return new Set(res.rows.map((r) => String(r.player_id)));
   }
 
-  public async getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary> {
+  public async getDashboardSummary(user: User, scopedSchoolId: string, filters: DashboardScopeQuery = {}): Promise<DashboardSummary> {
     if (user.role === UserRole.SUPERADMIN) {
       const [schoolsRes, usersRes] = await Promise.all([
         this.pool.query(
@@ -529,11 +533,11 @@ export class PostgresRepository implements AcademyRepository {
       };
     }
 
-    const school = (await this.getSchoolById(scopedSchoolId))!;
-    const schoolSeasons = await this.listSeasons(scopedSchoolId);
-    const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
-
     if (user.role === UserRole.PARENT) {
+      const school = (await this.getSchoolById(scopedSchoolId))!;
+      const schoolSeasons = await this.listSeasons(scopedSchoolId);
+      const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
+
       const linkedIds = await this.getLinkedPlayerIdsForParent(user.id, scopedSchoolId);
       return {
         role: user.role,
@@ -545,173 +549,7 @@ export class PostgresRepository implements AcademyRepository {
       };
     }
 
-    if (user.role === UserRole.SCHOOL_ADMIN) {
-      const seasonIdParam = activeSeason?.id ?? null;
-      const [
-        coachRes,
-        catRes,
-        playerRes,
-        trRes,
-        attRes,
-        evalRes,
-        planRes,
-        matchRes,
-      ] = await Promise.all([
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.users
-           WHERE school_id = $1 AND role IN ('HEAD_COACH', 'ASSISTANT_COACH')`,
-          [scopedSchoolId]
-        ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.categories
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query('SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1', [
-          scopedSchoolId,
-        ]),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS total,
-                  COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-           FROM public.training_sessions
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS total,
-                  COUNT(*) FILTER (WHERE status IN ('present', 'late'))::int AS present_cnt
-           FROM public.attendance_records
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.player_evaluations
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS cnt FROM public.development_plans
-           WHERE school_id = $1 AND status = 'active' AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-        this.pool.query(
-          `SELECT COUNT(*)::int AS total,
-                  COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-           FROM public.matches
-           WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)`,
-          [scopedSchoolId, seasonIdParam]
-        ),
-      ]);
-
-      const attTotal = Number(attRes.rows[0]?.total ?? 0);
-      const attPresent = Number(attRes.rows[0]?.present_cnt ?? 0);
-
-      return {
-        role: user.role,
-        school_name: school.name,
-        school_short_name: school.short_name,
-        school_logo: school.logo,
-        coach_count: Number(coachRes.rows[0]?.cnt ?? 0),
-        category_count: Number(catRes.rows[0]?.cnt ?? 0),
-        player_count: Number(playerRes.rows[0]?.cnt ?? 0),
-        training_count: Number(trRes.rows[0]?.total ?? 0),
-        completed_training_count: Number(trRes.rows[0]?.completed ?? 0),
-        attendance_rate: attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : null,
-        match_count: Number(matchRes.rows[0]?.total ?? 0),
-        completed_match_count: Number(matchRes.rows[0]?.completed ?? 0),
-        evaluation_count: Number(evalRes.rows[0]?.cnt ?? 0),
-        active_development_plans_count: Number(planRes.rows[0]?.cnt ?? 0),
-        active_season_name: activeSeason?.name ?? null,
-      };
-    }
-
-    // HEAD_COACH & ASSISTANT_COACH
-    const assignedCatIds = await this.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId);
-    const catArray = Array.from(assignedCatIds);
-    const assignedCategories =
-      catArray.length > 0
-        ? await this.listCategories(scopedSchoolId, { assignedCatIds })
-        : [];
-
-    if (catArray.length === 0) {
-      return {
-        role: user.role,
-        school_name: school.name,
-        school_short_name: school.short_name,
-        school_logo: school.logo,
-        category_count: 0,
-        player_count: 0,
-        training_count: 0,
-        completed_training_count: 0,
-        attendance_rate: null,
-        match_count: 0,
-        completed_match_count: 0,
-        evaluation_count: 0,
-        active_development_plans_count: 0,
-        active_season_name: activeSeason?.name ?? null,
-        assigned_categories: [],
-      };
-    }
-
-    const [playerRes, trRes, attRes, evalRes, planRes, matchRes] = await Promise.all([
-      this.pool.query(
-        'SELECT COUNT(*)::int AS cnt FROM public.players WHERE school_id = $1 AND category_id = ANY($2::uuid[])',
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-         FROM public.training_sessions
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status IN ('present', 'late'))::int AS present_cnt
-         FROM public.attendance_records
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS cnt FROM public.player_evaluations
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS cnt FROM public.development_plans dp
-         JOIN public.players p ON p.id = dp.player_id
-         WHERE dp.school_id = $1 AND dp.status = 'active' AND p.category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-      this.pool.query(
-        `SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
-         FROM public.matches
-         WHERE school_id = $1 AND category_id = ANY($2::uuid[])`,
-        [scopedSchoolId, catArray]
-      ),
-    ]);
-
-    const attTotal = Number(attRes.rows[0]?.total ?? 0);
-    const attPresent = Number(attRes.rows[0]?.present_cnt ?? 0);
-
-    return {
-      role: user.role,
-      school_name: school.name,
-      school_short_name: school.short_name,
-      school_logo: school.logo,
-      category_count: assignedCategories.length,
-      player_count: Number(playerRes.rows[0]?.cnt ?? 0),
-      training_count: Number(trRes.rows[0]?.total ?? 0),
-      completed_training_count: Number(trRes.rows[0]?.completed ?? 0),
-      attendance_rate: attTotal > 0 ? Math.round((attPresent / attTotal) * 100) : null,
-      match_count: Number(matchRes.rows[0]?.total ?? 0),
-      completed_match_count: Number(matchRes.rows[0]?.completed ?? 0),
-      evaluation_count: Number(evalRes.rows[0]?.cnt ?? 0),
-      active_development_plans_count: Number(planRes.rows[0]?.cnt ?? 0),
-      active_season_name: activeSeason?.name ?? null,
-      assigned_categories: assignedCategories,
-    };
+    return legacyStaffDashboard(this, user, scopedSchoolId, filters);
   }
 
   public async hasSchool(schoolId: string): Promise<boolean> {
@@ -3427,6 +3265,10 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async getAnalyticsOverview(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsOverview> {
+    return buildAnalyticsOverview(schoolId, scope, await this.getAnalyticsData(schoolId, scope));
+  }
+
+  public async getAnalyticsData(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsData> {
     const [seasons, categoryRows] = await Promise.all([
       this.listSeasons(schoolId),
       this.pool.query(
@@ -3439,10 +3281,12 @@ export class PostgresRepository implements AcademyRepository {
     const seasonIds = [...new Set(categories.map((item) => item.season_id))];
     const childId = scope.parentReport ? scope.playerId : undefined;
     const scopedRows = (table: string, perPlayer = false) => {
-      const byChild = perPlayer && childId;
+      const args: unknown[] = [schoolId, categoryIds, seasonIds];
+      const byChild = perPlayer && childId ? ` AND player_id = $${args.push(childId)}::uuid` : '';
       return this.pool.query(
-        `SELECT * FROM public.${table} WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])${byChild ? ' AND player_id = $4::uuid' : ''}`,
-        byChild ? [schoolId, categoryIds, seasonIds, childId] : [schoolId, categoryIds, seasonIds]
+        `SELECT fact.* FROM public.${table} fact WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
+         AND EXISTS (SELECT 1 FROM public.categories c WHERE c.id = fact.category_id AND c.season_id = fact.season_id AND c.school_id = $1)${byChild}`,
+        args
       );
     };
     const [history, trainings, attendance, matches, appearances, evaluations, plans, discipline, baselines, periodic, tournaments, semesters, rules] =
@@ -3452,7 +3296,8 @@ export class PostgresRepository implements AcademyRepository {
         childId ? { rows: [] } : scopedRows('development_plans'), scopedRows('event_discipline', true), scopedRows('semester_baselines', true),
         scopedRows('periodic_player_evaluations', true),
         childId ? this.readTournaments(this.pool, 'school_id = $1 AND category_id = ANY($2::uuid[])', [schoolId, categoryIds], childId)
-          : this.listTournaments(schoolId, new Set(categoryIds)),
+          : this.readTournaments(this.pool, `school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
+          AND EXISTS (SELECT 1 FROM public.categories c WHERE c.id = t.category_id AND c.season_id = t.season_id AND c.school_id = $1)`, [schoolId, categoryIds, seasonIds]),
         this.pool.query('SELECT * FROM public.season_semesters WHERE school_id = $1 AND season_id = ANY($2::uuid[])',
           [schoolId, seasonIds]),
         this.listScoringRules(schoolId),
@@ -3464,7 +3309,7 @@ export class PostgresRepository implements AcademyRepository {
         : 'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
       childId ? [schoolId, childId] : [schoolId, categoryIds, playerIds]
     );
-    return buildAnalyticsOverview(schoolId, scope, {
+    return {
       seasons, categories, players: players.rows.map(mapPlayer),
       history: history.rows.map((row) => ({
         school_id: String(row.school_id), season_id: String(row.season_id), category_id: String(row.category_id),
@@ -3478,7 +3323,125 @@ export class PostgresRepository implements AcademyRepository {
       baselines: baselines.rows.map((row) => this.mapSemesterBaseline(row)),
       periodic: periodic.rows.map((row) => this.mapPeriodicAssessment(row)),
       rules, discipline: discipline.rows.map((row) => this.mapDiscipline(row)),
-    });
+    };
+  }
+
+  public async getDashboardCategories(schoolId: string, assignments: Set<string> | null) {
+    const result = await this.pool.query(
+      'SELECT * FROM public.categories WHERE school_id = $1 AND ($2::uuid[] IS NULL OR id = ANY($2))',
+      [schoolId, assignments ? [...assignments] : null]);
+    return result.rows.map(mapCategory);
+  }
+
+  public async countDashboardCoaches(schoolId: string, categoryIds: Set<string>, assignedOnly: boolean) {
+    const result = await this.pool.query(
+      `SELECT COUNT(*)::int AS count FROM public.users u WHERE u.school_id = $1 AND u.active
+       AND u.role IN ('HEAD_COACH', 'ASSISTANT_COACH') AND (NOT $3::boolean OR EXISTS (
+         SELECT 1 FROM public.coach_category_assignments a WHERE a.school_id = $1 AND a.user_id = u.id AND a.category_id = ANY($2::uuid[])
+       ))`, [schoolId, [...categoryIds], assignedOnly]);
+    return Number(result.rows[0]?.count ?? 0);
+  }
+
+  public async getDashboardGlobal(from: string, to: string): Promise<DashboardGlobal> {
+    const result = await this.pool.query(
+      `SELECT
+         (SELECT json_build_object('total', COUNT(*), 'active', COUNT(*) FILTER (WHERE active),
+           'inactive', COUNT(*) FILTER (WHERE NOT active), 'registered', COUNT(*) FILTER
+           (WHERE (created_at AT TIME ZONE 'Europe/Zagreb')::date BETWEEN $1::date AND $2::date)) FROM public.schools) AS schools,
+         (SELECT json_build_object('active', COUNT(*) FILTER (WHERE active), 'inactive', COUNT(*) FILTER (WHERE NOT active),
+           'registered', COUNT(*) FILTER (WHERE (created_at AT TIME ZONE 'Europe/Zagreb')::date BETWEEN $1::date AND $2::date),
+           'byRole', (SELECT COALESCE(json_object_agg(role, count), '{}'::json) FROM
+             (SELECT role, COUNT(*) AS count FROM public.users GROUP BY role) AS roles)) FROM public.users) AS users,
+         (SELECT COUNT(*)::int FROM public.players WHERE status = 'active') AS "activePlayers",
+         (SELECT COUNT(*)::int FROM public.users WHERE active AND role IN ('HEAD_COACH', 'ASSISTANT_COACH')) AS "activeCoaches",
+         (SELECT COUNT(*)::int FROM public.categories) AS categories,
+         (SELECT COUNT(*)::int FROM public.training_sessions WHERE status = 'completed' AND session_date BETWEEN $1::date AND $2::date) AS "completedTrainings",
+         (SELECT COUNT(*)::int FROM public.matches WHERE status = 'completed' AND match_date BETWEEN $1::date AND $2::date) AS "completedMatches"`,
+      [from, to]);
+    return result.rows[0] as DashboardGlobal;
+  }
+
+  public async getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string): Promise<DashboardOperationsData> {
+    if (!categories.length) return emptyDashboardOperations();
+    // Every fact joins the authorized category and its own season before projection.
+    const scope = (alias: string) => `JOIN scope s ON s.id = ${alias}.category_id AND s.season_id = ${alias}.season_id
+      WHERE ${alias}.school_id = $1`;
+    const result = await this.pool.query(
+      `WITH scope AS (
+        SELECT c.id, c.season_id FROM public.categories c JOIN public.seasons season
+          ON season.id = c.season_id AND season.school_id = c.school_id
+        WHERE c.school_id = $1 AND c.id = ANY($2::uuid[]) AND season.end_date >= $3::date
+      ), training AS (
+        SELECT t.id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status
+        FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date
+      ), matches AS (
+        SELECT m.id, m.category_id, m.season_id, m.opponent, m.match_date, m.kickoff_time, m.location, m.status,
+          m.tournament_id, m.goals_for, m.goals_against, m.penalties_for, m.penalties_against
+        FROM public.matches m ${scope('m')} AND m.match_date <= $4::date
+      ), tournaments AS (
+        SELECT t.id, t.category_id, t.season_id, t.name, t.location, t.start_date, t.end_date, t.status
+        FROM public.tournaments t ${scope('t')} AND t.start_date <= $4::date
+      ), membership AS (
+        SELECT h.school_id, h.player_id, h.category_id, h.season_id, h.valid_from, h.valid_to
+        FROM public.player_category_history h ${scope('h')} AND h.valid_from <= $4::date
+      ), attendance AS (
+        SELECT a.training_session_id, a.player_id, a.category_id, a.season_id, a.status, a.training_rating
+        FROM public.attendance_records a
+        JOIN training t ON t.id = a.training_session_id AND t.category_id = a.category_id AND t.season_id = a.season_id
+        WHERE a.school_id = $1 AND t.status = 'completed' AND t.session_date <= $3::date
+      )
+      SELECT
+        ARRAY(SELECT row_to_json(t) FROM training t) AS trainings,
+        ARRAY(SELECT row_to_json(m) FROM matches m) AS matches,
+        ARRAY(SELECT row_to_json(t) FROM tournaments t) AS tournaments,
+        ARRAY(SELECT row_to_json(h) FROM membership h) AS history,
+        ARRAY(SELECT row_to_json(p) FROM (
+          SELECT id, category_id, joined_date, status FROM public.players
+          WHERE school_id = $1 AND (category_id IN (SELECT id FROM scope)
+            OR id IN (SELECT player_id FROM membership UNION SELECT player_id FROM attendance))
+        ) p) AS players,
+        ARRAY(SELECT row_to_json(a) FROM attendance a) AS attendance,
+        ARRAY(SELECT row_to_json(a) FROM (
+          SELECT a.match_id, a.player_id, a.category_id, a.season_id, a.played
+          FROM public.match_appearances a
+          JOIN matches m ON m.id = a.match_id AND m.category_id = a.category_id AND m.season_id = a.season_id
+          WHERE a.school_id = $1 AND a.played AND m.tournament_id IS NOT NULL AND m.match_date <= $3::date
+        ) a) AS appearances,
+        ARRAY(SELECT row_to_json(e) FROM (
+          SELECT e.training_id, e.match_id, e.tournament_id, e.player_id, e.category_id, e.season_id
+          FROM public.player_evaluations e ${scope('e')} AND (
+            e.training_id IN (SELECT id FROM training WHERE status = 'completed' AND session_date <= $3::date)
+            OR e.tournament_id IN (SELECT id FROM tournaments WHERE status = 'completed' AND end_date <= $3::date))
+        ) e) AS evaluations,
+        ARRAY(SELECT row_to_json(p) FROM (
+          SELECT p.id, p.title, p.player_id, p.category_id, p.season_id, p.target_date, p.status, p.progress_percent
+          FROM public.development_plans p ${scope('p')} AND p.status = 'active' AND p.progress_percent < 100
+            AND p.target_date <= GREATEST($4::date, $3::date + 7)
+        ) p) AS plans,
+        ARRAY(SELECT row_to_json(sem) FROM public.season_semesters sem
+          WHERE sem.school_id = $1 AND sem.season_id IN (SELECT season_id FROM scope)) AS semesters,
+        ARRAY(SELECT row_to_json(b) FROM (
+          SELECT b.player_id, b.category_id, b.season_id, b.kind FROM public.semester_baselines b ${scope('b')}
+        ) b) AS baselines,
+        ARRAY(SELECT row_to_json(p) FROM (
+          SELECT p.player_id, p.category_id, p.season_id, p.semester_kind, p.kind, p.period_start, p.period_end
+          FROM public.periodic_player_evaluations p ${scope('p')} AND
+            (p.kind = 'final' OR (p.kind = 'periodic' AND p.period_end >= $3::date))
+        ) p) AS periodic,
+        ARRAY(SELECT row_to_json(d) FROM (
+          SELECT d.event_id, d.event_type, d.player_id, d.category_id, d.season_id, d.status, d.expected
+          FROM public.event_discipline d
+          JOIN training t ON t.id = d.event_id AND t.category_id = d.category_id AND t.season_id = d.season_id
+          WHERE d.school_id = $1 AND d.event_type = 'training' AND t.status = 'completed' AND t.session_date <= $3::date
+        ) d) AS discipline,
+        ARRAY(SELECT row_to_json(f) FROM (
+          SELECT f.category_id, f.frequency FROM public.category_evaluation_frequency f ${scope('f')}
+        ) f) AS frequencies`,
+      [schoolId, categories.map((item) => item.id), today, through]);
+    const { frequencies, ...facts } = result.rows[0] as Omit<DashboardOperationsData, 'categories' | 'frequencies'> & {
+      frequencies: { category_id: string; frequency: EvaluationFrequency }[];
+    };
+    return { ...facts, categories, frequencies: new Map(frequencies.map((item) => [item.category_id, item.frequency])) };
   }
 
   private async buildParentChildProfile(detailed: PlayerWithDetails): Promise<ParentChildProfile> {

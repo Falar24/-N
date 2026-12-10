@@ -1,3 +1,4 @@
+import { advancedDashboard, dashboardCoach } from '../dashboard.ts';
 import { buildParentReport, listReportChildren, parentReportScope } from '../parent-reports.ts';
 import { buildGeneratedReport, generatedReportCsv, parseReportConfiguration, reportMetadata } from '../report-generator.ts';
 import { buildReportDocument, reportCsv } from '../reports.ts';
@@ -306,10 +307,31 @@ export function createApiRouter(
       const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
       if (!scopedSchoolId) return;
 
+      res.set('Cache-Control', 'no-store');
+      const { seasonId, categoryId } = req.query;
+      if (user.role !== UserRole.PARENT && user.role !== UserRole.SUPERADMIN && (seasonId !== undefined || categoryId !== undefined)) {
+        if ((seasonId !== undefined && !isNonEmptyString(seasonId)) || (categoryId !== undefined && !isNonEmptyString(categoryId))) {
+          return res.status(400).json({ error: 'Invalid dashboard scope' });
+        }
+        const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
+        const selectedSeason = isNonEmptyString(seasonId) ? seasonId : category?.season_id;
+        const season = selectedSeason ? await repo.getSeasonById(selectedSeason) : null;
+        const assignments = category && dashboardCoach(user.role) ? await repo.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId) : null;
+        if ((categoryId && (!category || category.school_id !== scopedSchoolId || category.season_id !== selectedSeason ||
+          (assignments && !assignments.has(category.id)))) || (selectedSeason && season?.school_id !== scopedSchoolId)) {
+          return res.status(403).json({ error: 'Dashboard scope is not authorized' });
+        }
+        return res.json(await repo.getDashboardSummary(user, scopedSchoolId, { seasonId: selectedSeason, categoryId: category?.id }));
+      }
       const summary = await repo.getDashboardSummary(user, scopedSchoolId);
       return res.json(summary);
     })
   );
+
+  for (const [suffix, mode] of [['', 'summary'], ['/calendar', 'calendar'], ['/obligations', 'obligations']] as const) {
+    router.get('/dashboard/advanced' + suffix, auth,
+      asyncHandler<AuthenticatedRequest>((req, res) => advancedDashboard(repo, req, res, mode)));
+  }
 
   // ---------------------------------------------------------------------------
   // 3. SCHOOLS (SUPERADMIN PLATFORM + SCHOOL_ADMIN OWN SCHOOL)

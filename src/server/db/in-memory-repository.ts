@@ -1,5 +1,10 @@
+import { legacyStaffDashboard } from '../dashboard.ts';
+import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
+import { getTodayInZagreb } from '../../shared/training-dates.ts';
+import type { AnalyticsData } from '../analytics.ts';
+import type { DashboardOperationsData } from '../dashboard-operations-data.ts';
 import type { AnalyticsScope } from '../../shared/analytics.ts';
-import { buildAnalyticsOverview } from '../analytics.ts';
+import { analyticsCategories, buildAnalyticsOverview } from '../analytics.ts';
 import { abilityMean, type EvaluationFrequency, type PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { PeriodicAssessmentFilters } from './repository.ts';
 import { pickAbilityRatings, rangesOverlap, semesterOnDate, type BaselineCorrection, type SeasonSemester, type SemesterBaseline, type SemesterKind } from '../../shared/semester.ts';
@@ -125,7 +130,7 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.getLinkedPlayerIdsForParent(parentUserId, schoolId);
   }
 
-  public async getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary> {
+  public async getDashboardSummary(user: User, scopedSchoolId: string, filters: DashboardScopeQuery = {}): Promise<DashboardSummary> {
     if (user.role === UserRole.SUPERADMIN) {
       const allSchools = Array.from(this.store.schools.values());
       const activeSchools = allSchools.filter((s) => s.active);
@@ -137,13 +142,13 @@ export class InMemoryRepository implements AcademyRepository {
       };
     }
 
-    const school = this.store.schools.get(scopedSchoolId)!;
-    const schoolSeasons = Array.from(this.store.seasons.values()).filter(
-      (s) => s.school_id === scopedSchoolId
-    );
-    const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
-
     if (user.role === UserRole.PARENT) {
+      const school = this.store.schools.get(scopedSchoolId)!;
+      const schoolSeasons = Array.from(this.store.seasons.values()).filter(
+        (s) => s.school_id === scopedSchoolId
+      );
+      const activeSeason = schoolSeasons.find((s) => s.is_current) ?? schoolSeasons[0] ?? null;
+
       const linkedIds = this.store.getLinkedPlayerIdsForParent(user.id, scopedSchoolId);
       return {
         role: user.role,
@@ -155,124 +160,7 @@ export class InMemoryRepository implements AcademyRepository {
       };
     }
 
-    if (user.role === UserRole.SCHOOL_ADMIN) {
-      const coaches = Array.from(this.store.users.values()).filter(
-        (u) =>
-          u.school_id === scopedSchoolId &&
-          (u.role === UserRole.HEAD_COACH || u.role === UserRole.ASSISTANT_COACH)
-      );
-      const categories = Array.from(this.store.categories.values()).filter(
-        (c) => c.school_id === scopedSchoolId && (!activeSeason || c.season_id === activeSeason.id)
-      );
-      const players = Array.from(this.store.players.values()).filter(
-        (p) => p.school_id === scopedSchoolId
-      );
-      const trainings = Array.from(this.store.trainingSessions.values()).filter(
-        (tr) => tr.school_id === scopedSchoolId && (!activeSeason || tr.season_id === activeSeason.id)
-      );
-      const completedTrainings = trainings.filter((tr) => tr.status === TrainingStatus.COMPLETED);
-      const attendanceRecords = Array.from(this.store.attendanceRecords.values()).filter(
-        (a) => a.school_id === scopedSchoolId && (!activeSeason || a.season_id === activeSeason.id)
-      );
-      const presentCount = attendanceRecords.filter(
-        (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
-      ).length;
-      const attendanceRate =
-        attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
-
-      const evaluations = Array.from(this.store.playerEvaluations.values()).filter(
-        (ev) => ev.school_id === scopedSchoolId && (!activeSeason || ev.season_id === activeSeason.id)
-      );
-      const activePlans = Array.from(this.store.developmentPlans.values()).filter(
-        (dp) =>
-          dp.school_id === scopedSchoolId &&
-          dp.status === DevelopmentPlanStatus.ACTIVE &&
-          (!activeSeason || dp.season_id === activeSeason.id)
-      );
-      const matches = Array.from(this.store.matches.values()).filter(
-        (m) => m.school_id === scopedSchoolId && (!activeSeason || m.season_id === activeSeason.id)
-      );
-      const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
-
-      return {
-        role: user.role,
-        school_name: school.name,
-        school_short_name: school.short_name,
-        school_logo: school.logo,
-        coach_count: coaches.length,
-        category_count: categories.length,
-        player_count: players.length,
-        training_count: trainings.length,
-        completed_training_count: completedTrainings.length,
-        attendance_rate: attendanceRate,
-        match_count: matches.length,
-        completed_match_count: completedMatches.length,
-        evaluation_count: evaluations.length,
-        active_development_plans_count: activePlans.length,
-        active_season_name: activeSeason?.name ?? null,
-      };
-    }
-
-    // HEAD_COACH & ASSISTANT_COACH
-    const assignedCatIds = this.store.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId);
-    const assignedCategories = Array.from(this.store.categories.values())
-      .filter((c) => c.school_id === scopedSchoolId && assignedCatIds.has(c.id))
-      .map((c) => this.store.getCategoryWithDetails(c));
-
-    const playerCount = Array.from(this.store.players.values()).filter(
-      (p) => p.school_id === scopedSchoolId && assignedCatIds.has(p.category_id)
-    ).length;
-
-    const trainings = Array.from(this.store.trainingSessions.values()).filter(
-      (tr) => tr.school_id === scopedSchoolId && assignedCatIds.has(tr.category_id)
-    );
-    const completedTrainings = trainings.filter((tr) => tr.status === TrainingStatus.COMPLETED);
-    const attendanceRecords = Array.from(this.store.attendanceRecords.values()).filter(
-      (a) => a.school_id === scopedSchoolId && assignedCatIds.has(a.category_id)
-    );
-    const presentCount = attendanceRecords.filter(
-      (a) => a.status === AttendanceStatus.PRESENT || a.status === AttendanceStatus.LATE
-    ).length;
-    const attendanceRate =
-      attendanceRecords.length > 0 ? Math.round((presentCount / attendanceRecords.length) * 100) : null;
-
-    const assignedPlayerIds = new Set(
-      Array.from(this.store.players.values())
-        .filter((p) => p.school_id === scopedSchoolId && assignedCatIds.has(p.category_id))
-        .map((p) => p.id)
-    );
-
-    const evaluations = Array.from(this.store.playerEvaluations.values()).filter(
-      (ev) => ev.school_id === scopedSchoolId && assignedCatIds.has(ev.category_id)
-    );
-    const activePlans = Array.from(this.store.developmentPlans.values()).filter(
-      (dp) =>
-        dp.school_id === scopedSchoolId &&
-        dp.status === DevelopmentPlanStatus.ACTIVE &&
-        assignedPlayerIds.has(dp.player_id)
-    );
-    const matches = Array.from(this.store.matches.values()).filter(
-      (m) => m.school_id === scopedSchoolId && assignedCatIds.has(m.category_id)
-    );
-    const completedMatches = matches.filter((m) => m.status === MatchStatus.COMPLETED);
-
-    return {
-      role: user.role,
-      school_name: school.name,
-      school_short_name: school.short_name,
-      school_logo: school.logo,
-      category_count: assignedCategories.length,
-      player_count: playerCount,
-      training_count: trainings.length,
-      completed_training_count: completedTrainings.length,
-      attendance_rate: attendanceRate,
-      match_count: matches.length,
-      completed_match_count: completedMatches.length,
-      evaluation_count: evaluations.length,
-      active_development_plans_count: activePlans.length,
-      active_season_name: activeSeason?.name ?? null,
-      assigned_categories: assignedCategories,
-    };
+    return legacyStaffDashboard(this, user, scopedSchoolId, filters);
   }
 
   public async hasSchool(schoolId: string): Promise<boolean> {
@@ -1598,21 +1486,84 @@ export class InMemoryRepository implements AcademyRepository {
   }
 
   public async getAnalyticsOverview(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsOverview> {
+    return buildAnalyticsOverview(schoolId, scope, await this.getAnalyticsData(schoolId, scope));
+  }
+
+  public async getAnalyticsData(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsData> {
     const store = this.store;
+    const categories = analyticsCategories([...store.categories.values()], schoolId, scope);
+    const categorySeasons = new Map(categories.map((item) => [item.id, item.season_id]));
     const childId = scope.parentReport ? scope.playerId : undefined;
-    const records = <T extends { player_id: string }>(values: Iterable<T>) => [...values]
-      .filter((item) => !childId || item.player_id === childId);
-    return buildAnalyticsOverview(schoolId, scope, {
-      seasons: [...store.seasons.values()], categories: [...store.categories.values()],
-      players: [...store.players.values()].filter((item) => !childId || item.id === childId),
-      history: records(store.playerHistory.values()), trainings: [...store.trainingSessions.values()],
-      attendance: records(store.attendanceRecords.values()),
-      matches: [...store.matches.values()], appearances: records(store.matchAppearances.values()),
-      evaluations: records(store.playerEvaluations.values()), plans: childId ? [] : [...store.developmentPlans.values()],
-      tournaments: [...this.tournaments.values()].map((item) => childId ? { ...item, player_ids: item.player_ids.filter((id) => id === childId) } : item),
-      semesters: [...store.semesters.values()], baselines: records(store.semesterBaselines.values()),
-      periodic: records(store.periodicAssessments.values()), rules: [...this.scoringRules.values()], discipline: records(this.eventDiscipline.values()),
-    });
+    const facts = <T extends { school_id: string; category_id: string; season_id: string }>(values: Iterable<T>) =>
+      [...values].filter((item) => item.school_id === schoolId && categorySeasons.get(item.category_id) === item.season_id);
+    const records = <T extends { school_id: string; category_id: string; season_id: string; player_id: string }>(values: Iterable<T>) =>
+      facts(values).filter((item) => !childId || item.player_id === childId);
+    const history = records(store.playerHistory.values());
+    const attendance = records(store.attendanceRecords.values());
+    const appearances = records(store.matchAppearances.values());
+    const evaluations = records(store.playerEvaluations.values());
+    const plans = childId ? [] : records(store.developmentPlans.values());
+    const baselines = records(store.semesterBaselines.values());
+    const periodic = records(store.periodicAssessments.values());
+    const discipline = records(this.eventDiscipline.values());
+    const playerIds = new Set([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
+      .flatMap((items) => items.map((item) => item.player_id)));
+    return {
+      seasons: [...store.seasons.values()].filter((item) => item.school_id === schoolId), categories,
+      players: [...store.players.values()].filter((item) => item.school_id === schoolId &&
+        (childId ? item.id === childId : categorySeasons.has(item.category_id) || playerIds.has(item.id))),
+      history, trainings: facts(store.trainingSessions.values()), attendance,
+      matches: facts(store.matches.values()), appearances, evaluations, plans,
+      tournaments: facts(this.tournaments.values()).map((item) => childId ? { ...item, player_ids: item.player_ids.filter((id) => id === childId) } : item),
+      semesters: [...store.semesters.values()].filter((item) => item.school_id === schoolId),
+      baselines, periodic, rules: [...this.scoringRules.values()].filter((item) => item.school_id === schoolId), discipline,
+    };
+  }
+
+  public async getDashboardCategories(schoolId: string, assignments: Set<string> | null) {
+    return analyticsCategories([...this.store.categories.values()], schoolId, { assignedCatIds: assignments });
+  }
+
+  public async countDashboardCoaches(schoolId: string, categoryIds: Set<string>, assignedOnly: boolean) {
+    const users = new Set([...this.store.coachAssignments.values()].filter((item) =>
+      item.school_id === schoolId && categoryIds.has(item.category_id)).map((item) => item.user_id));
+    return [...this.store.users.values()].filter((item) => item.school_id === schoolId && item.active &&
+      (item.role === UserRole.HEAD_COACH || item.role === UserRole.ASSISTANT_COACH) &&
+      (!assignedOnly || users.has(item.id))).length;
+  }
+
+  public async getDashboardGlobal(from: string, to: string): Promise<DashboardGlobal> {
+    const schools = [...this.store.schools.values()];
+    const users = [...this.store.users.values()];
+    const activeSchools = schools.filter((item) => item.active).length;
+    const activeUsers = users.filter((item) => item.active).length;
+    const byRole: DashboardGlobal['users']['byRole'] = {};
+    for (const item of users) byRole[item.role] = (byRole[item.role] ?? 0) + 1;
+    const inRange = (date: string) => date >= from && date <= to;
+    const registered = (date: string) => inRange(getTodayInZagreb(new Date(date)));
+    return {
+      schools: { total: schools.length, active: activeSchools, inactive: schools.length - activeSchools,
+        registered: schools.filter((item) => registered(item.created_at)).length },
+      users: { active: activeUsers, inactive: users.length - activeUsers, byRole,
+        registered: users.filter((item) => registered(item.created_at)).length },
+      activePlayers: [...this.store.players.values()].filter((item) => item.status === 'active').length,
+      activeCoaches: users.filter((item) => item.active && (item.role === UserRole.HEAD_COACH || item.role === UserRole.ASSISTANT_COACH)).length,
+      categories: this.store.categories.size,
+      completedTrainings: [...this.store.trainingSessions.values()].filter((item) => item.status === TrainingStatus.COMPLETED && inRange(item.session_date)).length,
+      completedMatches: [...this.store.matches.values()].filter((item) => item.status === MatchStatus.COMPLETED && inRange(item.match_date)).length,
+    };
+  }
+
+  public async getDashboardOperations(schoolId: string, categories: Category[], _today: string, through: string): Promise<DashboardOperationsData> {
+    const data = await this.getAnalyticsData(schoolId, { assignedCatIds: new Set(categories.map((item) => item.id)) });
+    return { ...data, trainings: data.trainings.filter((item) => item.session_date <= through),
+      matches: data.matches.filter((item) => item.match_date <= through),
+      tournaments: data.tournaments.filter((item) => item.start_date <= through),
+      frequencies: new Map(categories.flatMap((item) => {
+        const frequency = this.store.evaluationFrequencies.get(schoolId + ':' + item.id);
+        return frequency ? [[item.id, frequency] as const] : [];
+      })),
+    };
   }
 
   public async getParentChildrenProfiles(

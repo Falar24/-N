@@ -15,7 +15,7 @@ import {
 } from '../shared/types.ts';
 import { rulesForEvent } from './scoring.ts';
 
-interface AnalyticsData {
+export interface AnalyticsData {
   seasons: Season[];
   categories: Category[];
   players: Player[];
@@ -26,7 +26,7 @@ interface AnalyticsData {
   appearances: MatchAppearance[];
   evaluations: PlayerEvaluation[];
   plans: DevelopmentPlan[];
-  tournaments: (ScopedFact & Pick<Tournament, 'id' | 'start_date' | 'end_date' | 'status' | 'placement' | 'player_ids' | 'name'>)[];
+  tournaments: Tournament[];
   semesters: SeasonSemester[];
   baselines: SemesterBaseline[];
   periodic: PeriodicAssessment[];
@@ -57,7 +57,7 @@ export function analyticsCategories(categories: Category[], schoolId: string, sc
     (!scope.categoryId || category.id === scope.categoryId));
 }
 
-function attendanceStatus(record?: AttendanceRecord, discipline?: EventDiscipline) {
+export function attendanceStatus(record?: Pick<AttendanceRecord, 'status'>, discipline?: Pick<EventDiscipline, 'status'>) {
   switch (discipline?.status) {
     case 'on_time': return 'present';
     case 'late_excused':
