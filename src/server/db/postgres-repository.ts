@@ -1,3 +1,4 @@
+import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import type { AnalyticsData } from '../analytics.ts';
@@ -2213,6 +2214,21 @@ export class PostgresRepository implements AcademyRepository {
     return (res.rowCount ?? 0) > 0;
   }
 
+  public async getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership> {
+    const result = await this.pool.query(
+      `WITH members AS (
+         SELECT school_id, category_id, season_id, player_id, valid_from, valid_to
+         FROM public.player_category_history
+         WHERE school_id = $1 AND category_id = $2 AND season_id = $3
+       )
+       SELECT ARRAY(SELECT row_to_json(h) FROM members h) AS history,
+              ARRAY(SELECT row_to_json(p) FROM (
+                SELECT id, category_id, joined_date, status FROM public.players
+                WHERE school_id = $1 AND (category_id = $2 OR id IN (SELECT player_id FROM members))
+              ) p) AS players`, [training.school_id, training.category_id, training.season_id]);
+    return result.rows[0] as AttendanceMembership;
+  }
+
   public async getTrainingAttendance(
     trainingId: string
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
@@ -3371,7 +3387,7 @@ export class PostgresRepository implements AcademyRepository {
           ON season.id = c.season_id AND season.school_id = c.school_id
         WHERE c.school_id = $1 AND c.id = ANY($2::uuid[]) AND season.end_date >= $3::date
       ), training AS (
-        SELECT t.id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status
+        SELECT t.id, t.school_id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status
         FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date AND (NOT $5::boolean OR t.session_date >= $3::date)
       ), matches AS (
         SELECT m.id, m.category_id, m.season_id, m.opponent, m.match_date, m.kickoff_time, m.location, m.status,
@@ -3382,7 +3398,7 @@ export class PostgresRepository implements AcademyRepository {
         FROM public.tournaments t ${scope('t')} AND t.start_date <= $4::date
       ), membership AS (
         SELECT h.school_id, h.player_id, h.category_id, h.season_id, h.valid_from, h.valid_to
-        FROM public.player_category_history h ${scope('h')} AND h.valid_from <= $4::date
+        FROM public.player_category_history h ${scope('h')}
       ), attendance AS (
         SELECT a.training_session_id, a.player_id, a.category_id, a.season_id, a.status, a.training_rating
         FROM public.attendance_records a

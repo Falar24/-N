@@ -1,3 +1,4 @@
+import { trainingAttendanceCoverage, trainingAttendanceMembers } from './training-attendance-coverage.ts';
 import type { DashboardContext, DashboardEvent, DashboardObligation, ObligationStatus, ObligationType } from '../shared/dashboard.ts';
 import { assessmentPeriods } from '../shared/periodic-evaluation.ts';
 import { addDaysToIsoDate } from '../shared/training-dates.ts';
@@ -59,12 +60,23 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
   for (const item of staleTrainings) {
     add('TRAINING_STATUS', 'INCOMPLETE', item.id, item.title, { ...dashboardContext(item), trainingId: item.id });
   }
-  // Without any persisted outcome, no roster can be confirmed and no player
-  // qualifies for a rating or baseline. Only the recorded sessions need ordering.
+  const attendanceMembersByDate = new Map<string, ReadonlySet<string> | null>();
+  const addAttendance = (item: typeof held[number], observed: ReadonlySet<string>, excluded: ReadonlySet<string>) => {
+    const key = [item.school_id, item.season_id, item.category_id, item.session_date].join(':');
+    if (!attendanceMembersByDate.has(key)) {
+      attendanceMembersByDate.set(key, trainingAttendanceMembers(item, { players: data.players, history: history.get(item.category_id) ?? [] }));
+    }
+    const coverage = trainingAttendanceCoverage(attendanceMembersByDate.get(key) ?? null, observed, excluded);
+    const { expected, recorded } = coverage;
+    if (expected === null || recorded < expected) {
+      add('ATTENDANCE', 'INCOMPLETE', item.id, item.title, { ...dashboardContext(item), trainingId: item.id },
+        expected === null ? { expected: null, completed: recorded, affectedPlayers: null } : counted(expected, recorded));
+    }
+  };
+  const noPlayers = new Set<string>();
   const recordedSessions = held.filter((item) => {
     if (attendance.has(item.id) || discipline.has(item.id)) return true;
-    if (!evaluationOnly) add('ATTENDANCE', 'INCOMPLETE', item.id, item.title,
-      { ...dashboardContext(item), trainingId: item.id }, { expected: null, completed: 0, affectedPlayers: null });
+    if (!evaluationOnly) addAttendance(item, noPlayers, noPlayers);
     return false;
   });
   recordedSessions.sort((a, b) => a.session_date.localeCompare(b.session_date) ||
@@ -82,18 +94,10 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
       participating.set(item.id, present);
     }
     if (evaluationOnly) continue;
-    const memberIds = new Set((history.get(item.category_id) ?? []).filter((row) => sameCategory(row, item) &&
-      row.valid_from <= item.session_date && (!row.valid_to || row.valid_to >= item.session_date) &&
-      players.has(row.player_id) && players.get(row.player_id)!.joined_date <= item.session_date).map((row) => row.player_id));
-    const known = (id: string) => attendanceStatus(records.get(id), outcomes.get(id)) !== 'unknown';
-    const expected = new Set([...memberIds].filter((id) => outcomes.get(id)?.expected ?? records.has(id)));
-    const rosterKnown = memberIds.size > 0 && [...memberIds].every((id) => outcomes.has(id) || known(id)) &&
-      observed.every((id) => memberIds.has(id));
-    const completed = [...expected].filter(known).length;
-    if (!rosterKnown || completed < expected.size || !observed.some(known)) {
-      add('ATTENDANCE', 'INCOMPLETE', item.id, item.title, context, rosterKnown ? counted(expected.size, completed) :
-        { expected: null, completed: observed.filter(known).length, affectedPlayers: null });
-    }
+    const known = new Set([...new Set([...records.keys(), ...outcomes.keys()])]
+      .filter((id) => attendanceStatus(records.get(id), outcomes.get(id)) !== 'unknown'));
+    const excluded = new Set([...outcomes.values()].filter((row) => !row.expected).map((row) => row.player_id));
+    addAttendance(item, known, excluded);
     const details = new Set((trainingDetails.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => row.player_id));
     const rated = present.filter((id) => details.has(id) || records.get(id)?.training_rating != null).length;
     if (rated < present.length) add('TRAINING_RATING', 'INCOMPLETE', item.id, item.title, context, counted(present.length, rated));

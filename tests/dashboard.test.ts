@@ -210,6 +210,13 @@ test('batched PostgreSQL operational projection matches in-memory output and que
     async query(sql: string, values: unknown[]) {
       calls++;
       assert.equal(values[0], schoolId);
+      if (sql.includes('WITH members AS')) {
+        assert.match(sql, /WHERE school_id = \$1 AND category_id = \$2 AND season_id = \$3/);
+        assert.deepEqual(values, [schoolId, category, season]);
+        const fixture = store.trainingSessions.get('train-demo-a-26-u11-1')!;
+        const membership = await memory.getTrainingAttendanceMembership(fixture);
+        return { rows: [{ players: membership.players, history: membership.history.map(replaceSchool) }] };
+      }
       if (sql.includes('WITH scope AS')) {
         const ids = new Set(values[1] as string[]);
         assert.ok(sql.includes('season.id = c.season_id AND season.school_id = c.school_id'));
@@ -244,6 +251,11 @@ test('batched PostgreSQL operational projection matches in-memory output and que
       assert.equal(calls, 3);
     }
   }
+  const fixture = store.trainingSessions.get('train-demo-a-26-u11-1')!;
+  const membership = await postgres.getTrainingAttendanceMembership(replaceSchool(fixture));
+  const memoryMembership = await memory.getTrainingAttendanceMembership(fixture);
+  assert.deepEqual(membership.history, memoryMembership.history.map(replaceSchool));
+  assert.deepEqual(membership.players, memoryMembership.players);
   const summaryCalls: number[] = [];
   for (const scope of [{ seasonId: season }, { seasonId: season, categoryId: category }]) {
     calls = 0;
@@ -341,5 +353,97 @@ test('dashboard rejects unsupported identifiers and invalid filters; summary agr
   for (const [window, count] of [['today', summary.today.total], ['7', summary.next7Days], ['30', summary.next30Days]] as const) {
     const { body } = await request<DashboardPage<DashboardEvent>>(repo, user, { window, limit: '1' }, 'calendar');
     assert.equal(body.total, count);
+  }
+});
+
+test('attendance and dashboard use the dated roster independently of saved records', async () => {
+  const store = createSeededStore();
+  const repo = new InMemoryRepository(store);
+  const head = store.users.get(coach)!;
+  const password = randomUUID();
+  head.password_hash = hashPassword(password);
+  const template = store.trainingSessions.get('train-demo-a-26-u11-1')!;
+  const training = { ...template, id: 'attendance-coverage-fixture', session_date: '2026-08-01',
+    status: 'completed' as const };
+  store.trainingSessions.set(training.id, training);
+  const membershipTemplate = [...store.playerHistory.values()][0];
+  const playerTemplate = [...store.players.values()].find((item) => item.school_id === school && item.category_id === category)!;
+  const recordTemplate = [...store.attendanceRecords.values()][0];
+
+  for (const [id, player] of store.players) {
+    if (player.school_id === school && player.category_id === category) store.players.delete(id);
+  }
+  for (const [id, entry] of store.playerHistory) {
+    if (entry.school_id === school && entry.category_id === category) store.playerHistory.delete(id);
+  }
+  for (let index = 0; index < 25; index++) {
+    const id = 'roster-' + index;
+    store.players.set(id, { ...playerTemplate, id, joined_date: '2026-07-01',
+      category_id: index === 0 ? otherCategory : category, status: 'active' });
+    store.playerHistory.set(id, { ...membershipTemplate, id, player_id: id, school_id: school,
+      category_id: category, season_id: training.season_id, valid_from: '2026-08-01', valid_to: index === 0 ? '2026-08-02' : null });
+  }
+  store.players.set('late-join', { ...playerTemplate, id: 'late-join', joined_date: '2026-08-02', status: 'active' });
+  store.playerHistory.set('late-join', { ...membershipTemplate, id: 'late-join', player_id: 'late-join',
+    school_id: school, category_id: category, season_id: training.season_id, valid_from: '2026-08-02', valid_to: null });
+  for (const [id, school_id, category_id] of [['foreign', 'school-demo-b', category], ['unassigned', school, otherCategory]]) {
+    store.players.set(id, { ...playerTemplate, id, school_id, category_id, joined_date: '2026-07-01' });
+    store.playerHistory.set(id, { ...membershipTemplate, id, player_id: id, school_id, category_id,
+      season_id: training.season_id, valid_from: '2026-07-01', valid_to: null });
+  }
+
+  const { app } = createApp(repo);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const base = `http://127.0.0.1:${address.port}/api`;
+    const login = await fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: head.email, password }) });
+    const { token } = await login.json();
+    const headers = { Authorization: 'Bearer ' + token };
+    for (const count of [0, 20, 25]) {
+      for (let index = 0; index < count; index++) {
+        const id = 'roster-' + index;
+        store.attendanceRecords.set(id, { ...recordTemplate, id, player_id: id, training_session_id: training.id,
+          school_id: school, category_id: category, season_id: training.season_id, status: 'present', training_rating: 6 });
+      }
+      const result = await fetch(base + '/trainings/' + training.id + '/attendance', { headers });
+      assert.equal(result.status, 200);
+      const body = await result.json();
+      assert.deepEqual(body.coverage, { expected: 25, recorded: count });
+      if (!count) assert.ok(!body.roster.some((item: { player_id: string }) => item.player_id === 'roster-0'));
+      const scoped = { categoryId: category, seasonId: training.season_id };
+      const detail = await request<DashboardPage<DashboardObligation>>(repo, head,
+        { ...scoped, type: 'ATTENDANCE', limit: '100' }, 'obligations');
+      const obligation = detail.body.items.find((item) => item.context.trainingId === training.id);
+      if (count === 25) assert.equal(obligation, undefined);
+      else assert.deepEqual([obligation?.expected, obligation?.completed, obligation?.affectedPlayers], [25, count, 25 - count]);
+      const all = await request<DashboardPage<DashboardObligation>>(repo, head, { ...scoped, status: 'INCOMPLETE' }, 'obligations');
+      assert.equal((await request(repo, head, scoped)).body.operations?.obligations.INCOMPLETE, all.body.total);
+    }
+
+    store.playerHistory.delete('roster-0');
+    const uncertain = await request<DashboardPage<DashboardObligation>>(repo, head,
+      { categoryId: category, type: 'ATTENDANCE' }, 'obligations');
+    assert.deepEqual(uncertain.body.items.find((item) => item.context.trainingId === training.id)?.expected, null);
+    const result = await fetch(base + '/trainings/' + training.id + '/attendance', { headers });
+    assert.deepEqual((await result.json()).coverage, { expected: null, recorded: 25 });
+
+    store.attendanceRecords.delete('roster-0');
+    store.playerHistory.set('roster-0', { ...membershipTemplate, id: 'roster-0', player_id: 'roster-0',
+      school_id: school, category_id: category, season_id: training.season_id, valid_from: '2026-07-01',
+      valid_to: training.session_date });
+    const onTransferDate = await fetch(base + '/trainings/' + training.id + '/attendance', { headers });
+    assert.deepEqual((await onTransferDate.json()).coverage, { expected: 24, recorded: 24 });
+
+    const rejected = await fetch(base + '/trainings/' + training.id + '/attendance', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entries: [{ player_id: 'unassigned', status: 'present' }] }),
+    });
+    assert.equal(rejected.status, 403);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });

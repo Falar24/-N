@@ -11,7 +11,7 @@ export interface DashboardOperationsData {
   categories: AnalyticsData['categories'];
   players: Projection<AnalyticsData['players'], 'id' | 'category_id' | 'joined_date' | 'status'>;
   history: AnalyticsData['history'];
-  trainings: Projection<AnalyticsData['trainings'], ScopeFields | 'id' | 'title' | 'session_date' | 'start_time' | 'end_time' | 'location' | 'status'>;
+  trainings: Projection<AnalyticsData['trainings'], ScopeFields | 'school_id' | 'id' | 'title' | 'session_date' | 'start_time' | 'end_time' | 'location' | 'status'>;
   attendance: Projection<AnalyticsData['attendance'], ScopeFields | 'training_session_id' | 'player_id' | 'status' | 'training_rating'>;
   matches: Projection<AnalyticsData['matches'], ScopeFields | 'id' | 'opponent' | 'match_date' | 'kickoff_time' |
     'location' | 'status' | 'tournament_id' | 'goals_for' | 'goals_against' | 'penalties_for' | 'penalties_against'>;

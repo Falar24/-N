@@ -38,7 +38,7 @@ test('held, future, unfinished and stale scheduled trainings classify conservati
     { ...held, id: 'stale', status: 'scheduled' },
   );
   const initial = result().obligations;
-  assert.equal(initial.find((item) => item.type === 'ATTENDANCE')?.expected, null);
+  assert.equal(initial.find((item) => item.type === 'ATTENDANCE')?.expected, 2);
   assert.deepEqual(initial.filter((item) => 'trainingId' in item.context).map((item) => [item.type, item.status, item.context.trainingId]),
     [['ATTENDANCE', 'INCOMPLETE', 'held'], ['TRAINING_STATUS', 'INCOMPLETE', 'stale']]);
   const discipline = { ...scope, event_type: 'training' as const, event_id: 'held', expected: true };

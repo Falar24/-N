@@ -1,3 +1,5 @@
+import type { TrainingSession, AttendanceRosterItem } from '../../shared/types.ts';
+import { attendanceCoverageForRecords } from '../training-attendance-coverage.ts';
 import { advancedDashboard, dashboardCoach } from '../dashboard.ts';
 import { buildParentReport, listReportChildren, parentReportScope } from '../parent-reports.ts';
 import { buildGeneratedReport, generatedReportCsv, parseReportConfiguration, reportMetadata } from '../report-generator.ts';
@@ -1549,6 +1551,14 @@ export function createApiRouter(
     })
   );
 
+  async function attendanceCoverage(training: TrainingSession, roster: AttendanceRosterItem[]) {
+    const [membership, discipline] = await Promise.all([
+      repo.getTrainingAttendanceMembership(training),
+      repo.listEventDiscipline(training.school_id, { eventId: training.id }),
+    ]);
+    return attendanceCoverageForRecords(training, membership, roster.flatMap(({ record }) => record ? [record] : []), discipline);
+  }
+
   router.get(
     '/trainings/:id/attendance',
     auth,
@@ -1562,8 +1572,11 @@ export function createApiRouter(
 
       const data = await repo.getTrainingAttendance(training.id);
       if (!data) return res.sendStatus(404);
-      const suggestions = await trainingRatingSuggestions(repo, training, data.roster.map((item) => item.player_id));
-      return res.json({ ...data, ...suggestions });
+      const [suggestions, coverage] = await Promise.all([
+        trainingRatingSuggestions(repo, training, data.roster.map((item) => item.player_id)),
+        attendanceCoverage(training, data.roster),
+      ]);
+      return res.json({ ...data, ...suggestions, coverage });
 
     })
   );
@@ -1678,7 +1691,9 @@ export function createApiRouter(
         mark_completed: mark_completed === true,
       });
 
-      return res.json(result);
+      if (!result) return res.sendStatus(404);
+      const coverage = await attendanceCoverage(training, result.roster);
+      return res.json({ ...result, coverage });
     })
   );
 

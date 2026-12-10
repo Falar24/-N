@@ -1,3 +1,4 @@
+import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import type { AnalyticsData } from '../analytics.ts';
 import type { DashboardOperationsData } from '../dashboard-operations-data.ts';
@@ -470,6 +471,7 @@ export interface AcademyRepository {
   createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails>;
   updateTraining(trainingId: string, patch: UpdateTrainingInput): Promise<TrainingSessionWithDetails | null>;
   deleteTraining(trainingId: string): Promise<boolean>;
+  getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership>;
   getTrainingAttendance(
     trainingId: string
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null>;
