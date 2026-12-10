@@ -64,3 +64,11 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Faza 3/5. Profesionalni A4 u portretnoj i pejzažnoj orijentaciji, autorizirani preglednički PDF/ispis i strukturirani CSV cijelog dokumenta ili pojedine tablice.
 - [x] Faza 4/5. Zasebno izvješće o razvoju djeteta za roditelje i ovlašteno osoblje, uz zajedničku sigurnosnu projekciju te A4 ispis, PDF i CSV.
 - [x] Faza 5/5. Poslužiteljski Excel .xlsx za svih 13 predložaka i pojedinačne vidljive tablice, uz ponovnu provjeru ovlasti i revizije.
+
+## Napredna nadzorna ploča
+
+- [x] Faza 1/4. Poslužiteljski opseg škole, sezone i kategorije, povijesna autorizacija prema zapisu, agregati po ulozi te zajednički izračuni s Analitikom. Postojeći Dashboard zadržava polja potrebna sučelju.
+- [x] Faza 2/4. Tipizirani početni odgovor, zajednički kalendar, straničene operativne obveze i minimalan navigacijski kontekst. Podatkovni sloj koristi postojeću shemu.
+- [x] Faza 3/4. Responzivni prikazi za osoblje, vremenski filtri, straničeni kalendar i obveze, kontekstualne akcije i osvježavanje pri povratku na Dashboard.
+- [x] Faza 4/4. Moduli se učitavaju na zahtjev, kalendar i sažetak obrađuju uži skup podataka, a završna provjera pokriva ovlasti, respondiranje na pogreške, funkcionalne scenarije i regresije.
+- [ ] Vlasnički pregled i odobrenje za Pull Request. Stvarna PostgreSQL latencija i RLS ostaju za zasebnu provjeru u odobrenom okruženju. [Izvješće i mjerenja faze 4](docs/dashboard-phase4.md)

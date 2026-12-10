@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Calendar, Clock, MapPin, Search } from 'lucide-react';
 import {
@@ -12,21 +14,24 @@ import {
   formatWeekdayName,
 } from '../../shared/training-dates.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest } from '../lib/api.ts';
+import { ApiError, apiRequest } from '../lib/api.ts';
 import { TrainingDetailPanel } from './TrainingDetailPanel.tsx';
 
 interface AttendanceViewProps {
+  context?: NavigationContext;
   selectedTrainingId: string | null;
   onSelectTraining: (trainingId: string | null) => void;
 }
 
-export function AttendanceView({ selectedTrainingId, onSelectTraining }: AttendanceViewProps) {
+export function AttendanceView({ selectedTrainingId, onSelectTraining, context }: AttendanceViewProps) {
   const { token, user, clearSession, t, language } = useAuth();
   const isSuperadmin = user?.role === UserRole.SUPERADMIN;
 
   const [schools, setSchools] = useState<School[]>([]);
   const [schoolFilter, setSchoolFilter] = useState<string>(user?.school_id ?? '');
   const [trainings, setTrainings] = useState<TrainingSessionWithDetails[]>([]);
+  const [scope, setScope] = useState({ categoryId: context?.categoryId, seasonId: context?.seasonId });
+  const [scopeUnavailable, setScopeUnavailable] = useState(false);
   const [search, setSearch] = useState('');
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,10 +67,13 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
     if (isSuperadmin && !schoolFilter) return;
     setLoadingList(true);
     setError(null);
+    setScopeUnavailable(false);
     try {
       const params = new URLSearchParams();
       if (isSuperadmin && schoolFilter) params.set('schoolId', schoolFilter);
       params.set('sortDir', 'desc');
+      if (scope.categoryId) params.set('categoryId', scope.categoryId);
+      if (scope.seasonId) params.set('seasonId', scope.seasonId);
       const res = await apiRequest<{ trainings: TrainingSessionWithDetails[] }>(
         `/api/trainings?${params.toString()}`,
         {
@@ -76,15 +84,18 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
       const selectable = res.trainings.filter((tr) => tr.status !== TrainingStatus.CANCELLED);
       setTrainings(selectable);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
+      setTrainings([]);
+      if ((scope.categoryId || scope.seasonId) && err instanceof ApiError && [403, 404].includes(err.status)) {
+        setScopeUnavailable(true);
+      } else setError(err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
       setLoadingList(false);
     }
-  }, [isSuperadmin, schoolFilter, token, clearSession, t.common.errorGeneric]);
+  }, [isSuperadmin, schoolFilter, token, clearSession, t.common.errorGeneric, scope.categoryId, scope.seasonId]);
 
   useEffect(() => {
-    loadTrainings();
-  }, [loadTrainings]);
+    if (!selectedTrainingId) loadTrainings();
+  }, [loadTrainings, selectedTrainingId]);
 
   const filteredTrainings = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -128,12 +139,11 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
         </div>
 
         <TrainingDetailPanel
+          key={selectedTrainingId}
           trainingId={selectedTrainingId}
+          linkedScope={context?.trainingId === selectedTrainingId ? context : undefined}
           backLabel={t.attendance.changeTraining}
           onBack={() => onSelectTraining(null)}
-          onTrainingUpdated={() => {
-            loadTrainings();
-          }}
         />
       </div>
     );
@@ -141,6 +151,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining }: Attenda
 
   return (
     <div className="space-y-5">
+      {scopeUnavailable && <DashboardContextNotice onClear={() => setScope({ categoryId: undefined, seasonId: undefined })} />}
       <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900">{t.attendance.title}</h2>

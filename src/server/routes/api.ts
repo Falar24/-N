@@ -1,3 +1,4 @@
+import { advancedDashboard, dashboardCoach } from '../dashboard.ts';
 import { buildParentReport, listReportChildren, parentReportScope } from '../parent-reports.ts';
 import { buildGeneratedReport, generatedReportCsv, parseReportConfiguration, reportMetadata } from '../report-generator.ts';
 import { buildReportDocument, reportCsv } from '../reports.ts';
@@ -297,19 +298,49 @@ export function createApiRouter(
   // ---------------------------------------------------------------------------
   // 2. DASHBOARD SUMMARY (ROLE-BASED)
   // ---------------------------------------------------------------------------
+  router.use('/dashboard', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
   router.get(
     '/dashboard',
     auth,
     asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
       const user = req.auth!.user;
-      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const { schoolId, seasonId, categoryId } = req.query;
+      if (Object.keys(req.query).some((key) => !['schoolId', 'seasonId', 'categoryId'].includes(key)) ||
+        [schoolId, seasonId, categoryId].some((value) => value !== undefined && !isNonEmptyString(value))) {
+        return res.status(400).json({ error: 'Invalid dashboard scope' });
+      }
+      if ((seasonId !== undefined || categoryId !== undefined) &&
+        (user.role === UserRole.PARENT || user.role === UserRole.SUPERADMIN)) {
+        return res.status(403).json({ error: 'Dashboard scope is not authorized' });
+      }
+      const requestedSchoolId = typeof schoolId === 'string' ? schoolId : undefined;
       const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
       if (!scopedSchoolId) return;
 
+      if (seasonId !== undefined || categoryId !== undefined) {
+        const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
+        const selectedSeason = isNonEmptyString(seasonId) ? seasonId : category?.season_id;
+        const season = selectedSeason ? await repo.getSeasonById(selectedSeason) : null;
+        const assignments = category && dashboardCoach(user.role) ? await repo.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId) : null;
+        if ((categoryId && (!category || category.school_id !== scopedSchoolId || category.season_id !== selectedSeason ||
+          (assignments && !assignments.has(category.id)))) || (selectedSeason && season?.school_id !== scopedSchoolId)) {
+          return res.status(403).json({ error: 'Dashboard scope is not authorized' });
+        }
+        return res.json(await repo.getDashboardSummary(user, scopedSchoolId, { seasonId: selectedSeason, categoryId: category?.id }));
+      }
       const summary = await repo.getDashboardSummary(user, scopedSchoolId);
       return res.json(summary);
     })
   );
+
+  for (const [suffix, mode] of [['', 'summary'], ['/calendar', 'calendar'], ['/obligations', 'obligations']] as const) {
+    router.get('/dashboard/advanced' + suffix, auth,
+      asyncHandler<AuthenticatedRequest>((req, res) => advancedDashboard(repo, req, res, mode)));
+  }
 
   // ---------------------------------------------------------------------------
   // 3. SCHOOLS (SUPERADMIN PLATFORM + SCHOOL_ADMIN OWN SCHOOL)
@@ -1696,7 +1727,10 @@ export function createApiRouter(
         if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
       }
 
-      const plans = await repo.listPlayerDevelopmentPlans(player.id, player.school_id);
+      const caller = req.auth!.user;
+      const plans = dashboardCoach(caller.role) ? await repo.listDevelopmentPlans(player.school_id, {
+        assignedCatIds: await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id), playerId: player.id,
+      }) : await repo.listPlayerDevelopmentPlans(player.id, player.school_id);
       return res.json({ plans });
     })
   );
@@ -2014,9 +2048,12 @@ export function createApiRouter(
       const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
       const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
 
+      if (seasonIdFilter && (await repo.getSeasonById(seasonIdFilter))?.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Season is not authorized' });
+      }
       if (categoryIdFilter) {
         const cat = await repo.getCategoryById(categoryIdFilter);
-        if (!cat || cat.school_id !== scopedSchoolId) {
+        if (!cat || cat.school_id !== scopedSchoolId || (seasonIdFilter && cat.season_id !== seasonIdFilter)) {
           return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
         }
         if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
@@ -2120,9 +2157,13 @@ export function createApiRouter(
       }
       if (!assertResourceBelongsToTenant(req, res, plan.school_id)) return;
 
-      const player = await repo.getPlayerById(plan.player_id);
-      const effectiveCategoryId = player?.category_id ?? plan.category_id;
-      if (!(await assertCoachCategoryAccess(repo, req, res, effectiveCategoryId))) return;
+      if (dashboardCoach(req.auth!.user.role)) {
+        const assignments = await repo.getAssignedCategoryIdsForCoach(req.auth!.user.id, plan.school_id);
+        const player = await repo.getPlayerById(plan.player_id);
+        if (!assignments.has(plan.category_id) || (player && !assignments.has(player.category_id))) {
+          return res.status(403).json({ error: 'Forbidden: Development plan is not editable in this scope' });
+        }
+      }
 
       const {
         title,

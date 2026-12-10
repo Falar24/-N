@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { abilityMean, assessmentKinds, defaultBaselineRatings, evaluationFrequencies, type AssessmentKind, type AssessmentPeriod, type AssessmentRosterRow, type AssessmentWorkspace, type EvaluationFrequency } from '../../shared/periodic-evaluation.ts';
 import { abilityFields } from '../../shared/scoring.ts';
@@ -16,31 +18,37 @@ function categoryLabel(category: CategoryWithDetails) {
   return `${category.name} · ${category.season_name}`;
 }
 
-export function PeriodicEvaluationPanel({ categories, onClose }: { categories: CategoryWithDetails[]; onClose: () => void }) {
+export function PeriodicEvaluationPanel({ categories, onClose, context }: { categories: CategoryWithDetails[]; context?: NavigationContext; onClose: () => void }) {
   const { t } = useAuth();
-  const [categoryId, setCategoryId] = useState(categories[0]?.id ?? '');
+  const [categoryId, setCategoryId] = useState(context?.categoryId ?? '');
+  const selected = categories.find((item) => item.id === categoryId && (categoryId !== context?.categoryId ||
+    !context?.seasonId || item.season_id === context.seasonId)) ?? (!categoryId
+    ? categories.find((item) => item.season_id === context?.seasonId) ?? categories[0] : undefined);
+  const selectedId = selected?.id ?? '';
   return <section className={semesterPanel}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-bold">{t.periodic.title}</h3>
       <button type="button" className={eventButton} onClick={onClose}>{t.common.cancel}</button>
     </div>
     <label className="block text-sm">{t.matches.category}
-      <select className={eventInput} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-        {!categories.length && <option value="">—</option>}
+      <select className={eventInput} value={selectedId} onChange={(e) => setCategoryId(e.target.value)}>
+        {!selectedId && <option value="">—</option>}
         {categories.map((category) => <option key={category.id} value={category.id}>{categoryLabel(category)}</option>)}
       </select>
     </label>
-    {categoryId && <CategoryAssessment key={categoryId} categoryId={categoryId} />}
+    {categoryId && !selected && categories.length > 0 && <DashboardContextNotice onClear={() => setCategoryId('')} />}
+    {selectedId && <CategoryAssessment key={selectedId} categoryId={selectedId}
+      context={selectedId === context?.categoryId ? context : context && { intent: context.intent, semester: context.semester }} />}
   </section>;
 }
 
-function CategoryAssessment({ categoryId }: { categoryId: string }) {
+function CategoryAssessment({ categoryId, context }: { categoryId: string; context?: NavigationContext }) {
   const { t, token, clearSession, language } = useAuth();
   const labels = t.periodic;
   const [data, setData] = useState<AssessmentWorkspace | null>(null);
-  const [kind, setKind] = useState<AssessmentKind>('periodic');
-  const [semesterKind, setSemesterKind] = useState<SemesterKind | ''>('');
-  const [requested, setRequested] = useState<AssessmentPeriod | null>(null);
+  const [kind, setKind] = useState<AssessmentKind>(context?.intent === 'final' ? 'final' : 'periodic');
+  const [semesterKind, setSemesterKind] = useState<SemesterKind | ''>(context?.semester ?? '');
+  const [requested, setRequested] = useState<AssessmentPeriod | null>(context?.period ?? null);
   const [custom, setCustom] = useState<AssessmentPeriod | null>(null);
   const [date, setDate] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});

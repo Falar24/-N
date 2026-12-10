@@ -1,3 +1,6 @@
+import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
+import type { AnalyticsData } from '../analytics.ts';
+import type { DashboardOperationsData } from '../dashboard-operations-data.ts';
 import type { AnalyticsScope } from '../../shared/analytics.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
@@ -379,7 +382,12 @@ export interface AcademyRepository {
   getLinkedPlayerIdsForParent(parentUserId: string, schoolId: string): Promise<Set<string>>;
 
   // Dashboard
-  getDashboardSummary(user: User, scopedSchoolId: string): Promise<DashboardSummary>;
+  getDashboardCategories(schoolId: string, assignments: Set<string> | null): Promise<Category[]>;
+  getDashboardGlobal(from: string, to: string): Promise<DashboardGlobal>;
+  countDashboardCoaches(schoolId: string, categoryIds: Set<string>, assignedOnly: boolean): Promise<number>;
+  getAnalyticsData(schoolId: string, scope: AnalyticsScope): Promise<AnalyticsData>;
+  getDashboardOperations(schoolId: string, categories: Category[], today: string, through: string, calendarOnly?: boolean): Promise<DashboardOperationsData>;
+  getDashboardSummary(user: User, scopedSchoolId: string, filters?: DashboardScopeQuery): Promise<DashboardSummary>;
 
   // Schools
   hasSchool(schoolId: string): Promise<boolean>;

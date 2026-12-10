@@ -1,3 +1,4 @@
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { TrainingEvaluationEditor } from './TrainingEvaluationEditor.tsx';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
 import { isSportsRating } from '../../shared/scoring.ts';
@@ -30,7 +31,7 @@ import {
   formatWeekdayName,
 } from '../../shared/training-dates.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest } from '../lib/api.ts';
+import { ApiError, apiRequest } from '../lib/api.ts';
 
 interface DraftAttendanceEntry {
   status: AttendanceStatus | null;
@@ -47,6 +48,8 @@ interface TrainingDetailPanelProps {
   onTrainingUpdated?: (training: TrainingSessionWithDetails) => void;
   onDeleted?: (trainingId: string) => void;
   refreshKey?: number;
+  initialScoringTab?: 'evaluations';
+  linkedScope?: NavigationContext;
 }
 
 export function TrainingDetailPanel({
@@ -56,7 +59,7 @@ export function TrainingDetailPanel({
   onEditTraining,
   onTrainingUpdated,
   onDeleted,
-  refreshKey = 0,
+  refreshKey = 0, initialScoringTab, linkedScope,
 }: TrainingDetailPanelProps) {
   const { token, user, clearSession, t, language } = useAuth();
 
@@ -68,7 +71,7 @@ export function TrainingDetailPanel({
   const canRecord =
     canMutateTrainings || user?.role === UserRole.ASSISTANT_COACH;
 
-  const [scoringTab, setScoringTab] = useState<'discipline' | 'evaluations' | null>(null);
+  const [scoringTab, setScoringTab] = useState<'discipline' | 'evaluations' | null>(initialScoringTab ?? null);
   const [training, setTraining] = useState<TrainingSessionWithDetails | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, TrainingRatingSuggestion>>({});
   const [classifiedAbsent, setClassifiedAbsent] = useState<string[]>([]);
@@ -106,10 +109,15 @@ export function TrainingDetailPanel({
         suggestions: Record<string, TrainingRatingSuggestion>;
         classifiedAbsent: string[];
 
-      }>(`/api/trainings/${trainingId}/attendance`, {
+      }>(`/api/trainings/${encodeURIComponent(trainingId)}/attendance`, {
         token,
         onUnauthorized: clearSession,
       });
+      if ((linkedScope?.categoryId && res.training.category_id !== linkedScope.categoryId) ||
+        (linkedScope?.seasonId && res.training.season_id !== linkedScope.seasonId)) {
+        throw new Error(language === 'hr' ? 'Povezani trening više nije dostupan u odabranom opsegu.' :
+          'The linked training is no longer available in the selected scope.');
+      }
       setSuggestions(res.suggestions ?? {});
       setClassifiedAbsent(res.classifiedAbsent ?? []);
       setQuickSelection([]);
@@ -117,11 +125,15 @@ export function TrainingDetailPanel({
       setRoster(res.roster);
       hydrateDrafts(res.roster);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
+      setTraining(null);
+      setRoster([]);
+      setError(linkedScope && err instanceof ApiError && (err.status === 403 || err.status === 404)
+        ? (language === 'hr' ? 'Povezani trening više nije dostupan.' : 'The linked training is no longer available.')
+        : err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
       setLoading(false);
     }
-  }, [trainingId, token, clearSession, t.common.errorGeneric]);
+  }, [trainingId, token, clearSession, t.common.errorGeneric, linkedScope, language]);
 
   useEffect(() => {
     loadDetails();
@@ -131,7 +143,7 @@ export function TrainingDetailPanel({
     setScoringTab(null);
     try {
       const result = await apiRequest<{ suggestions: Record<string, TrainingRatingSuggestion>; classifiedAbsent: string[] }>(
-        `/api/trainings/${trainingId}/attendance`, { token, onUnauthorized: clearSession },
+        `/api/trainings/${encodeURIComponent(trainingId)}/attendance`, { token, onUnauthorized: clearSession },
       );
       setSuggestions(result.suggestions);
       setClassifiedAbsent(result.classifiedAbsent);

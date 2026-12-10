@@ -9,8 +9,9 @@ export const eventInput = 'min-h-[44px] w-full min-w-0 rounded-lg border border-
 export const eventButton = 'min-h-[44px] rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 disabled:opacity-50';
 const panel = 'space-y-4 rounded-xl border border-slate-200 bg-white p-4';
 
-export function TournamentForm({ tournament, categories, players, onSaved, onClose }: {
+export function TournamentForm({ tournament, categories, players, onSaved, onClose, preferredCategoryId }: {
   tournament?: Tournament;
+  preferredCategoryId?: string;
   categories: CategoryWithDetails[];
   players: PlayerWithDetails[];
   onSaved: (tournament: Tournament) => void;
@@ -22,7 +23,7 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
   const [form, setForm] = useState({
     name: tournament?.name ?? '', organizer: tournament?.organizer ?? '', location: tournament?.location ?? '',
     start_date: tournament?.start_date ?? today, end_date: tournament?.end_date ?? today,
-    category_id: tournament?.category_id ?? categories[0]?.id ?? '',
+    category_id: tournament?.category_id ?? categories.find((item) => item.id === preferredCategoryId)?.id ?? categories[0]?.id ?? '',
     participant_count: tournament?.participant_count ?? 1, duration_minutes: tournament?.duration_minutes ?? 20,
     placement: tournament?.placement ?? '', status: tournament?.status ?? 'scheduled',
     notes: tournament?.notes ?? '', player_ids: tournament?.player_ids ?? [],

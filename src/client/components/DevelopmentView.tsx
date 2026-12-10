@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Calendar, Edit2, Plus, X } from 'lucide-react';
 import {
@@ -13,7 +15,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { DevelopmentEvaluations } from './DevelopmentEvaluations.tsx';
 
-export function DevelopmentView() {
+export function DevelopmentView({ context }: { context?: NavigationContext } = {}) {
   const { token, user, clearSession, t } = useAuth();
   const canMutatePlans =
     user?.role === UserRole.SUPERADMIN ||
@@ -27,9 +29,10 @@ export function DevelopmentView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [seasonFilter, setSeasonFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [playerFilter, setPlayerFilter] = useState('');
+  const [seasonFilter, setSeasonFilter] = useState(context?.seasonId ?? 'ALL');
+  const [categoryFilter, setCategoryFilter] = useState(context?.categoryId ?? 'ALL');
+  const [playerFilter, setPlayerFilter] = useState(context?.playerId ?? '')
+  const [linkedPlan, setLinkedPlan] = useState(context?.developmentPlanId ?? '');
   const selectedPlayerId = players.find((player) => player.id === playerFilter)?.id ?? '';
   const [statusFilter, setStatusFilter] = useState('ALL');
 
@@ -87,15 +90,18 @@ export function DevelopmentView() {
     loadData();
   }, [loadData]);
 
+  const assignedCategoryIds = new Set(categories.map((item) => item.id));
+  const editablePlayers = new Set(players.filter((item) => assignedCategoryIds.has(item.category_id)).map((item) => item.id));
   const filteredPlans = useMemo(() => {
     return plans.filter((dp) => {
+      if (linkedPlan && (linkedPlan !== dp.id || (context?.playerId && context.playerId !== dp.player_id))) return false;
       if (seasonFilter !== 'ALL' && dp.season_id !== seasonFilter) return false;
       if (categoryFilter !== 'ALL' && dp.category_id !== categoryFilter) return false;
       if (selectedPlayerId && dp.player_id !== selectedPlayerId) return false;
       if (statusFilter !== 'ALL' && dp.status !== statusFilter) return false;
       return true;
     });
-  }, [plans, seasonFilter, categoryFilter, selectedPlayerId, statusFilter]);
+  }, [plans, seasonFilter, categoryFilter, selectedPlayerId, statusFilter, linkedPlan, context?.playerId]);
 
   const openCreateModal = () => {
     setEditingPlan(null);
@@ -182,6 +188,11 @@ export function DevelopmentView() {
 
   return (
     <div className="space-y-6">
+      {!loading && linkedPlan && !filteredPlans.length && <DashboardContextNotice onClear={() => {
+        setLinkedPlan(''); setCategoryFilter('ALL'); setSeasonFilter('ALL'); setPlayerFilter('');
+      }} />}
+      {!loading && linkedPlan && filteredPlans.length > 0 && <button type="button" className="min-h-11 rounded-lg border px-3 text-sm"
+        onClick={() => setLinkedPlan('')}>{t.common.cancel} · {filteredPlans[0].title}</button>}
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -374,7 +385,8 @@ export function DevelopmentView() {
                   </div>
                 </div>
 
-                {canMutatePlans && (
+                {canMutatePlans && (user?.role !== UserRole.HEAD_COACH ||
+                  (assignedCategoryIds.has(dp.category_id) && editablePlayers.has(dp.player_id))) && (
                   <button
                     type="button"
                     onClick={() => openEditModal(dp)}

@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { AnalyticsStatisticsView } from './AnalyticsStatisticsView.tsx';
 import type { AnalyticsStatistics, StatisticsSelection } from '../../shared/analytics-statistics.ts';
 import { printAllAnalyticsRows, subscribeAnalyticsPrint } from '../lib/analytics-print.ts';
@@ -89,7 +91,7 @@ function PlayerTable({ rows, columns, hr, openPlayer }: { rows: Row[]; columns: 
   </>;
 }
 
-export function AnalyticsView() {
+export function AnalyticsView({ context }: { context?: NavigationContext } = {}) {
   const { token, clearSession, language, t } = useAuth();
   const hr = language === 'hr';
   const l = (croatian: string, english: string) => hr ? croatian : english;
@@ -127,8 +129,8 @@ export function AnalyticsView() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<View>('overview');
   const [event, setEvent] = useState<'training' | 'match' | 'tournament'>('training');
-  const [season, setSeason] = useState('');
-  const [category, setCategory] = useState('');
+  const [season, setSeason] = useState(context?.seasonId ?? '');
+  const [category, setCategory] = useState(context?.categoryId ?? '');
   const [player, setPlayer] = useState('');
   const [profile, setProfile] = useState<{ previous: string } | null>(null);
   const openPlayer = (id: string) => {
@@ -156,13 +158,13 @@ export function AnalyticsView() {
   const loadSemesters = useCallback(async (id: string) =>
     (await apiRequest<{ semesters: SeasonSemester[] }>(`/api/seasons/${id}/semesters`, { token, onUnauthorized: clearSession })).semesters,
   [token, clearSession]);
-  const [period, setPeriod] = useState<Period>('all');
+  const [period, setPeriod] = useState<Period>(context?.range ? 'custom' : 'all');
   const [date, setDate] = useState(getTodayInZagreb);
   const [year, setYear] = useState(Number(getTodayInZagreb().slice(0, 4)));
   const [interval, setInterval] = useState(1);
   const [semesterKind, setSemesterKind] = useState<SemesterKind>('autumn');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [from, setFrom] = useState(context?.range?.from ?? '');
+  const [to, setTo] = useState(context?.range?.to ?? '');
   const [initialDate] = useState(getTodayInZagreb);
 
   useEffect(() => {
@@ -172,7 +174,7 @@ export function AnalyticsView() {
       apiRequest<{ categories: CategoryWithDetails[] }>('/api/categories', { token, onUnauthorized: clearSession }),
     ]).then(([seasons, categories]) => {
       if (!live) return;
-      setSeason(seasons.seasons.find((item) => item.is_current)?.id ?? '');
+      setSeason((selected) => selected || seasons.seasons.find((item) => item.is_current)?.id || '');
       setMeta({ seasons: seasons.seasons, categories: categories.categories });
     }).catch((failure: Error) => { if (live) { setError(failure.message); setLoading(false); } });
     return () => { live = false; };
@@ -194,7 +196,11 @@ export function AnalyticsView() {
     ? { dateFrom: selectedSemester?.start_date, dateTo: selectedSemester?.end_date }
     : getPeriodDateRange(period, anchor, { seasons: meta?.seasons, selectedSeasonId: season, customFrom: from, customTo: to }),
   [period, anchor, meta, season, from, to, selectedSemester]);
-  const invalid = (period === 'custom' && (!from || !to || from > to)) ||
+  const unavailable = Boolean(meta && context && (
+    (season && !meta.seasons.some((item) => item.id === season)) ||
+    (category && !meta.categories.some((item) => item.id === category && (!season || item.season_id === season)))
+  ));
+  const invalid = unavailable || (period === 'custom' && (!from || !to || from > to)) ||
     (period === 'semester' && !selectedSemester) || (period === 'season' && !season) ||
     (period === 'week' && !date) || (['month', 'quarter', 'half_year', 'year'].includes(period) && (year < 1900 || year > 9999));
 
@@ -448,6 +454,9 @@ export function AnalyticsView() {
     }`}</style>
     <h2 className="flex items-center gap-2 text-xl font-bold text-slate-900 sm:text-2xl"><BarChart3 className="text-green-700" size={23} />{l('Analitika', 'Analytics')}</h2>
     {filters}
+    {unavailable && <DashboardContextNotice onClear={() => {
+      setCategory(''); setSeason(meta?.seasons.find((item) => item.is_current)?.id ?? ''); setPeriod('all'); setResult(undefined);
+    }} />}
     <nav aria-label={l('Cjeline analitike', 'Analytics sections')} className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1.5 print:hidden">
       {views.map((key) => <button key={key} type="button" aria-current={key === view ? 'page' : undefined} onClick={() => tab(key)}
         className={`min-h-11 rounded-lg px-3 text-sm font-medium ${key === view ? 'bg-green-700 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>{labels[key]}</button>)}

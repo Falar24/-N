@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, ClipboardList, Clock, Edit2, MapPin, Plus, X } from 'lucide-react';
@@ -26,7 +28,7 @@ interface DraftAppearance {
   notes: string;
 }
 
-export function MatchesView() {
+export function MatchesView({ context }: { context?: NavigationContext } = {}) {
   const { token, user, clearSession, t } = useAuth();
   const canMutateMatches =
     user?.role === UserRole.SUPERADMIN ||
@@ -36,11 +38,13 @@ export function MatchesView() {
     canMutateMatches || user?.role === UserRole.ASSISTANT_COACH;
 
   const labels = t.matchEvents;
-  const [section, setSection] = useState<'regular' | 'tournaments'>('regular');
+  const [section, setSection] = useState<'regular' | 'tournaments'>(context?.tournamentId || context?.intent === 'createTournament' ? 'tournaments' : 'regular');
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
-  const [tournamentId, setTournamentId] = useState('');
+  const [tournamentId, setTournamentId] = useState(context?.tournamentId ?? '');
+  const [linkedMatchId, setLinkedMatchId] = useState(context?.matchId ?? '');
+  const [pendingIntent, setPendingIntent] = useState(context?.intent);
   const tournament = tournaments.find((value) => value.id === tournamentId);
-  const [tournamentForm, setTournamentForm] = useState<Tournament | 'new' | null>(null);
+  const [tournamentForm, setTournamentForm] = useState<Tournament | 'new' | null>(canMutateMatches && context?.intent === 'createTournament' ? 'new' : null);
   const [disciplineEvent, setDisciplineEvent] = useState<{ type: 'match' | 'tournament'; id: string } | null>(null);
   const [evaluating, setEvaluating] = useState<React.ComponentProps<typeof EventEvaluations>['event'] | null>(null);
   const [players, setPlayers] = useState<PlayerWithDetails[]>([]);
@@ -57,8 +61,8 @@ export function MatchesView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [seasonFilter, setSeasonFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [seasonFilter, setSeasonFilter] = useState(context?.seasonId ?? 'ALL');
+  const [categoryFilter, setCategoryFilter] = useState(context?.categoryId ?? 'ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   // Create / Edit match modal
@@ -156,10 +160,10 @@ export function MatchesView() {
     (statusFilter === 'ALL' || event.status === statusFilter) &&
     (!dateFrom || event.end_date >= dateFrom) && (!dateTo || event.start_date <= dateTo) &&
     (!playerId || matches.some((match) => match.tournament_id === event.id && playedMatchIds.has(match.id))));
-  const filteredMatches = matchesInScope.filter((match) => section === 'regular'
+  const filteredMatches = matchesInScope.filter((match) => (!linkedMatchId || match.id === linkedMatchId) && (section === 'regular'
     ? !match.tournament_id && (!competitionType || (match.competition_type ?? 'other') === competitionType)
     : Boolean(match.tournament_id && (tournament ? match.tournament_id === tournament.id
-      : filteredTournaments.some((event) => event.id === match.tournament_id))));
+      : filteredTournaments.some((event) => event.id === match.tournament_id)))));
   const filteredMatchIds = new Set(filteredMatches.map((match) => match.id));
   const playerStats = playedHistory.filter((item) => filteredMatchIds.has(item.match_id));
   const record = summarizeMatchResults(filteredMatches);
@@ -450,8 +454,41 @@ export function MatchesView() {
     }
   };
 
+  const linkedMatch = matchesInScope.find((item) => item.id === linkedMatchId &&
+    (!tournamentId || item.tournament_id === tournamentId));
+  const linkedTournament = filteredTournaments.find((item) => item.id === tournamentId);
+  const scopeUnavailable = !loading && Boolean((linkedMatchId && !linkedMatch) ||
+    (tournamentId && !linkedTournament) || (categoryFilter !== 'ALL' && !categories.some((item) => item.id === categoryFilter)) ||
+    (seasonFilter !== 'ALL' && !seasons.some((item) => item.id === seasonFilter)));
+  useEffect(() => {
+    if (loading || error || scopeUnavailable || !pendingIntent) return;
+    if (pendingIntent === 'create' && canMutateMatches) openCreateMatch();
+    if (pendingIntent === 'result' && canMutateMatches && linkedMatch) {
+      if (linkedMatch.tournament_id) setQuickScoreId(linkedMatch.id);
+      else openEditMatch(linkedMatch);
+    }
+    if (pendingIntent === 'tournamentEvaluation' && canRecordAppearances && linkedTournament) setEvaluating({
+      id: linkedTournament.id, type: 'tournament', name: linkedTournament.name, date: linkedTournament.end_date,
+      categoryId: linkedTournament.category_id, seasonId: linkedTournament.season_id, playerIds: linkedTournament.player_ids,
+    });
+    setPendingIntent(undefined);
+  }, [loading, error, scopeUnavailable, pendingIntent, canMutateMatches, canRecordAppearances, linkedMatch, linkedTournament]);
+
+  const clearContext = () => {
+    setLinkedMatchId('');
+    setTournamentId('');
+    setPendingIntent(undefined);
+    setTournamentForm(null);
+    setCategoryFilter('ALL');
+    setSeasonFilter('ALL');
+  };
+
   return (
     <div className="space-y-6">
+      {scopeUnavailable && <DashboardContextNotice onClear={clearContext} />}
+      {!scopeUnavailable && linkedMatch && <button type="button" className={eventButton} onClick={clearContext}>
+        {t.common.cancel} · {linkedMatch.opponent}
+      </button>}
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -474,7 +511,7 @@ export function MatchesView() {
       <div className="flex flex-wrap gap-2">
         {(['regular', 'tournaments'] as const).map((value) => <button key={value} type="button"
           className={eventButton} aria-pressed={section === value}
-          onClick={() => { setSection(value); setDisciplineEvent(null); setQuickScoreId(''); setTournamentId(''); setStatusFilter('ALL'); setEvaluating(null); setTournamentForm(null); }}>
+          onClick={() => { setSection(value); setLinkedMatchId(''); setDisciplineEvent(null); setQuickScoreId(''); setTournamentId(''); setStatusFilter('ALL'); setEvaluating(null); setTournamentForm(null); }}>
           {labels[value]}
         </button>)}
       </div>
@@ -535,8 +572,8 @@ export function MatchesView() {
 
       {section === 'tournaments' && !loading && <>
         {canMutateMatches && <button type="button" className={eventButton} onClick={() => setTournamentForm('new')}>{labels.newTournament}</button>}
-        {tournamentForm && <TournamentForm key={tournamentForm === 'new' ? 'new' : tournamentForm.id}
-          tournament={tournamentForm === 'new' ? undefined : tournamentForm} categories={categories} players={players}
+        {tournamentForm && !scopeUnavailable && canMutateMatches && <TournamentForm key={tournamentForm === 'new' ? 'new' : tournamentForm.id}
+          tournament={tournamentForm === 'new' ? undefined : tournamentForm} categories={categories} players={players} preferredCategoryId={categoryFilter}
           onClose={() => setTournamentForm(null)} onSaved={(saved) => {
             setTournaments((current) => [...current.filter((event) => event.id !== saved.id), saved]);
             setTournamentId(saved.id);

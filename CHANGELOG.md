@@ -2,6 +2,54 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-10 — Napredna nadzorna ploča, faza 4
+
+- Veći odredišni moduli koriste `React.lazy` i `Suspense`. Navigacija ostaje dostupna tijekom učitavanja. Za pogrešku ili dugotrajno čekanje sučelje nudi kontrolirano osvježavanje, a granica pogreške omogućuje povratak na Dashboard.
+- Početni minificirani JS smanjen je sa 751.205 B na 337.526 B. Ukupni minificirani JS porastao je sa 751.205 B na 764.830 B. Chromium je do početnog Dashboarda zabilježio jedan JS zahtjev u obje verzije.
+- Kalendar prije izrade događaja provjerava traženi prozor. SQL kalendara sužava treninge i utakmice na prozor, a sažetak zbraja obveze tijekom računanja. Simulirani broj SQL poziva ostao je 20 za sažetak i po 3 za detaljne prikaze. U paru s 10.000 dodatnih treninga na više kategorija medijan in-memory obrade sažetka smanjen je s 86,9 na 37,4 ms, a vršni RSS s 273,5 na 113,2 MiB.
+- Uklonjeno je odobravanje povijesnih planova prema samoj trenutačnoj kategoriji igrača. Odredišni modul provjerava kategoriju plana, a uređivanje zahtijeva postojeću ovlast i nad trenutačnom kategorijom igrača. Dashboard prije obrade odbija nevaljane filtre, a odgovori na odbijene zahtjeve također nose `Cache-Control: no-store`.
+- Na postojećem roditeljskom portalu omogućen je prijelom vrlo dugog naziva kategorije radi sprječavanja vodoravnog pomicanja na uskim zaslonima.
+- Prošli su TypeScript provjera, produkcijski build, provjera diffa, 100 automatiziranih testova i lokalni Chromium scenariji. Preskočen je test RLS-a na stvarnom PostgreSQL-u. Cijela matrica, postupci i ograničenja nalaze se u [izvješću faze 4](docs/dashboard-phase4.md).
+
+## 2026-12-10 — Napredna nadzorna ploča, faza 3
+
+- Globalni prikaz superadministratora prikazuje agregate platforme i poveznice za upravljanje školama i korisnicima. Školski administrator dobiva trenutačno stanje škole, a treneri prioritetno vide današnje aktivnosti, operativne obveze i brze akcije. Kartice prikazuju nedostupne vrijednosti, jedinice, broj zapisa i dostupnu pokrivenost. Realizacija treninga po kategoriji prikazuje se tablicom.
+- Vremenski filtri prikazuju uključive granice u zoni Europe/Zagreb. Kalendar i operativne obveze koriste današnji operativni datum. Dodatne stranice kalendara i filtrirani detalji obveza učitavaju se na zahtjev. Tri statusa obveza imaju zasebne oznake i prikaze. Višednevni turnir i njegove utakmice koriste povezani kontekst.
+- Brze akcije primjenjuju postojeće ovlasti. Prisutnost, sportske ocjene, početne, periodične i završne evaluacije, utakmice, turniri i razvojni planovi otvaraju se u postojećim modulima. Analitika i Izvješća preuzimaju kategoriju, sezonu i uključivi datumski raspon. Odredišta provjeravaju zapis kroz postojeće autorizirane API-je i nude redovni prikaz kad povezani zapis više nije dostupan.
+- Filtri ostaju u React memoriji tijekom sesije. Povratak na Dashboard i ručno osvježavanje ponovno dohvaćaju podatke. Odgovori prethodnog opsega ili sesije odbacuju se. Roditeljski portal i poslužiteljski ugovori faza 1 i 2 ostaju kompatibilni.
+- Prošli su TypeScript provjera, produkcijski build i provjera diffa. Od 100 automatiziranih testova prošlo je 99 uz jedan preskočeni test RLS-a na stvarnom PostgreSQL-u. Lokalni Chromium sa sintetičkim zapisima provjeren je na 360, 390, 768, 1024, 1440 i 1920 px na hrvatskom i engleskom uz svijetlu i tamnu temu. Tijekom provjere trener je otvorio obvezu prisutnosti, spremio evidenciju i po povratku potvrdio automatsko uklanjanje te obveze uz sačuvane filtre.
+- Minificirani klijentski JS paket porastao je sa 741,56 kB na 751,20 kB (gzip sa 187,39 kB na 193,87 kB). Podjela klijentskog paketa i profiliranje memorijske potrošnje iz faze 2 evidentirani su za fazu 4. Faza 3 koristi postojeću shemu i ovisnosti.
+
+## 2026-12-10 — Napredna nadzorna ploča, faze 1 i 2
+
+- Školski administrator vidi svoju školu, a oba trenera dodijeljene kategorije. Dodjele se provjeravaju pri svakom zahtjevu. Izričito nedostupne škole, kategorije i sezone odbijaju se prije čitanja činjenica i agregacije. Razvojni planovi i povijesni zapisi provjeravaju se prema kategoriji i sezoni zapisa. U starom sažetku kartice kategorija šalju naziv, uzrast, sezonu i broj igrača bez kontakata i detalja dodijeljenih trenera.
+- SUPERADMIN dobiva agregate škola, korisnika i njihovih uloga, registracija, aktivnih igrača i trenera, kategorija te održanih treninga i utakmica. Roditelj i dalje koristi postojeći portal. Globalni pregled izostavlja operativne podatke, a nove rute osoblja odbijaju roditeljski pristup.
+- Trenutačni brojevi koriste aktualnu pripadnost, status igrača i jedinstvene aktivne trenere. Povijesni pregled ponovno koristi rezultate Analitike. Trajanje je u minutama, prisutnost koristi poznate ishode održanih treninga, a pokrivenost izričito očekivane zapise. Sportska i konačna ocjena koriste ljestvicu 1–10, disciplinarna 0–100. Sažetak odvojeno broji redovne i turnirske utakmice, turnire, aktivne ciljeve i napredak uz usporedive igrače. Nedostupne srednje vrijednosti i stope ostaju `null`.
+- Kalendar koristi uključive prozore od 1, 7 ili 30 dana u zoni Europe/Zagreb. Turnir je jedan događaj s rasponom, a njegove utakmice imaju referencu na turnir. Otkazani događaji imaju zaseban status. Nepoznato vrijeme ili lokacija ostaju `null`.
+- `INCOMPLETE` obuhvaća nepotpunu ili nepotvrđenu prisutnost, neažuriran status planiranog treninga nakon završetka, nedostajuću ocjenu potvrđenog sudjelovanja, početnu evaluaciju bez roka, proteklu završnu evaluaciju bez utvrđene obveze, nedostajući rezultat završene utakmice ili turnirsku evaluaciju. Ako očekivani sastav nije pouzdano poznat, njegov broj ostaje `null`. Odsutni igrači ne ulaze u sportsko ocjenjivanje. Za turnirsko sudjelovanje koristi se potvrđeni nastup, uz mogućnost nepotpune evidencije nepoznatog obuhvata.
+- `UPCOMING` obuhvaća primjenjive aktualne i predstojeće evaluacije te aktivne ciljeve s rokom od danas do danas + 7 dana. Evaluacijska obveza dodatno nosi `evaluationPhase`. `OVERDUE` obuhvaća otvorene aktivne ciljeve s valjanim rokom prije današnjeg dana. Povijest učestalosti evaluacija nije dostupna, pa se protekli periodični prozori ne pretvaraju u nove obveze. Za učestalost po treningu koristi se jedan prozor po datumu održanog i završenog treninga. Kod promjene kategorije usred prozora izostavlja se potencijalno dvostruka obveza. Spremljeni potvrđeni unos ili dovršenje cilja uklanja odgovarajuću obvezu pri sljedećem zahtjevu.
+- Povijesne datumske granice ne pomiču operativni datum. Operativno se koriste relevantne nezavršene sezone. Izričit odabir završene sezone daje prazan operativni pregled. Odabir povijesnog raspona samostalno ostavlja operativne podatke aktualnima.
+
+### API za sljedeću fazu
+
+Tipovi zahtjeva i odgovora definirani su u `src/shared/dashboard.ts`. Zaštićeni odgovori koriste `Cache-Control: no-store`. Identifikatori u `DashboardContext` opisuju zapis koji odredišni modul ponovno autorizira prema svojim ovlastima.
+
+| Ruta | Parametri | Odgovor |
+| --- | --- | --- |
+| `GET /api/dashboard/advanced` | `schoolId`, `categoryId`, `seasonId`, `period=day\|week\|month\|semester\|season\|custom`, `semester=autumn\|spring`, `dateFrom`, `dateTo` | `AdvancedDashboard` s opsegom, metodologijom, aktualnim i povijesnim pokazateljima te operativnim sažetkom. Početno razdoblje je mjesec. Prilagođene granice su uključive ISO datumske vrijednosti. Danas se vraća ukupan broj i najviše 10 stavki. |
+| `GET /api/dashboard/advanced/calendar` | `schoolId`, `categoryId`, `seasonId`, `window=today\|7\|30`, `page`, `limit` | `DashboardPage<DashboardEvent>` s kronološkim stavkama i ukupnim brojem. Početni prozor je danas. |
+| `GET /api/dashboard/advanced/obligations` | `schoolId`, `categoryId`, `seasonId`, `type`, `status`, `page`, `limit` | `DashboardPage<DashboardObligation>`. Zasebno vraća broj obveza i, gdje su poznati, očekivane, izvršene i obuhvaćene igrače. |
+| `GET /api/dashboard` | `schoolId`, opcionalni opseg škole osoblja `categoryId`, `seasonId` | Kompatibilni `DashboardSummary` s minimalnom projekcijom kartica kategorija. |
+
+Straničenje počinje od 1 i koristi zadanu veličinu 20 uz najveću stranicu od 100 stavki. Skup dopuštenih vrsta obveza i statusa definiran je konstantama `obligationTypes` i `obligationStatuses`. Globalni SUPERADMIN koristi opseg platforme bez pojedinačnog filtra škole, kategorije ili sezone. Zajednički kalendarski i prilagođeni rasponi vrijede i za globalne agregate.
+
+### Provjere i mjerenja
+
+- Prošli su TypeScript provjera, produkcijski build i `git diff --check`. Od 97 automatiziranih testova prošlo je 96. Test RLS-a na stvarnom PostgreSQL-u preskočen je. Izvršene su regresijske provjere starog Dashboarda, Analitike, Izvješća i roditeljskog portala.
+- Simulirani PostgreSQL driver za jednu ili više kategorija školskog administratora zabilježio je 20 poziva za sažetak i 3 za svaku detaljnu rutu. To su dva poziva manje po odgovoru od prethodno zabilježene faze 2. Test uspoređuje rezultate s in-memory repozitorijem. Nije izmjerena latencija stvarnog PostgreSQL-a.
+- Lokalna in-memory mjerenja s 5.000 dodatnih sintetičkih treninga koriste medijan pet zahtjeva i porast vršnog RSS-a tijekom svih pet zahtjeva. Sažetak je 5,9–6,1 kB i oko 87 ms uz porast od 61,5–62,9 MiB. Straničeni kalendar je 6,2 kB i 47–55 ms uz 53,5–54,5 MiB. Straničene obveze su oko 5,7 kB i 29–44 ms uz 55,1–56,3 MiB. Prethodna faza zabilježila je brži in-memory sažetak od 55–61 ms. Različiti uzorci i način mjerenja ograničavaju izravnu usporedbu.
+- Produkcijski build prijavljuje upozorenje o postojećem klijentskom paketu većem od 500 kB. Faze koriste postojeću shemu i ovisnosti.
+
 ## 2026-12-05 — Izvješća, faza 5
 - Dodan je poslužiteljski izvoz u izvorni Excel .xlsx za svih 13 predložaka. Za cijelo izvješće i pojedinačnu vidljivu tablicu koristi se isti potvrđeni dokument kao za pretpregled, CSV, PDF i ispis.
 - Radna knjiga sadrži sažetak, odabrane tablične listove u zadanom redoslijedu, metodologiju i, pri izvozu cijelog izvješća, ručno unesene zaključke i preporuke ako postoje. Tablice imaju filtre i zamrznuta zaglavlja. Datumi, postoci i brojevi koriste Excelove tipove. Prazna vrijednost razlikuje se od nule. Grafikoni ostaju u pretpregledu i PDF-u.

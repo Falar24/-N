@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Edit2, History, Plus, Search, X } from 'lucide-react';
 import {
@@ -23,7 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 
-export function PlayersView() {
+export function PlayersView({ context }: { context?: NavigationContext } = {}) {
   const { token, user, clearSession, t } = useAuth();
   const canMutatePlayers =
     user?.role === UserRole.SCHOOL_ADMIN ||
@@ -37,19 +39,19 @@ export function PlayersView() {
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [seasonFilter, setSeasonFilter] = useState('ALL');
+  const [categoryFilter, setCategoryFilter] = useState(context?.categoryId ?? 'ALL');
+  const [seasonFilter, setSeasonFilter] = useState(context?.seasonId ?? 'ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   // Add/Edit player modal
-  const [playerModalOpen, setPlayerModalOpen] = useState(false);
+  const [playerModalOpen, setPlayerModalOpen] = useState(canMutatePlayers && context?.intent === 'create');
   const [editingPlayer, setEditingPlayer] = useState<PlayerWithDetails | null>(null);
   const [playerForm, setPlayerForm] = useState({
     first_name: '',
     last_name: '',
     date_of_birth: '2016-01-01',
     gender: PlayerGender.M as PlayerGender,
-    category_id: '',
+    category_id: context?.categoryId ?? '',
     position: PlayerPosition.MF as PlayerPosition,
     dominant_foot: DominantFoot.RIGHT as DominantFoot,
     joined_date: new Date().toISOString().slice(0, 10),
@@ -307,6 +309,8 @@ export function PlayersView() {
     }
   };
 
+  const unavailableCategory = !loading && Boolean(context?.categoryId && categoryFilter === context.categoryId &&
+    !categories.some((item) => item.id === context.categoryId && (!context.seasonId || item.season_id === context.seasonId)));
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -503,7 +507,7 @@ export function PlayersView() {
       )}
 
       {/* Add / Edit Player Modal */}
-      {playerModalOpen && (
+      {playerModalOpen && !loading && !unavailableCategory && canMutatePlayers && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
