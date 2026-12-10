@@ -23,6 +23,11 @@ export interface DashboardCalendarQuery extends DashboardScopeQuery {
   page?: number;
   limit?: number;
 }
+export interface TrainingAttendanceCoverage {
+  expected: number | null;
+  recorded: number;
+}
+
 export interface DashboardObligationsQuery extends DashboardScopeQuery {
   type?: ObligationType;
   status?: ObligationStatus;

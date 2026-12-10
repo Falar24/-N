@@ -1,3 +1,4 @@
+import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import { getTodayInZagreb } from '../../shared/training-dates.ts';
@@ -928,6 +929,15 @@ export class InMemoryRepository implements AcademyRepository {
       }
     }
     return true;
+  }
+
+  public async getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership> {
+    const history = [...this.store.playerHistory.values()].filter((row) => row.school_id === training.school_id &&
+      row.category_id === training.category_id && row.season_id === training.season_id);
+    const historicalIds = new Set(history.map((row) => row.player_id));
+    const players = [...this.store.players.values()].filter((player) => player.school_id === training.school_id &&
+      (player.category_id === training.category_id || historicalIds.has(player.id)));
+    return { players, history };
   }
 
   public async getTrainingAttendance(

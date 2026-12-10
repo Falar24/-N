@@ -1,3 +1,4 @@
+import type { TrainingAttendanceCoverage } from '../../shared/dashboard.ts';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { TrainingEvaluationEditor } from './TrainingEvaluationEditor.tsx';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
@@ -76,6 +77,7 @@ export function TrainingDetailPanel({
   const [suggestions, setSuggestions] = useState<Record<string, TrainingRatingSuggestion>>({});
   const [classifiedAbsent, setClassifiedAbsent] = useState<string[]>([]);
   const [quickSelection, setQuickSelection] = useState<string[]>([]);
+  const [coverage, setCoverage] = useState<TrainingAttendanceCoverage | null>(null);
   const [roster, setRoster] = useState<AttendanceRosterItem[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftAttendanceEntry>>({});
   const [loading, setLoading] = useState(true);
@@ -106,6 +108,7 @@ export function TrainingDetailPanel({
       const res = await apiRequest<{
         training: TrainingSessionWithDetails;
         roster: AttendanceRosterItem[];
+        coverage: TrainingAttendanceCoverage;
         suggestions: Record<string, TrainingRatingSuggestion>;
         classifiedAbsent: string[];
 
@@ -123,10 +126,12 @@ export function TrainingDetailPanel({
       setQuickSelection([]);
       setTraining(res.training);
       setRoster(res.roster);
+      setCoverage(res.coverage);
       hydrateDrafts(res.roster);
     } catch (err) {
       setTraining(null);
       setRoster([]);
+      setCoverage(null);
       setError(linkedScope && err instanceof ApiError && (err.status === 403 || err.status === 404)
         ? (language === 'hr' ? 'Povezani trening više nije dostupan.' : 'The linked training is no longer available.')
         : err instanceof Error ? err.message : t.common.errorGeneric);
@@ -234,7 +239,6 @@ export function TrainingDetailPanel({
       }
     }
     return {
-      total: roster.length,
       recorded,
       present,
       late,
@@ -283,6 +287,7 @@ export function TrainingDetailPanel({
       const res = await apiRequest<{
         training: TrainingSessionWithDetails;
         roster: AttendanceRosterItem[];
+        coverage: TrainingAttendanceCoverage;
       }>(`/api/trainings/${training.id}/attendance`, {
         method: 'POST',
         token,
@@ -295,6 +300,7 @@ export function TrainingDetailPanel({
 
       setTraining(res.training);
       setRoster(res.roster);
+      setCoverage(res.coverage);
       if (selection) {
         const savedIds = new Set(entries.map((entry) => entry.player_id));
         setDrafts((current) => {
@@ -566,9 +572,18 @@ export function TrainingDetailPanel({
               <p className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
                 <Users className="w-4 h-4 text-slate-400" />
                 <span>
-                  {t.trainings.recordedCount}: {draftStats.recorded}/{draftStats.total}
+                  {
+                    coverage?.expected != null ? `${t.trainings.recordedCount}: ${coverage.recorded}/${coverage.expected}` :
+                      language === 'hr' ? 'Potrebno provjeriti sastav treninga' : 'Training roster needs verification'
+                  }
                 </span>
               </p>
+              {coverage?.expected != null && coverage.expected !== roster.length && (
+                <p className="text-xs text-slate-600 mt-1">
+                  {language === 'hr' ? 'Pokrivenost se računa prema sastavu na datum treninga.' :
+                    'Coverage uses the roster on the training date.'}
+                </p>
+              )}
               <p className="text-xs text-slate-500 mt-1">
                 {t.attendance.statuses.present}: {draftStats.present} · {t.attendance.statuses.late}:{' '}
                 {draftStats.late} · {t.attendance.statuses.excused}: {draftStats.excused} ·{' '}

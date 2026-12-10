@@ -83,6 +83,30 @@ function Metric({ label, value, unit, detail, icon, n, l }: { label: string; val
   </div>;
 }
 
+function obligationDescription(item: DashboardObligation, l: Translation, n: Intl.NumberFormat) {
+  if (item.type === 'TRAINING_STATUS') {
+    return l('Potrebno ažurirati status treninga.', 'The training session status needs updating.');
+  }
+  if (item.type === 'ATTENDANCE' && item.expected === null) {
+    return l('Potrebno provjeriti povijesni sastav treninga.', 'The historical training roster needs verification.');
+  }
+  if (item.type === 'MATCH_RESULT') return l('Potrebno unijeti rezultat utakmice.', 'The match result needs to be recorded.');
+  if (item.type === 'TOURNAMENT_EVALUATION' && item.expected === null) {
+    return l('Potrebno provjeriti evidenciju evaluacije turnira.', 'The tournament assessment records need verification.');
+  }
+  if (item.completed === null || item.expected === null || item.affectedPlayers === null) return null;
+  const progress = n.format(item.completed) + '/' + n.format(item.expected);
+  const missing = n.format(item.affectedPlayers);
+  if (item.type === 'ATTENDANCE') return item.completed === 0
+    ? l(`Prisutnost nije evidentirana (0/${n.format(item.expected)}).`, `Attendance has not been recorded (0/${n.format(item.expected)}).`)
+    : l(`Nedostaje evidencija prisutnosti za ${missing} igrača (${progress} evidentirano).`,
+      `Attendance records missing: ${missing} (${progress} recorded).`);
+  if (item.type === 'TRAINING_RATING') return l(`Nedostaje sportskih ocjena: ${missing} (${progress} evidentirano).`,
+    `Sports ratings missing: ${missing} (${progress} recorded).`);
+  if (item.type === 'DEVELOPMENT_GOAL') return null;
+  return l(`Potvrđene evaluacije: ${progress}.`, `Confirmed assessments: ${progress}.`);
+}
+
 function EventList({ events, categories, l, onNavigate }: { events: DashboardEvent[]; categories: Map<string, string>;
   l: Translation; onNavigate: DashboardNavigate }) {
   if (!events.length) return <p className="text-sm">{l('Nema aktivnosti u ovom razdoblju.', 'No activities in this period.')}</p>;
@@ -324,8 +348,7 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
                       {item.title !== item.type && ' · ' + item.title}</span>
                       <span className="block text-xs text-slate-600 dark:text-slate-300">{[
                         categories.get(item.context.categoryId), item.dueDate && l('Rok', 'Due') + ' ' + item.dueDate,
-                        l('Izvršeno / očekivano', 'Completed / expected') + ' ' + (item.completed ?? '—') + ' / ' + (item.expected ?? l('nepoznato', 'unknown')),
-                        l('Obuhvaćeni igrači', 'Players affected') + ' ' + (item.affectedPlayers ?? l('nepoznato', 'unknown')),
+                        obligationDescription(item, l, n),
                       ].filter(Boolean).join(' · ')}</span>
                     </span><ArrowRight size={15} className="shrink-0" aria-hidden="true" />
                   </button>
