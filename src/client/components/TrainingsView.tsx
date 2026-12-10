@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -43,6 +45,7 @@ import { apiRequest } from '../lib/api.ts';
 import { TrainingDetailPanel } from './TrainingDetailPanel.tsx';
 
 interface TrainingsViewProps {
+  context?: NavigationContext;
   onOpenAttendance?: (trainingId: string) => void;
 }
 
@@ -95,7 +98,8 @@ export function TrainingsView(_props: TrainingsViewProps) {
     user?.role === UserRole.HEAD_COACH;
 
   // Selected training for detail panel (preserves all list filters on return)
-  const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(null);
+  const { context } = _props;
+  const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(context?.trainingId ?? null);
   const [detailRefreshKey, setDetailRefreshKey] = useState(0);
 
   // Reference data
@@ -106,17 +110,18 @@ export function TrainingsView(_props: TrainingsViewProps) {
   const [availableCoaches, setAvailableCoaches] = useState<TrainingCoachOption[]>([]);
 
   // Temporal filter state (default: current week in Europe/Zagreb)
-  const [periodType, setPeriodType] = useState<TrainingPeriodType>(TrainingPeriodType.WEEK);
+  const evaluationIntent = context?.intent === 'baseline' || context?.intent === 'ratings';
+  const [periodType, setPeriodType] = useState<TrainingPeriodType>(evaluationIntent ? TrainingPeriodType.ALL : TrainingPeriodType.WEEK);
   const [anchorDate, setAnchorDate] = useState<string>(() => getTodayInZagreb());
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
 
   // Attribute filters, search, sort & pagination
-  const [seasonFilter, setSeasonFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [seasonFilter, setSeasonFilter] = useState(context?.seasonId ?? 'ALL');
+  const [categoryFilter, setCategoryFilter] = useState(context?.categoryId ?? 'ALL');
   const [coachFilter, setCoachFilter] = useState('ALL');
   const [focusFilter, setFocusFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState(evaluationIntent ? TrainingStatus.COMPLETED : 'ALL');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
@@ -133,12 +138,12 @@ export function TrainingsView(_props: TrainingsViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   // Create / Edit modal state
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(canMutateTrainings && context?.intent === 'create');
   const [editingTraining, setEditingTraining] = useState<TrainingSessionWithDetails | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState({
-    category_id: '',
+    category_id: context?.categoryId ?? '',
     title: '',
     session_date: getTodayInZagreb(),
     start_time: '18:00',
@@ -507,7 +512,9 @@ export function TrainingsView(_props: TrainingsViewProps) {
   const showingFrom = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const showingTo = Math.min(total, page * pageSize);
 
-  const trainingModal = modalOpen ? (
+  const unavailableCategory = metaLoaded && Boolean(context?.categoryId && categoryFilter === context.categoryId &&
+    !categories.some((item) => item.id === context.categoryId && (!context.seasonId || item.season_id === context.seasonId)));
+  const trainingModal = modalOpen && metaLoaded && !unavailableCategory && canMutateTrainings ? (
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
         <div className="flex items-center justify-between mb-4">
@@ -685,7 +692,10 @@ export function TrainingsView(_props: TrainingsViewProps) {
     return (
       <div className="space-y-6">
         <TrainingDetailPanel
+          key={selectedTrainingId}
           trainingId={selectedTrainingId}
+          linkedScope={context?.trainingId === selectedTrainingId ? context : undefined}
+          initialScoringTab={context?.intent === 'ratings' || context?.intent === 'baseline' ? 'evaluations' : undefined}
           backLabel={t.trainings.backToList}
           onBack={() => {
             setSelectedTrainingId(null);
@@ -708,6 +718,9 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   return (
     <div className="space-y-5">
+      {unavailableCategory && <DashboardContextNotice onClear={() => {
+        setCategoryFilter('ALL'); setSeasonFilter('ALL'); setModalOpen(false);
+      }} />}
       {/* Header */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>

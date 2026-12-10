@@ -69,4 +69,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 
 - [x] Faza 1/4. Poslužiteljski opseg škole, sezone i kategorije, povijesna autorizacija prema zapisu, agregati po ulozi te zajednički izračuni s Analitikom. Postojeći Dashboard zadržava polja potrebna sučelju.
 - [x] Faza 2/4. Tipizirani početni odgovor, zajednički kalendar, straničene operativne obveze i minimalan navigacijski kontekst. Podatkovni sloj koristi postojeću shemu.
-- [ ] Faza 3/4. Korisničko sučelje i kontekstualne akcije nakon odobrenja vlasnika.
+- [x] Faza 3/4. Responzivni prikazi za osoblje, vremenski filtri, straničeni kalendar i obveze, kontekstualne akcije i osvježavanje pri povratku na Dashboard.
+- [ ] Faza 4/4. Prije optimizacije izmjeriti učitavanje po modulima i memoriju sa stvarnim reprezentativnim opterećenjem na odobrenom neprodukcijskom okruženju. Ispitati učitavanje modula na zahtjev zbog klijentskog paketa većeg od 500 kB. Profilirati privremene objekte i ponovljeno čitanje zajedničkog skupa podataka zbog povećanja vršnog RSS-a zabilježenog u fazi 2.

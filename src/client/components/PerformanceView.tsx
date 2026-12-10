@@ -1,3 +1,4 @@
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { PeriodicEvaluationPanel } from './PeriodicEvaluationPanel.tsx';
 import { eventButton } from './MatchEventForms.tsx';
 import { computeSportsScores, isDisciplinaryRemark, ratingChoices } from '../../shared/scoring.ts';
@@ -18,7 +19,7 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 
-export function PerformanceView() {
+export function PerformanceView({ context }: { context?: NavigationContext } = {}) {
   const { token, user, clearSession, t } = useAuth();
   const canCreate =
     user?.role === UserRole.SUPERADMIN ||
@@ -26,7 +27,7 @@ export function PerformanceView() {
     user?.role === UserRole.HEAD_COACH ||
     user?.role === UserRole.ASSISTANT_COACH;
 
-  const [showPeriodic, setShowPeriodic] = useState(false);
+  const [showPeriodic, setShowPeriodic] = useState(context?.intent === 'periodic' || context?.intent === 'final');
   const [evaluations, setEvaluations] = useState<PlayerEvaluationWithDetails[]>([]);
   const [players, setPlayers] = useState<PlayerWithDetails[]>([]);
   const [categories, setCategories] = useState<CategoryWithDetails[]>([]);
@@ -35,8 +36,8 @@ export function PerformanceView() {
   const [error, setError] = useState<string | null>(null);
 
   const [sourceFilter, setSourceFilter] = useState<ReturnType<typeof evaluationSource> | 'all'>('all');
-  const [seasonFilter, setSeasonFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [seasonFilter, setSeasonFilter] = useState(context?.seasonId ?? 'ALL');
+  const [categoryFilter, setCategoryFilter] = useState(context?.categoryId ?? 'ALL');
   const [playerFilter, setPlayerFilter] = useState('ALL');
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -302,7 +303,7 @@ export function PerformanceView() {
 
       {canCreate && <button className={eventButton} type="button" aria-expanded={showPeriodic}
         onClick={() => setShowPeriodic((value) => !value)}>{t.periodic.title}</button>}
-      {showPeriodic && canCreate && <PeriodicEvaluationPanel categories={categories}
+      {showPeriodic && canCreate && !loading && <PeriodicEvaluationPanel categories={categories} context={context}
         onClose={() => setShowPeriodic(false)} />}
 
       {/* Filters */}

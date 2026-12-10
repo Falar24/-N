@@ -2,6 +2,15 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-10 — Napredna nadzorna ploča, faza 3
+
+- Globalni prikaz superadministratora prikazuje agregate platforme i poveznice za upravljanje školama i korisnicima. Školski administrator dobiva trenutačno stanje škole, a treneri prioritetno vide današnje aktivnosti, operativne obveze i brze akcije. Kartice prikazuju nedostupne vrijednosti, jedinice, broj zapisa i dostupnu pokrivenost. Realizacija treninga po kategoriji prikazuje se tablicom.
+- Vremenski filtri prikazuju uključive granice u zoni Europe/Zagreb. Kalendar i operativne obveze koriste današnji operativni datum. Dodatne stranice kalendara i filtrirani detalji obveza učitavaju se na zahtjev. Tri statusa obveza imaju zasebne oznake i prikaze. Višednevni turnir i njegove utakmice koriste povezani kontekst.
+- Brze akcije primjenjuju postojeće ovlasti. Prisutnost, sportske ocjene, početne, periodične i završne evaluacije, utakmice, turniri i razvojni planovi otvaraju se u postojećim modulima. Analitika i Izvješća preuzimaju kategoriju, sezonu i uključivi datumski raspon. Odredišta provjeravaju zapis kroz postojeće autorizirane API-je i nude redovni prikaz kad povezani zapis više nije dostupan.
+- Filtri ostaju u React memoriji tijekom sesije. Povratak na Dashboard i ručno osvježavanje ponovno dohvaćaju podatke. Odgovori prethodnog opsega ili sesije odbacuju se. Roditeljski portal i poslužiteljski ugovori faza 1 i 2 ostaju kompatibilni.
+- Prošli su TypeScript provjera, produkcijski build i provjera diffa. Od 100 automatiziranih testova prošlo je 99 uz jedan preskočeni test RLS-a na stvarnom PostgreSQL-u. Lokalni Chromium sa sintetičkim zapisima provjeren je na 360, 390, 768, 1024, 1440 i 1920 px na hrvatskom i engleskom uz svijetlu i tamnu temu. Tijekom provjere trener je otvorio obvezu prisutnosti, spremio evidenciju i po povratku potvrdio automatsko uklanjanje te obveze uz sačuvane filtre.
+- Minificirani klijentski JS paket porastao je sa 741,56 kB na 751,20 kB (gzip sa 187,39 kB na 193,87 kB). Podjela klijentskog paketa i profiliranje memorijske potrošnje iz faze 2 evidentirani su za fazu 4. Faza 3 koristi postojeću shemu i ovisnosti.
+
 ## 2026-12-10 — Napredna nadzorna ploča, faze 1 i 2
 
 - Školski administrator vidi svoju školu, a oba trenera dodijeljene kategorije. Dodjele se provjeravaju pri svakom zahtjevu. Izričito nedostupne škole, kategorije i sezone odbijaju se prije čitanja činjenica i agregacije. Razvojni planovi i povijesni zapisi provjeravaju se prema kategoriji i sezoni zapisa. U starom sažetku kartice kategorija šalju naziv, uzrast, sezonu i broj igrača bez kontakata i detalja dodijeljenih trenera.

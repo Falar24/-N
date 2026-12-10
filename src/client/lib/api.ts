@@ -13,6 +13,7 @@ export async function apiRequest<T>(
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     token?: string | null;
     body?: unknown;
+    signal?: AbortSignal;
     onUnauthorized?: () => void;
   } = {}
 ): Promise<T> {
@@ -27,6 +28,7 @@ export async function apiRequest<T>(
   const response = await fetch(path, {
     method: options.method ?? 'GET',
     headers,
+    signal: options.signal,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 

@@ -1,3 +1,5 @@
+import { DashboardContextNotice } from './DashboardContextNotice.tsx';
+import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Download, FileSpreadsheet, Printer } from 'lucide-react';
 import { defaultReportLayout, reportTemplates, type GeneratedReport, type ReportConfiguration, type ReportPeriodInput, type ReportSectionId, type ReportTemplate } from '../../shared/reports.ts';
@@ -7,7 +9,7 @@ import type { SeasonSemester } from '../../shared/semester.ts';
 import { getTodayInZagreb } from '../../shared/training-dates.ts';
 import { UserRole, type Season } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
-import { apiRequest } from '../lib/api.ts';
+import { ApiError, apiRequest } from '../lib/api.ts';
 import { currentReportPreview, requestReportPreview, type ActiveReportPreview } from '../lib/report-preview.ts';
 import { ReportDocumentView } from './ReportDocumentView.tsx';
 import { useReportOutput } from './useReportOutput.tsx';
@@ -75,12 +77,15 @@ export function PeriodField({ l, label, value, change, seasons, semesters, seaso
   </fieldset>;
 }
 
-export function ReportsView() {
+export function ReportsView({ context }: { context?: NavigationContext } = {}) {
   const { token, user, language, clearSession } = useAuth();
   const l: Translate = (hr, en) => language === 'hr' ? hr : en;
   const superadmin = user?.role === UserRole.SUPERADMIN;
   const coach = user?.role === UserRole.HEAD_COACH || user?.role === UserRole.ASSISTANT_COACH;
-  const [config, setConfig] = useState(() => initial(language));
+  const [config, setConfig] = useState<ReportConfiguration>(() => ({
+    ...initial(language), seasonId: context?.seasonId, categoryId: context?.categoryId,
+    ...(context?.range && { periods: [{ kind: 'custom' as const, from: context.range.from, to: context.range.to }] }),
+  }));
   const [step, setStep] = useState(0);
   const [metaResult, setMetaResult] = useState<{ query: string; session: string | null; data: ReportMetadata }>();
   const [preview, setPreview] = useState<ActiveReportPreview<GeneratedReport> | null>(null);
@@ -88,6 +93,7 @@ export function ReportsView() {
   const [loading, setLoading] = useState(false);
   const [exportSection, setExportSection] = useState('');
   const [retry, setRetry] = useState(0);
+  const [contextUnavailable, setContextUnavailable] = useState(false);
   const metaQuery = useMemo(() => {
     const params = new URLSearchParams();
     for (const key of ['schoolId', 'seasonId', 'categoryId'] as const) if (config[key]) params.set(key, config[key]);
@@ -98,11 +104,17 @@ export function ReportsView() {
   useEffect(() => {
     let current = true;
     setError('');
+    setContextUnavailable(false);
     void apiRequest<ReportMetadata>(`/api/reports/metadata?${metaQuery}`, { token, onUnauthorized: clearSession })
       .then((data) => { if (current) setMetaResult({ query: metaQuery, session: token, data }); },
-        (failure: Error) => { if (current) setError(failure.message); });
+        (failure: Error) => {
+          if (!current) return;
+          if ((context?.categoryId || context?.seasonId) && failure instanceof ApiError && [403, 404].includes(failure.status)) {
+            setContextUnavailable(true);
+          } else setError(failure.message);
+        });
     return () => { current = false; };
-  }, [metaQuery, token, clearSession, retry]);
+  }, [metaQuery, token, clearSession, retry, context?.categoryId, context?.seasonId]);
 
   const configuration = useMemo(() => ({ ...config, language }), [config, language]);
   const previewKey = JSON.stringify(configuration);
@@ -272,6 +284,9 @@ export function ReportsView() {
       {!loading && active && <div className="print:hidden"><ReportDocumentView report={active.document} /></div>}
       {portal}
     </>}
+    {contextUnavailable && <DashboardContextNotice onClear={() => {
+      setConfig(initial(language)); setStep(0); setPreview(null); setContextUnavailable(false);
+    }} />}
     {error && <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800 print:hidden">{error}
       <button className="ml-3 min-h-11 font-semibold underline" onClick={() => setRetry((value) => value + 1)}>{l('Pokušaj ponovno', 'Try again')}</button>
     </div>}
