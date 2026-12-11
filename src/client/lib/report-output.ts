@@ -15,3 +15,31 @@ export function reportPageStyle(layout: ReportLayout, name?: 'analytics') {
     @bottom-right { content: counter(page) " / " counter(pages); color: #475569; font: 9px sans-serif; }
   }`;
 }
+
+// These are the row keys of the corresponding report projections.
+const reportRowKeys: Readonly<Record<string, readonly number[]>> = {
+  progress: [0, 1, 2, 3], // category, season, half-season, evaluation source
+  attendance: [0, 1, 2], // player, category, season
+  scoring: [0, 4, 5], // player, category, season
+  performance: [0, 1, 2, 15], // player, category, season, assessment source
+  matches: [0, 1, 2],
+  regular: [0, 1, 2],
+  tournamentMatches: [0, 1, 2],
+  discipline: [0], // event type
+};
+
+export function reportNeedsRowNumbers(sectionId: string, rows: readonly (readonly (string | number)[])[]) {
+  const identity = reportRowKeys[sectionId] ?? [0];
+  return new Set(rows.map(row => JSON.stringify(identity.map(index => row[index])))).size < rows.length;
+}
+
+export function reportColumnGroups(sectionId: string, count: number, withRowNumbers = false) {
+  const columns = Array.from({ length: count }, (_, index) => index);
+  if (count <= 9) return [columns];
+
+  const identity = reportRowKeys[sectionId] ?? [0];
+  const measures = columns.filter(index => !identity.includes(index));
+  const size = (withRowNumbers ? 8 : 9) - identity.length;
+  return Array.from({ length: Math.ceil(measures.length / size) }, (_, index) =>
+    [...identity, ...measures.slice(index * size, (index + 1) * size)].sort((a, b) => a - b));
+}

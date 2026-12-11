@@ -5,6 +5,7 @@ import type { GeneratedReport, ReportChart } from '../../shared/reports.ts';
 import { abilityFields } from '../../shared/scoring.ts';
 import { AnalyticsBars, AnalyticsTrend, MatchResultCharts } from './AnalyticsCharts.tsx';
 import { Radar } from './AnalyticsAdvanced.tsx';
+import { reportColumnGroups, reportNeedsRowNumbers } from '../lib/report-output.ts';
 import './report-document.css';
 
 type Translate = (hr: string, en: string) => string;
@@ -38,37 +39,51 @@ function Chart({ chart, language, l }: { chart: ReportChart; language: 'hr' | 'e
 }
 
 const identityHeadings = new Set(['Igrač', 'Player', 'Kategorija', 'Category', 'Sezona', 'Season',
-  'Ime', 'First Name', 'Prezime', 'Last Name', 'Protivnik', 'Opponent']);
+  'Ime', 'First Name', 'Prezime', 'Last Name', 'Protivnik', 'Opponent', 'Polusezona', 'Half-season', 'Izvor', 'Source']);
 const seasonHeadings = new Set(['Sezona', 'Season']);
-const attendanceHeadings = new Map([
-  ['Prisutan', 'Pris.'], ['Present', 'Pres.'], ['Evidencija', 'Evid.'], ['Records', 'Rec.'], ['Opravdano', 'Opravd.'], ['Excused', 'Exc.'],
+const printHeadings = new Map([
+  ['Prisutan', 'Pris.'], ['Present', 'Pres.'], ['Evidencija', 'Evid.'], ['Records', 'Rec.'], ['Odsutan', 'Ods.'], ['Absent', 'Abs.'], ['Opravdano', 'Opravd.'], ['Excused', 'Exc.'],
   ['Neopravdano', 'Neopravd.'], ['Unexcused', 'Unexc.'], ['Nepoznato', 'Nepozn.'], ['Unknown', 'Unkn.'],
   ['Pros. ocjena treninga /10', 'Prosj. /10'], ['Avg Training Rating /10', 'Avg. /10'],
   ['Neklasificirano', 'Nekl.'], ['Unclassified', 'Uncl.'], ['Broj ocjena', 'Ocj.'], ['Ratings', 'Rated'],
   ['Očekivano', 'Oček.'], ['Expected', 'Exp.'], ['Pokrivenost %', 'Pokr. %'], ['Coverage %', 'Cov. %'],
   ['Prisutnost %', 'Pris. %'], ['Attendance %', 'Att. %'],
+  ['Polusezona', 'Polusez.'], ['Half-season', 'Half-season'], ['Prosječna promjena', 'Prosj. promjena'], ['Average change', 'Avg. change'],
+  ['Usporedivi igrači', 'Usp. igrači'], ['Comparable players', 'Comp. players'],
+  ['Sportski prosjek /10', 'Sport /10'], ['Sports average /10', 'Sport /10'],
+  ['Konačni prosjek /10', 'Konač. /10'], ['Final average /10', 'Final /10'],
+  ['Nastupi', 'Nast.'], ['Appearances', 'Apps.'], ['Poznata minutaža', 'Pozn. min.'], ['Known minutes', 'Known min.'],
+  ['Poznati golovi', 'Pozn. golovi'], ['Poznate asistencije', 'Pozn. asist.'], ['Known assists', 'Known ast.'],
+  ['Redovni nastupi', 'Redovni nast.'], ['Turnirski nastupi', 'Turnirski nast.'],
+  ['Regular appearances', 'Regular apps.'], ['Tournament appearances', 'Cup apps.'],
+  ['Neopravdano kašnjenje', 'Neopravd. kašnj.'], ['Unexcused late', 'Unexc. late'],
+  ['Neopravdani izostanci', 'Neopravd. izos.'], ['Unexcused absences', 'Unexc. abs.'],
+  ['Usporedivi zapisi', 'Usp. zapisi'], ['Paired records', 'Paired rec.'],
 ]);
 
 type Cell = string | number;
-function Table({ columns, rows, display, sectionId, indices = columns.map((_, index) => index) }: {
+function Table({ columns, rows, display, rowNumberHeading, indices = columns.map((_, index) => index) }: {
   columns: string[]; rows: Cell[][]; display: (cell: Cell, percentage: boolean) => string;
-  sectionId: string; indices?: number[];
+  indices?: number[]; rowNumberHeading?: string;
 }) {
   const weights = indices.map(index => {
     const column = columns[index];
     if (seasonHeadings.has(column)) return 1.5;
     if (identityHeadings.has(column)) return column === 'Igrač' || column === 'Player' ? 3.2 : 1.6;
-    return rows.some(row => typeof row[index] === 'string' && String(row[index]).length > 20) ? 2.8 : 1;
+    if (rows.some(row => typeof row[index] === 'string' && String(row[index]).length > 20)) return 2.8;
+    const label = printHeadings.get(column) ?? column;
+    const longestWord = Math.max(...label.split(/\s+/).map(word => word.length));
+    return Math.max(1, longestWord / 7);
   });
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const total = weights.reduce((sum, weight) => sum + weight, rowNumberHeading ? 0.75 : 0);
   return <div className="report-table-scroll"><table className={indices.length > 9 ? 'report-wide-table' : undefined}>
-    <colgroup>{weights.map((weight, index) => <col key={index} style={{ width: `${100 * weight / total}%` }} />)}</colgroup>
-    <thead><tr>{indices.map(index => {
+    <colgroup>{rowNumberHeading && <col style={{ width: `${75 / total}%` }} />}{weights.map((weight, index) => <col key={index} style={{ width: `${100 * weight / total}%` }} />)}</colgroup>
+    <thead><tr>{rowNumberHeading && <th scope="col">{rowNumberHeading}</th>}{indices.map(index => {
       const column = columns[index];
-      const label = sectionId === 'attendance' ? attendanceHeadings.get(column) ?? column : column;
+      const label = printHeadings.get(column) ?? column;
       return <th key={index} scope="col" title={label === column ? undefined : column}>{label}</th>;
     })}</tr></thead>
-    <tbody>{rows.map((row, i) => <tr key={i}>{indices.map(index => {
+    <tbody>{rows.map((row, i) => <tr key={i}>{rowNumberHeading && <td className="report-number">{i + 1}</td>}{indices.map(index => {
       const cell = row[index];
       const className = typeof cell === 'number' ? 'report-number' :
         seasonHeadings.has(columns[index]) && /^\d{4}\/\d{2,4}$/.test(cell) ? 'report-season' : undefined;
@@ -117,15 +132,17 @@ export function ReportDocumentView({ report }: { report: GeneratedReport }) {
         [l('Autor', 'Author'), report.author || '—'], [l('Datum izrade', 'Prepared on'), generated],
       ]} />
     {report.sections.map((section) => <section key={section.id} className="report-document-section">
-      <div className="report-section-heading">
-        {section.title !== report.title && <h3>{section.title}</h3>}
-        <p>{(section.recordCount === section.rows.length && section.showTable
-          ? l('Prikazani retci', 'Rows shown') : l('Obuhvaćeni zapisi', 'Source records'))} {number.format(section.recordCount)}
-          {section.denominator !== undefined && ` · ${l('Nazivnik', 'Denominator')} ${section.denominator === null ? '—' : number.format(section.denominator)}`}
-          {section.coverage !== undefined && ` · ${l('Pokrivenost', 'Coverage')} ${formatMeasure(section.coverage, language, '%')}`}</p>
-        {section.methodology && <p>{section.methodology}</p>}
+      <div className="report-section-start" data-chart={section.showChart && section.chart ? section.chart.kind : undefined}>
+        <div className="report-section-heading">
+          {section.title !== report.title && <h3>{section.title}</h3>}
+          <p>{(section.recordCount === section.rows.length && section.showTable
+            ? l('Prikazani retci', 'Rows shown') : l('Obuhvaćeni zapisi', 'Source records'))} {number.format(section.recordCount)}
+            {section.denominator !== undefined && ` · ${l('Nazivnik', 'Denominator')} ${section.denominator === null ? '—' : number.format(section.denominator)}`}
+            {section.coverage !== undefined && ` · ${l('Pokrivenost', 'Coverage')} ${formatMeasure(section.coverage, language, '%')}`}</p>
+          {section.methodology && <p>{section.methodology}</p>}
+        </div>
+        {section.showChart && section.chart && <figure className="report-chart"><Chart chart={section.chart} language={language} l={l} /></figure>}
       </div>
-      {section.showChart && section.chart && <figure className="report-chart"><Chart chart={section.chart} language={language} l={l} /></figure>}
       {section.showTable && (section.rows.length
         ? <ReportTable section={section} orientation={layout.orientation} display={display} l={l} />
         : <p>{l('Nema podataka za odabrane filtre.', 'No data for the selected filters.')}</p>)}
@@ -140,18 +157,16 @@ function ReportTable({ section, orientation, display, l }: {
   display: (cell: Cell, percent: boolean) => string; l: Translate;
 }) {
   const { columns, rows, id: sectionId } = section;
-  const props = { columns, rows, sectionId, display };
+  const props = { columns, rows, display };
   if (orientation === 'landscape' || columns.length <= 9) return <Table {...props} />;
-  const identity = columns.slice(0, 3).map((_, index) => index).filter(index => identityHeadings.has(columns[index]));
-  const remaining = columns.map((_, index) => index).filter(index => !identity.includes(index));
-  const size = 9 - identity.length;
-  const parts = Math.ceil(remaining.length / size);
+  const withRowNumbers = reportNeedsRowNumbers(sectionId, rows);
+  const groups = reportColumnGroups(sectionId, columns.length, withRowNumbers);
   return <>
     <div className="report-screen-table"><Table {...props} /></div>
     <div className="report-portrait-tables">
-      {Array.from({ length: parts }, (_, index) => <div key={index} className="report-column-group">
-        <h4>{section.title} · {l('Stupci', 'Columns')} {index + 1}/{parts}</h4>
-        <Table {...props} indices={[...identity, ...remaining.slice(index * size, (index + 1) * size)]} />
+      {groups.map((indices, index) => <div key={index} className="report-column-group">
+        <h4>{section.title} · {l('Stupci', 'Columns')} {index + 1}/{groups.length}</h4>
+        <Table {...props} indices={indices} rowNumberHeading={withRowNumbers ? l('Br.', 'No.') : undefined} />
       </div>)}
     </div>
   </>;

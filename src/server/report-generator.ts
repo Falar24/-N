@@ -158,7 +158,10 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
     first.category_breakdown.map((item) => [item.category_name, item.season_name, item.player_count, item.completed_training_count, item.attendance_rate]),
     { chart: bars(first.category_breakdown.map((item) => [`${item.category_name} · ${item.season_name}`, item.completed_training_count])),
       methodology: l('Prikaz aktivnosti po kategoriji. Dobne skupine imaju različit razvojni kontekst.', 'Activity by category. Age groups have different development contexts.') });
-  add('players', [playerName, categoryName, attendance, coverage], dashboard.rows.map((item) => [item.name, item.category, item.attendance, item.coverage]));
+  add('players', [playerName, categoryName, attendance, coverage], [...dashboard.rows]
+    .sort((a, b) => (a.sortName ?? a.name).localeCompare(b.sortName ?? b.name, language)
+      || a.category.localeCompare(b.category, language) || a.id.localeCompare(b.id))
+    .map((item) => [item.name, item.category, item.attendance, item.coverage]));
   const statuses: [string, number][] = [[l('Planirani', 'Scheduled'), training.scheduled], [completed, training.completed], [l('Otkazani', 'Cancelled'), training.cancelled]];
   add('training', summaryCols, [...statuses, [l('Ukupno trajanje (min)', 'Total minutes'), training.total_minutes],
     [l('Prosječno trajanje (min)', 'Average minutes'), training.average_minutes],

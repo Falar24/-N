@@ -137,12 +137,12 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   const period = { kind: 'custom' as const, from: filters.dateFrom, to: filters.dateTo };
   const author = { id: accounts[0].id, first_name: 'Tena', last_name: 'Ogledna', school_id: schoolId,
     email: accounts[0].email, role: UserRole.SCHOOL_ADMIN, active: true, is_demo: true, created_at: today, updated_at: today };
-  const generated = await buildGeneratedReport(repo, schoolId, author, {
+  const generated = await Promise.all((['hr', 'en'] as const).map(language => buildGeneratedReport(repo, schoolId, author, {
     template: 'category', categoryId: String(manifest.categories[0].id), seasonId: filters.seasonId,
-    language: 'hr', periods: [period], sections: ['progress'], tables: true, charts: true,
+    language, periods: [period], sections: ['progress', 'players'], tables: true, charts: true,
     title: '', conclusion: '', recommendations: '',
-  });
-  const periodicReport = generated.sections[0].rows.find(row => row[3] === 'Periodična');
+  })));
+  const periodicReport = generated[0].sections[0].rows.find(row => row[3] === 'Periodična');
   const periodicAnalysis = summarizePaired(pairedAbilities(analytics.details, 'latest'));
   assert.ok(Math.abs(Number(periodicReport?.[8]) - periodicAnalysis.progress!) < 1e-12);
   assert.equal(periodicReport?.[9], periodicAnalysis.count);
@@ -167,6 +167,11 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   const names = [...manifest.players].sort((a, b) => String(a.last_name).localeCompare(String(b.last_name), 'hr') ||
     String(a.first_name).localeCompare(String(b.first_name), 'hr')).map(row => `${row.first_name} ${row.last_name}`);
   assert.deepEqual(report.rows.map(row => row[0]), names);
+  for (const document of generated) {
+    const sorted = [...manifest.players].sort((a, b) => String(a.last_name).localeCompare(String(b.last_name), document.language) ||
+      String(a.first_name).localeCompare(String(b.first_name), document.language)).map(row => `${row.first_name} ${row.last_name}`);
+    assert.deepEqual(document.sections[1].rows.map(row => row[0]), sorted);
+  }
 });
 
 test('offline dry-run has no connection and apply requires exact project and school confirmation', () => {

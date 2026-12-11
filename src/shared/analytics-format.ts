@@ -24,3 +24,14 @@ export function isReportPercentage(columns: string[], row: readonly unknown[], i
   return (heading?.endsWith('%') || heading?.endsWith('(%)')) || (index > 0 && metricHeaders.has(columns[0]) &&
     typeof row[0] === 'string' && row[0].endsWith('%') && (index === 1 || (index === 2 && ['B', 'Turnirske', 'Tournament'].includes(heading))));
 }
+
+export function formatProgress(value: number | null, language: 'hr' | 'en'): string {
+  if (value === null) return '—';
+  return new Intl.NumberFormat(language, { maximumFractionDigits: 2, signDisplay: 'exceptZero' }).format(value);
+}
+
+export function progressMethod(language: 'hr' | 'en'): string {
+  return language === 'hr'
+    ? 'Prosjek promjena od početne do posljednje usporedive evaluacije po igraču, među svim izvorima.'
+    : 'Average change from baseline to the latest comparable assessment per player across all sources.';
+}

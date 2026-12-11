@@ -89,3 +89,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Ljestvice grafikona, intervali histograma, tvorba korelacijske matrice i odvojeni grafikoni rezultata utakmica.
 - [x] Ujednačeno zaglavlje PDF-a, portretni i pejzažni ispis širokih tablica, abecedni popisi i provjera CSV i Excel izvoza.
 - [ ] Vlasnički pregled i odobrenje Pull Requesta. Provjera RLS-a na stvarnoj bazi ostaje izvan ovog zadatka.
+
+- [x] Završna dorada skupina stupaca, prijeloma A4, čitljivosti razvojne matrice, lokalizacije napretka i zadanog sortiranja pregleda igrača.

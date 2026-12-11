@@ -1,7 +1,7 @@
 import { ReportHeading } from './ReportDocumentView.tsx';
 import { reportPageStyle } from '../lib/report-output.ts';
 import { defaultReportLayout } from '../../shared/reports.ts';
-import { formatMeasure } from '../../shared/analytics-format.ts';
+import { formatMeasure, formatProgress, progressMethod } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { AnalyticsStatisticsView } from './AnalyticsStatisticsView.tsx';
@@ -26,7 +26,7 @@ type View = typeof views[number];
 type Row = AnalyticsDashboard['rows'][number];
 type Period = TrainingPeriodType | 'semester';
 type Column = { key: keyof Row; label: string; unit?: string; coverage?: 'minutesCount' | 'goalsCount' | 'assistsCount' };
-type Metric = { label: string; value: number | null; unit?: string; note?: string; target?: View };
+type Metric = { label: string; value: number | null; unit?: string; note?: string; target?: View; signed?: boolean };
 const filterClass = 'mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900';
 const panelClass = 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 
@@ -36,9 +36,9 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
 
 function Metrics({ items, go, language }: { items: Metric[]; language: 'hr' | 'en'; go?: (view: View) => void }) {
   return <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
-    {items.map(({ label, value, unit, note, target }) => {
+    {items.map(({ label, value, unit, note, target, signed }) => {
       const content = <><span className="block text-xs font-medium text-slate-600">{label}</span>
-        <strong className="my-1 block text-xl tabular-nums text-slate-900 sm:text-2xl">{formatMeasure(value, language, unit)}</strong>
+        <strong className="my-1 block text-xl tabular-nums text-slate-900 sm:text-2xl">{signed ? formatProgress(value, language) : formatMeasure(value, language, unit)}</strong>
         {note && <span className="block text-xs text-slate-500">{note}</span>}</>;
       return target && go
         ? <button className={`${panelClass} text-left hover:border-green-600 focus-visible:outline-green-700`} key={label} onClick={() => go(target)}>{content}</button>
@@ -118,6 +118,8 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   const absent = l('Neopravdani izostanci', 'Unexcused absences');
   const unknown = l('Nepoznati statusi', 'Unknown statuses');
   const format = (value: number | null) => formatMeasure(value, language);
+  const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeZone: 'Europe/Zagreb' });
+  const calendarDate = (value?: string | null) => value ? dateFormat.format(new Date(`${value}T12:00:00Z`)) : '—';
   const coverage = l('Pokrivenost evidencije', 'Record coverage');
   const goals = l('Golovi', 'Goals');
   const assists = l('Asistencije', 'Assists');
@@ -269,7 +271,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
     <p className="self-end text-sm text-slate-600 sm:col-span-2" aria-live="polite">
       {invalid ? period === 'semester' ? l('Odaberite sezonu s postavljenom sportskom polusezonom.', 'Select a season with a configured sporting half-season.')
         : period === 'season' ? l('Odaberite natjecateljsku sezonu.', 'Select a competition season.') : l('Odaberite valjano razdoblje.', 'Select a valid period.')
-        : `${datePeriod.dateFrom ?? '—'} → ${datePeriod.dateTo ?? '—'} · Europe/Zagreb`}
+        : `${calendarDate(datePeriod.dateFrom)} → ${calendarDate(datePeriod.dateTo)} · Europe/Zagreb`}
     </p>
   </div>;
 
@@ -285,9 +287,9 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   function content(analytics: AnalyticsOverview) {
     const { details, summary, attendance_breakdown: att } = analytics;
     const { dashboard: data, scoring, training, attendance_quality: quality } = details;
-    const pair = (count: number, denominator: number) => `${samples} ${count}/${denominator}`;
+    const pair = (count: number, denominator: number) => `${samples} ${format(count)}/${format(denominator)}`;
     const scored = (key: 'sport' | 'final' | 'discipline') =>
-      ({ value: data.scores[key], note: `${samples} ${data.scores[`${key}Count`]}` });
+      ({ value: data.scores[key], note: `${samples} ${format(data.scores[`${key}Count`])}` });
     const trends = data.trend.filter((item) => view !== 'training' || item.held > 0);
     const series = (label: string, key: 'sport' | 'final' | 'discipline' | 'attendance' | 'trainingSport' | 'trainingFinal', count: 'sportCount' | 'finalCount' | 'disciplineCount' | 'known' | 'trainingSportCount' | 'trainingFinalCount') =>
       ({ label, values: trends.map((item) => item[key]), counts: trends.map((item) => item[count]) });
@@ -315,8 +317,8 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       { label: final, ...scored('final'), unit: ' / 10', target: 'discipline' },
       { label: regularLabel, value: details.matches.regular.fixtures, note: `${l('Poznati rezultati', 'Known results')} ${details.matches.regular.known_results}`, target: 'matches' },
       { label: tournamentsLabel, value: details.tournaments.length, target: 'matches' },
-      { label: l('Napredak prema početnoj evaluaciji', 'Progress from baseline'), value: data.progression.average,
-        note: `${l('Igrača', 'Players')} ${data.progression.players} · ${samples} ${data.progression.evaluations}`, target: 'abilities' },
+      { label: l('Napredak prema početnoj evaluaciji', 'Progress from baseline'), value: data.progression.average, signed: true,
+        note: `${progressMethod(language)} ${l('Usporedivi igrači', 'Comparable players')} · ${format(data.progression.players)}`, target: 'abilities' },
     ];
     if (view === 'overview') return <><Metrics language={language} items={kpis} go={tab} /><div className="grid gap-3 lg:grid-cols-2">
       {scoreTrend}{trend(l('Disciplina kroz vrijeme (%)', 'Discipline over time (%)'), [series(discipline, 'discipline', 'disciplineCount')], 100, '%')}{attendanceTrend}
@@ -408,7 +410,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         <Panel title={l('Plasmani na turnirima', 'Tournament placements')}>
           {!details.tournaments.length && <p className="text-sm text-slate-500">{empty}</p>}
           <ul className="divide-y divide-slate-100 text-sm">{details.tournaments.map((item) => <li className="flex justify-between gap-2 py-2" key={item.id}>
-            <span>{item.name} · {item.start_date}{item.start_date === item.end_date ? '' : ` → ${item.end_date}`}</span><strong>{format(item.placement)}</strong>
+            <span>{item.name} · {calendarDate(item.start_date)}{item.start_date === item.end_date ? '' : ` → ${calendarDate(item.end_date)}`}</span><strong>{format(item.placement)}</strong>
           </li>)}</ul>
         </Panel>
         <Panel title={l('Učinak igrača', 'Player performance')}><PlayerTable hr={hr} rows={data.rows} openPlayer={openPlayer} columns={[
@@ -449,12 +451,18 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   return <div className="min-w-0 space-y-4 pb-8" data-analytics>
     <style>{`${reportPageStyle(defaultReportLayout, 'analytics')} @media print {
       [data-analytics] { page: analytics; color: #0b1d39; }
-      [data-analytics] :is(header, h2, h3) { break-after: avoid; }
+      [data-analytics] :is(header, h2, h3, thead) { break-after: avoid; }
+      [data-analytics] :is(th, td) button { min-height: 0; }
+      [data-analytics] section { padding-block: 0.6em; }
+      [data-analytics] :is(section > h3 + *, [data-analytics-matrix-lead] + *, tbody > tr:first-child) { break-before: avoid; }
+      [data-analytics] [data-analytics-matrix-lead] { break-inside: avoid; break-after: avoid; }
+      [data-analytics] [data-analytics-development] td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
       [data-analytics] svg { max-width: 100%; }
-      [data-analytics] thead { display: table-header-group; }
+      [data-analytics] thead { display: table-header-group; break-inside: avoid; }
       [data-analytics] tr, [data-analytics] figure { break-inside: avoid; }
       [data-analytics] table { width: 100%; }
-      [data-analytics] th, [data-analytics] td { white-space: normal; overflow-wrap: anywhere; }
+      [data-analytics] th { white-space: normal; overflow-wrap: normal; word-break: normal; }
+      [data-analytics] td { white-space: normal; overflow-wrap: anywhere; }
     }`}</style>
     <h2 className="print:hidden flex items-center gap-2 text-xl font-bold text-slate-900 sm:text-2xl"><BarChart3 className="text-green-700" size={23} />{l('Analitika', 'Analytics')}</h2>
     {filters}
@@ -474,7 +482,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
             subtitle={view === 'statistics' ? undefined : labels[view]} logo={school?.logo} metadata={[
               ...filterRows.map(([label, ...values]): [string, string] => [String(label), values.map(value => {
                 if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value ?? '—';
-                return new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeZone: 'Europe/Zagreb' }).format(new Date(`${value}T12:00:00Z`));
+                return calendarDate(value);
               }).join(' · ')]),
               [l('Autor', 'Author'), user ? `${user.first_name} ${user.last_name}` : '—'],
               [l('Datum izrade', 'Prepared on'), new Intl.DateTimeFormat(language, {

@@ -1,4 +1,4 @@
-import { displayPercentage } from '../../shared/analytics-format.ts';
+import { displayPercentage, formatProgress, progressMethod } from '../../shared/analytics-format.ts';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, ArrowRight, CalendarDays, ClipboardCheck, RefreshCw, Users } from 'lucide-react';
 import { dashboardPeriods, obligationStatuses, obligationTypes, type AdvancedDashboard, type AdvancedDashboardQuery,
@@ -74,11 +74,11 @@ function Select({ label, value, options, onChange }: { label: string; value: str
   </label>;
 }
 
-function Metric({ label, value, unit, detail, icon, n, l }: { label: string; value: number | null; unit?: string;
-  detail?: string; icon?: ReactNode; n: Intl.NumberFormat; l: Translation }) {
+function Metric({ label, value, unit, detail, icon, n, l, formatted }: { label: string; value: number | null; unit?: string;
+  detail?: string; icon?: ReactNode; n: Intl.NumberFormat; l: Translation; formatted?: string }) {
   return <div className="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
     <div className="flex items-start gap-2 text-sm font-medium text-slate-600 dark:text-slate-300">{icon}{label}</div>
-    <div className="mt-1 break-words text-xl font-bold tabular-nums">{value === null ? l('Nedostupno', 'Unavailable') : n.format(unit === '%' ? displayPercentage(value) : value)}
+    <div className="mt-1 break-words text-xl font-bold tabular-nums">{value === null ? l('Nedostupno', 'Unavailable') : formatted ?? n.format(unit === '%' ? displayPercentage(value) : value)}
       {value !== null && unit && <span className="ml-1 text-xs font-medium">{unit}</span>}</div>
     {detail && <div className="mt-1 text-xs text-slate-600 dark:text-slate-300">{detail}</div>}
   </div>;
@@ -258,8 +258,9 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
       {metric(l('Turnirske utakmice', 'Tournament matches'), history.matches.tournament.fixtures)}
       {metric(l('Turniri', 'Tournaments'), history.tournaments)}
       {metric(l('Aktivni razvojni ciljevi', 'Active development goals'), history.activeGoals)}
-      {metric(l('Napredak prema početnoj evaluaciji', 'Progress from baseline'), history.progress.average, undefined,
-        n.format(history.progress.players) + ' ' + l('usporedivih igrača · posljednja evaluacija po igraču, svi izvori', 'comparable players · latest assessment per player, all sources'))}
+      <Metric label={l('Napredak prema početnoj evaluaciji', 'Progress from baseline')} value={history.progress.average}
+        formatted={formatProgress(history.progress.average, language)} n={n} l={l}
+        detail={`${progressMethod(language)} ${l('Usporedivi igrači', 'Comparable players')} · ${n.format(history.progress.players)}`} />
     </div>
     {history.categories.length > 0 && <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
