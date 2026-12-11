@@ -29,3 +29,10 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 ## Demonstracijska škola
 
 Škola i računi za NK Demo kreiraju se kroz postojeće sučelje. Izvanmrežni generator veže sportske podatke uz taj identitet i priprema transakcijske pakete za SQL Editor. [Upute](docs/demo-school.md)
+
+## Analitika i izlazni dokumenti
+
+- Stopa prisutnosti koristi poznate ishode. Pokrivenost koristi očekivane ishode iz potvrđenog ili pouzdano rekonstruiranog sastava. Odsutnost zapisa prikazuje se kao nepoznat ishod.
+- Dashboard uspoređuje početnu evaluaciju s posljednjom usporedivom evaluacijom po igraču među svim izvorima. Napredna analitika i izvješća navode izvor i skup igrača.
+- Analitika i generator izvješća dijele zaglavlje i pravila A4 ispisa. Pejzažni ispis široku tablicu prikazuje u cijelosti, a portretni dijeli stupce u cjeline s ponovljenim identitetom. Numeriranje ovisi o podršci preglednika za CSS rubne okvire. Ako preglednik ipak dodaje URL, datum ili vlastito zaglavlje, u njegovu dijalogu ispisa isključuje se opcija zaglavlja i podnožja.
+- CSV zadržava lokalizaciju i postojeći razdjelnik pojedinog izvoza. Excel zadržava numeričke tipove, uz zaseban prikaz postotaka.

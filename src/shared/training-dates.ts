@@ -1,3 +1,4 @@
+import { percentage } from './analytics-format.ts';
 import {
   TrainingPeriodType,
   TrainingStatus,
@@ -390,9 +391,7 @@ export function computeTrainingsSummary(
     avgDenom > 0 ? Math.round(total_duration_minutes / avgDenom) : 0;
 
   const attendance_rate =
-    attRateRecordedSum > 0
-      ? Math.round((attRatePresentSum / attRateRecordedSum) * 100)
-      : null;
+    percentage(attRatePresentSum, attRateRecordedSum);
 
   return {
     total_trainings,

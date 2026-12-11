@@ -6,8 +6,8 @@ export function reportOutputName(report: GeneratedReport, section?: string) {
   return ['SN', report.template, ...dates, section].filter(Boolean).join('-');
 }
 
-export function reportPageStyle(layout: ReportLayout) {
-  return `@page {
+export function reportPageStyle(layout: ReportLayout, name?: 'analytics') {
+  return `@page${name ? ` ${name}` : ''} {
     size: A4 ${layout.orientation};
     margin: 15mm 12mm 17mm;
     @top-left { content: "ŠN"; color: #14532d; font: 10px sans-serif; }

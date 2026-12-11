@@ -13,6 +13,7 @@ export interface StatisticsSelection {
 export interface StatisticalPlayer {
   id: string;
   name: string;
+  sortName?: string;
   baseline: AbilityRatings | null;
   followUp: AbilityRatings | null;
   baselineDate: string | null;
@@ -195,4 +196,25 @@ export function analyticsInsights(overview: AnalyticsOverview, statistics: Analy
         values: [sorted[0].index, sorted[0].stats.mean, sorted.at(-1)!.index, sorted.at(-1)!.stats.mean] });
   }
   return insights;
+}
+
+export function histogram(values: readonly number[]) {
+  const valid = values.filter(Number.isFinite);
+  if (!valid.length) return [];
+  let minimum = valid[0];
+  let maximum = valid[0];
+  for (const value of valid) {
+    minimum = Math.min(minimum, value);
+    maximum = Math.max(maximum, value);
+  }
+  if (minimum === maximum) return [{ lower: minimum, upper: maximum, count: valid.length }];
+  const count = Math.min(10, Math.ceil(Math.sqrt(valid.length)));
+  const boundaries = [minimum, ...Array.from({ length: count - 1 }, (_, index) =>
+    minimum + (maximum - minimum) * (index + 1) / count), maximum];
+  const bins = boundaries.slice(1).map((upper, index) => ({ lower: boundaries[index], upper, count: 0 }));
+  for (const value of valid) {
+    const index = bins.findIndex(({ upper }) => value < upper);
+    bins[index < 0 ? bins.length - 1 : index].count++;
+  }
+  return bins;
 }

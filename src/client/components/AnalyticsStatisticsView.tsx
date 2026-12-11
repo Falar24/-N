@@ -1,6 +1,7 @@
+import { displayPercentage, formatExportNumber, formatMeasure } from '../../shared/analytics-format.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import { abilityFields } from '../../shared/scoring.ts';
-import { analyticsInsights, correlation, describe, metricValue, statisticalAxes,
+import { analyticsInsights, correlation, describe, histogram, metricValue, statisticalAxes,
   type AnalyticsInsight, type AnalyticsStatistics, type Exclusion, type StatisticalAxis, type StatisticalPlayer,
   type StatisticsSelection } from '../../shared/analytics-statistics.ts';
 import { getTodayInZagreb } from '../../shared/training-dates.ts';
@@ -12,21 +13,25 @@ import { AnalyticsBars, useAnalyticsChartWidth } from './AnalyticsCharts.tsx';
 const box = 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 const field = 'mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm';
 const emptyPlayers: StatisticalPlayer[] = [];
-const short = (value: number | null, digits = 2) => value === null ? '—' : Number(value.toFixed(digits));
+const formatter = (hr: boolean) => (value: number | null, digits = 2) =>
+  value === null ? '—' : new Intl.NumberFormat(hr ? 'hr' : 'en', { maximumFractionDigits: digits }).format(value);
 const numeric = (value: number | null) => value === null ? null : Number(value.toFixed(5));
+const percentCell = (value: number | null) => value === null ? null : formatExportNumber(displayPercentage(value));
 
-function Scatter({ points, x, y, open, focus, active }: {
-  points: ReturnType<typeof correlation>['points']; x: string; y: string;
+function Scatter({ points, x, y, xAxis, yAxis, hr, open, focus, active }: {
+  points: ReturnType<typeof correlation>['points']; x: string; y: string; xAxis: StatisticalAxis; yAxis: StatisticalAxis; hr: boolean;
   open: (id: string) => void; focus: (id: string) => void; active?: string;
 }) {
-  const scale = (values: number[]) => {
+  const short = formatter(hr);
+  const scale = (values: number[], axis: StatisticalAxis) => {
+    if (axis === 'attendance' || axis === 'discipline') return { min: 0, max: 100 };
     const min = Math.min(...values);
     const max = Math.max(...values);
     const margin = (max - min) * 0.06 || 1;
     return { min: min - margin, max: max + margin };
   };
-  const horizontal = scale(points.map((point) => point.x));
-  const vertical = scale(points.map((point) => point.y));
+  const horizontal = scale(points.map((point) => point.x), xAxis);
+  const vertical = scale(points.map((point) => point.y), yAxis);
   const { ref, width } = useAnalyticsChartWidth();
   const left = 64;
   const right = width - 28;
@@ -64,19 +69,6 @@ function Scatter({ points, x, y, open, focus, active }: {
   </figure>;
 }
 
-function histogram(values: number[]) {
-  if (!values.length) return [];
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  if (min === max) return [{ label: String(short(min)), count: values.length }];
-  const count = Math.min(10, Math.ceil(Math.sqrt(values.length)));
-  const step = (max - min) / count;
-  const bins = Array.from({ length: count }, (_, index) =>
-    ({ label: `${short(min + index * step, 4)} – ${short(min + (index + 1) * step, 4)}`, count: 0 }));
-  for (const value of values) bins[Math.min(count - 1, Math.floor((value - min) / step))].count++;
-  return bins;
-}
-
 const sources = ['periodic', 'final'] as const;
 type Mode = 'baseline' | 'followUp' | 'difference';
 
@@ -86,6 +78,7 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
   openPlayer: (id: string) => void; filters: AnalyticsCsvRow[];
 }) {
   const l = (a: string, b: string) => hr ? a : b;
+  const short = formatter(hr);
   const [semester, setSemester] = useState<StatisticsSelection['semester']>('autumn');
   const [source, setSource] = useState<StatisticsSelection['source']>('periodic');
   const [data, setData] = useState<AnalyticsStatistics | null>(null);
@@ -138,10 +131,10 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
     currentMode === 'baseline' ? player.baseline?.[key] ?? null : currentMode === 'followUp' ? player.followUp?.[key] ?? null : metricValue(player, key);
   const heat = players.filter((player) => player.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => {
-      if (sort.key === 'name') return (sort.ascending ? 1 : -1) * a.name.localeCompare(b.name, hr ? 'hr' : 'en');
+      if (sort.key === 'name') return (sort.ascending ? 1 : -1) * (a.sortName ?? a.name).localeCompare(b.sortName ?? b.name, 'hr');
       const av = getScore(a, sort.key, mode);
       const bv = getScore(b, sort.key, mode);
-      return (av === null ? bv === null ? 0 : 1 : bv === null ? -1 : (sort.ascending ? 1 : -1) * (av - bv)) || a.name.localeCompare(b.name);
+      return (av === null ? bv === null ? 0 : 1 : bv === null ? -1 : (sort.ascending ? 1 : -1) * (av - bv)) || (a.sortName ?? a.name).localeCompare(b.sortName ?? b.name, 'hr');
     });
   const descriptiveAbility = abilityFields.find((item) => item === description);
   const canShowGrades = abilityFields.some((item) => item === description);
@@ -150,7 +143,11 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
     return key ? getScore(player, key, distributionMode) : metricValue(player, description);
   });
   const descriptive = describe(values);
-  const bins = histogram(values.filter((value): value is number => value !== null));
+  const distribution = histogram(values.filter((value): value is number => value !== null));
+  const bins = distribution.map(({ lower, upper, count }, index) => ({ count,
+    label: lower === upper ? short(lower, 4)
+      : `[${short(lower, 4)} · ${short(upper, 4)}${index === distribution.length - 1 ? ']' : ')'}`,
+  }));
   const descriptionLabels = [l('Valjani zapisi', 'Valid records'), l('Sredina', 'Mean'), l('Medijan', 'Median'), l('Minimum', 'Minimum'),
     l('Maksimum', 'Maximum'), l('Standardna devijacija uzorka', 'Sample standard deviation'), l('Prvi kvartil', 'First quartile'),
     l('Treći kvartil', 'Third quartile'), l('Interkvartilni raspon', 'Interquartile range')];
@@ -182,7 +179,9 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       `Lowest mean change: ${attributes[v[0]]} (${f(v[1])}). Highest: ${attributes[v[2]]} (${f(v[3])}). Both values use the same players.`);
     return `${axes[key as StatisticalAxis]}: ${f(v[0])} · ${l('prosječna razlika između potvrđene početne i naknadne ocjene', 'mean difference between confirmed baseline and follow-up')}`;
   };
-  const period = (window: { from?: string; to?: string }) => `${window.from ?? '—'} → ${window.to ?? '—'}`;
+  const dates = new Intl.DateTimeFormat(hr ? 'hr' : 'en', { dateStyle: 'medium', timeZone: 'Europe/Zagreb' });
+  const calendarDate = (date?: string) => date ? dates.format(new Date(`${date}T12:00:00Z`)) : '—';
+  const period = (window: { from?: string; to?: string }) => `${calendarDate(window.from)} → ${calendarDate(window.to)}`;
   const smallNote = l('Mali uzorak', 'Small sample');
   const unavailable = l('Nedostupno', 'Unavailable');
   const noData = l('Nema dovoljnih usporedivih podataka.', 'Insufficient comparable data.');
@@ -192,10 +191,11 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
     [titles.scatter, axes[x], axes[y]], ['Spearman ρ', numeric(scatter.coefficient)],
     ['95 % CI', numeric(scatter.confidence?.[0] ?? null), numeric(scatter.confidence?.[1] ?? null)],
     [l('Dostupni / uključeni / isključeni', 'Available / included / excluded'), scatter.available, scatter.included, scatter.excluded],
-    [l('Pokrivenost uzorka (%)', 'Sample coverage (%)'), numeric(scatter.coverage)],
+    [l('Pokrivenost uzorka (%)', 'Sample coverage (%)'), percentCell(scatter.coverage)],
     [l('Samo zapisana prisutnost', 'Recorded attendance only'), scatter.recordedOnly],
     ...Object.entries(scatter.exclusions).map(([key, count]): AnalyticsCsvRow => [exclusions[key as Exclusion], count]),
-    ...(scatter.included >= 5 ? scatter.points.map((point): AnalyticsCsvRow => [point.name, numeric(point.x), numeric(point.y)]) : []),
+    ...(scatter.included >= 5 ? scatter.points.map((point): AnalyticsCsvRow => [point.name, x === 'attendance' || x === 'discipline' ? percentCell(point.x) : numeric(point.x),
+      y === 'attendance' || y === 'discipline' ? percentCell(point.y) : numeric(point.y)]) : []),
     [titles.matrix, 'X', 'Y', 'ρ', 'n', l('Napomena', 'Note')],
     ...statisticalAxes.flatMap((column, j) => statisticalAxes.map((row, i): AnalyticsCsvRow =>
       [titles.matrix, axes[row], axes[column], numeric(cell(i, j).coefficient), cell(i, j).included, cell(i, j).small ? smallNote : null])),
@@ -207,7 +207,7 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       l('Disciplinski zapisi', 'Discipline records'), l('Poznata minutaža', 'Known minutes records'), l('Nastupi', 'Appearances')],
     ...heat.map((player): AnalyticsCsvRow => [player.name, period({ from: player.baselineDate ?? undefined, to: player.followUpDate ?? undefined }),
       ...abilityFields.map((key) => numeric(getScore(player, key, mode))), player.knownTrainings, player.expectedTrainings,
-      numeric(player.coverage), player.disciplineCount, player.minutesCount, player.appearances]),
+      percentCell(player.coverage), player.disciplineCount, player.minutesCount, player.appearances]),
     [titles.insights],
     ...observations.map((item): AnalyticsCsvRow => [formatInsight(item), item.from ?? null, item.to ?? null, item.count]),
   ];
@@ -241,14 +241,14 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
           </select></label>
         </div>
         <p className="my-2 text-sm">{axes[x]} × {axes[y]} · {l('Dostupni / uključeni / isključeni', 'Available / included / excluded')} {scatter.available} / {scatter.included} / {scatter.excluded}
-          {' · '}{l('Pokrivenost uzorka', 'Sample coverage')} {short(scatter.coverage)}{scatter.coverage !== null && '%'}</p>
+          {' · '}{l('Pokrivenost uzorka', 'Sample coverage')} {formatMeasure(scatter.coverage, hr ? 'hr' : 'en', '%')}</p>
         <p className="mb-2 text-sm">Spearman ρ = {short(scatter.coefficient, 3)} · 95 % CI {scatter.confidence ? `[${short(scatter.confidence[0], 3)}, ${short(scatter.confidence[1], 3)}]` : unavailable} {scatter.small && ` · ${smallNote}`}</p>
         {scatter.recordedOnly > 0 && <p className="text-sm">{l('Samo zabilježena prisutnost, bez pouzdanog očekivanog sastava', 'Recorded attendance only, without a reliable expected roster')} · {scatter.recordedOnly}</p>}
         {!!Object.keys(scatter.exclusions).length && <ul className="my-2 list-inside list-disc text-sm text-slate-600">
           {Object.entries(scatter.exclusions).map(([key, count]) => <li key={key}>{exclusions[key as Exclusion]} · {count}</li>)}
         </ul>}
         {scatter.included >= 5 ? <>
-          <Scatter points={scatter.points} x={axes[x]} y={axes[y]} focus={setFocus} active={focus} open={openPlayer} />
+          <Scatter points={scatter.points} x={axes[x]} y={axes[y]} xAxis={x} yAxis={y} hr={hr} focus={setFocus} active={focus} open={openPlayer} />
           <label className="block max-w-sm text-sm print:hidden">{l('Odaberi točku ili igrača', 'Select a point or player')}
             <select className={field} value={representative?.id ?? ''} onChange={(event) => setFocus(event.target.value)}>
               <option value="">{l('Odaberi igrača', 'Select player')}</option>{scatter.points.map((point) => <option key={point.id} value={point.id}>{point.name}</option>)}
@@ -262,17 +262,16 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       </section>
       <section className={box}>
         <h3 className="font-bold">{titles.matrix}</h3>
-        <p className="my-2 text-sm text-slate-600">{l('Svaka ćelija koristi svoje potpune parove. Zeleno označava pozitivnu, crveno negativnu povezanost.', 'Each cell uses its own complete pairs. Green denotes positive and red negative association.')}</p>
+        <p className="my-2 text-sm text-slate-600">{l('Svaka ćelija koristi svoje potpune parove. Zeleno označava pozitivnu, crveno negativnu povezanost. Nula je bijela, a crtica na sivoj podlozi označava nedostupnu vrijednost.', 'Each cell uses its own complete pairs. Green denotes positive and red negative association. Zero has a white background; a dash on gray indicates unavailable data.')}</p>
         <div className="overflow-x-auto print:overflow-visible"><table data-analytics-correlation className="w-full text-center text-xs print:table-fixed">
           <thead><tr><th scope="col">ρ / n</th>{statisticalAxes.map((axis) => <th scope="col" className="min-w-20 p-2 [overflow-wrap:anywhere] print:min-w-0 print:p-1" key={axis}>{axes[axis]}</th>)}</tr></thead>
           <tbody>{statisticalAxes.map((row, i) => <tr key={row}>
             <th scope="row" className="p-2 text-left [overflow-wrap:anywhere] print:p-1">{axes[row]}</th>
             {statisticalAxes.map((column, j) => {
               const result = cell(i, j);
-              const color = result.coefficient === null ? '#f1f5f9' : result.coefficient >= 0
-                ? `rgba(22, 163, 74, ${Math.abs(result.coefficient) * 0.42})`
-                : `rgba(220, 38, 38, ${Math.abs(result.coefficient) * 0.42})`;
-              return <td key={column} className="border border-white p-1.5 tabular-nums print:p-1" style={{ backgroundColor: color }}>
+              const color = result.coefficient === null ? '#e2e8f0' : result.coefficient === 0 ? '#ffffff'
+                : result.coefficient > 0 ? '#bbf7d0' : '#fecaca';
+              return <td key={column} className="border border-slate-300 p-1.5 tabular-nums print:p-1 print:[print-color-adjust:exact]" style={{ backgroundColor: color, color: '#0f172a' }}>
                 {row !== column ? <button className="block min-h-10 w-full" aria-label={`${axes[row]} × ${axes[column]} · ρ ${short(result.coefficient, 3)} · n ${result.included}`}
                   onClick={() => { setX(column); setY(row); }}><b>{short(result.coefficient, 3)}</b><br />n = {result.included}{result.small && <small className="block">{smallNote}</small>}</button>
                   : <><b>{short(result.coefficient, 3)}</b><br />n = {result.included}{result.small && <small className="block">{smallNote}</small>}</>}
@@ -295,7 +294,9 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
         <dl className="my-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
           {descriptionLabels.map((label, index) => <div key={label}><dt>{label}</dt><dd className="font-bold">{short(statsValues[index])}</dd></div>)}
         </dl>
-        <AnalyticsBars values={bins} empty={noData} />
+        <p className="mb-2 text-sm">{l('Broj igrača po intervalu. Desna granica uključena je samo u posljednjem intervalu.',
+          'Players per interval. Only the last interval includes its upper bound.')}</p>
+        <AnalyticsBars neutral language={hr ? 'hr' : 'en'} values={bins} empty={noData} />
       </section>
       <section className={box}>
         <h3 className="mb-3 font-bold">{titles.development}</h3>
@@ -338,8 +339,8 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       <div className="mt-2 space-y-2 text-sm text-slate-700">
         <p>{l('Po igraču se koristi jedna potvrđena početna i posljednja odabrana naknadna evaluacija iste polusezone. Mjere događaja računaju se nakon početne do uključivo datuma naknadne evaluacije. Nepoznata minutaža bilo kojeg evidentiranog nastupa isključuje par s minutažom.',
           'Each player contributes one confirmed baseline and the latest selected follow-up from the same half-season. Event metrics cover dates after the baseline through the follow-up date. Unknown minutes for any recorded appearance exclude minutes pairs.')}</p>
-        <p>{l('Prisutnost traži osam poznatih ishoda i najmanje 80 % pokrivenosti kad su očekivanja evidentirana za sve održane treninge u povijesti kategorije. Inače se koristi samo zabilježena prisutnost. Postoci pokrivenosti parova koriste broj dostupnih igrača kao nazivnik.',
-          'Attendance requires eight known outcomes and at least 80% coverage when expectations are recorded for all held trainings in the category history. Otherwise, only recorded attendance is used. Pair coverage uses the available players as the denominator.')}</p>
+        <p>{l('Prisutnost traži osam poznatih ishoda i najmanje 80 % pokrivenosti kad je očekivani sastav poznat za sve relevantne treninge. Potvrđeni sastavi imaju prednost pred povijesno rekonstruiranima. Uz nepoznati sastav prikazuje se stopa poznatih ishoda bez postotka pokrivenosti. Postoci pokrivenosti parova koriste broj dostupnih igrača kao nazivnik.',
+          'Attendance requires eight known outcomes and at least 80% coverage when the expected roster is known for all relevant sessions. Confirmed rosters take precedence over reconstructed rosters. If a roster is unknown, the known-outcome attendance rate has no coverage percentage. Pair coverage uses the available players as the denominator.')}</p>
         <p>{l('Spearman koristi prosječne rangove kod izjednačenja. Za 0–4 para nema analize, za 5–9 postoji samo grafikon, a za 10–29 koeficijent nosi upozorenje. Za 30–2.000 parova koristi se 600 ponovljivih bootstrap uzoraka parova igrača i percentili 2,5 i 97,5 %, ako je barem 95 % procjena valjano i interval nije degeneriran. Interval pretpostavlja neovisnost igrača.',
           'Spearman uses average ranks for ties. There is no analysis for 0–4 pairs, a plot only for 5–9, and a small-sample warning for 10–29. For 30–2,000 pairs, the interval uses the 2.5th and 97.5th percentiles of 600 reproducible player-pair bootstrap samples when at least 95% of estimates are valid and the interval is non-degenerate. The interval assumes independent players.')}</p>
         <p>{l('Kvartili koriste linearnu interpolaciju na položaju (n − 1)p. Standardna devijacija uzorka koristi nazivnik n − 1. Razlike i povezanosti opisuju promatrane podatke. Korelacija ne dokazuje uzročnost.',

@@ -1,3 +1,4 @@
+import { percentage } from '../shared/analytics-format.ts';
 import { attendanceStatus, trainingAttendanceCoverage, trainingAttendanceMembers } from './training-attendance-coverage.ts';
 export { attendanceStatus } from './training-attendance-coverage.ts';
 import type { ReportPlayerFacts } from '../shared/reports.ts';
@@ -37,9 +38,7 @@ export interface AnalyticsData {
 }
 
 type ScopedFact = Pick<TrainingSession, 'school_id' | 'category_id' | 'season_id'>;
-const round = (value: number) => Number(value.toFixed(2));
-const average = (values: number[]) => values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
-const percentage = (part: number, total: number) => total ? Math.round(part * 100 / total) : null;
+const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 const index = <T>(items: T[], key: (item: T) => string) => new Map(items.map((item) => [key(item), item]));
 function group<T, Key extends string>(items: T[], key: (item: T) => Key) {
   const groups = new Map<Key, T[]>();
@@ -89,7 +88,7 @@ function evaluationProgress(points: AnalyticsEvaluationPoint[], baselines: Semes
         point.ratings[field] - baseline[field]))])) as AnalyticsProgress['change'];
       return {
         category_id, season_id, semester: semester!, source, players: latest.length, evaluations: entries.length, change,
-        average_ability_change: round(abilityMean(change)),
+        average_ability_change: abilityMean(change),
       };
     });
 }
@@ -112,6 +111,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
     (!scope.dateTo || item.valid_from <= scope.dateTo) && (!scope.dateFrom || !item.valid_to || item.valid_to >= scope.dateFrom)),
   (item) => item.category_id);
   const selected = (id: string) => !scope.playerId || scope.playerId === id;
+  const sortName = (player: Player) => `${player.last_name}, ${player.first_name}`;
+  const nameOrder = (left: string, right: string) => left.localeCompare(right, 'hr');
   const players = index(data.players.filter((item) => item.school_id === schoolId), (item) => item.id);
   const authorizedPeople = [...new Set([
     ...data.history.filter(allowed).map((item) => item.player_id),
@@ -120,8 +121,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
       .flatMap((items) => items.filter(allowed).map((item) => item.player_id)),
   ])].flatMap((id) => {
     const player = players.get(id);
-    return player ? [{ id, name: `${player.first_name} ${player.last_name}` }] : [];
-  }).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return player ? [{ id, name: `${player.first_name} ${player.last_name}`, sortName: sortName(player) }] : [];
+  }).sort((a, b) => nameOrder(a.sortName, b.sortName) || a.id.localeCompare(b.id));
   const belongs = (categoryId: string) => new Set([
     ...(histories.get(categoryId) ?? []).map((item) => item.player_id),
     ...[...players.values()].filter((item) => item.category_id === categoryId &&
@@ -320,9 +321,11 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
     const excused = countStatus('excused');
     const unexcused = countStatus('unexcused');
     const unclassified = countStatus('unclassified');
-    const unknown = countStatus('unknown');
-    const known = rows.length - unknown;
+    const unknownOutsideExpected = rows.filter(item => item.status === 'unknown' &&
+      !coverageByTraining.get(item.training_id)?.members?.has(item.player_id)).length;
+    const known = rows.length - countStatus('unknown');
     const { expected, recorded: expectedRecorded } = coverageTotals(categoryId, playerId ?? scope.playerId);
+    const unknown = unknownOutsideExpected + (expected === null ? 0 : expected - expectedRecorded);
     const trainingScores = within(events).flatMap(({ type, scores }) => type === 'training' && scores.sport !== null ? [scores.sport] : []);
     const byCode = Object.fromEntries(Object.keys(EVALUATION_REMARK_CATALOG).map((code) => [code, 0])) as Record<EvaluationRemarkCode, number>;
     const reasons = Object.fromEntries(Object.values(AbsenceReason).map((reason) => [reason, 0])) as Record<AbsenceReason, number>;
@@ -437,8 +440,10 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
       const count = (status: ReturnType<typeof attendanceStatus>) => att.length ? att.filter((item) => item.status === status).length : null;
       const expected = coverageTotals(category.id, id);
       const stats = matchStats([], apps).player_stats;
-      return { id, name: `${p.first_name} ${p.last_name}`, category_id: category.id, category: category.name, season: seasons.get(category.season_id)?.name ?? '',
-        present: count('present'), late: count('late'), excused: count('excused'), absent: count('unexcused'), unknown: count('unknown'),
+      return { id, name: `${p.first_name} ${p.last_name}`, sortName: sortName(p), category_id: category.id, category: category.name, season: seasons.get(category.season_id)?.name ?? '',
+        present: count('present'), late: count('late'), excused: count('excused'), absent: count('unexcused'),
+        unknown: expected.expected === null ? count('unknown') : expected.expected - expected.recorded +
+          att.filter(item => item.status === 'unknown' && !coverageByTraining.get(item.training_id)?.members?.has(id)).length,
         attendance: percentage(known.filter((item) => item.status === 'present' || item.status === 'late').length, known.length),
         coverage: percentage(expected.recorded, expected.expected ?? 0),
         regular: apps.length ? apps.filter((item) => !playedMatches.get(item.match_id)?.tournament_id).length : null,
@@ -468,7 +473,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
         counts: [stats.minutes_played.count, stats.goals.count, stats.assists.count],
       };
     };
-    return [...byPlayer].map(([id, associations]): ReportPlayerFacts => {
+    return [...byPlayer].sort(([a], [b]) => nameOrder(sortName(players.get(a)!), sortName(players.get(b)!)) || a.localeCompare(b))
+      .map(([id, associations]): ReportPlayerFacts => {
       const player = players.get(id)!;
       const app = byAppearance.get(id) ?? [];
       const scored = byEvent.get(id) ?? [];
@@ -509,7 +515,7 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
         matches: [app, app.filter((item) => !playedMatches.get(item.match_id)?.tournament_id),
           app.filter((item) => playedMatches.get(item.match_id)?.tournament_id)].map(appearancesFor),
       };
-    }).sort((a, b) => a.name.localeCompare(b.name) || a.category.localeCompare(b.category) || a.season.localeCompare(b.season));
+    });
   })() : undefined;
   const absenceReasons: Record<string, number> = {};
   for (const { status, event, record } of trainingAttendance) {
@@ -567,24 +573,38 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
         const within = (date: string) => baseline && followUp && baseline.training_date < date && date <= followUp.date;
         const logs = (attendanceByPlayer.get(id) ?? []).filter((item) => within(item.date));
         const history = scopedHistory.get(id) ?? [];
-        const heldInMembership = held.filter((item) => within(item.session_date) && history.some((entry) =>
-          entry.category_id === item.category_id && entry.valid_from <= item.session_date &&
-          (!entry.valid_to || entry.valid_to >= item.session_date)));
-        const expected = logs.filter((item) => item.event?.expected);
-        const reliable = heldInMembership.length > 0 && expected.length > 0 &&
-          heldInMembership.every((item) => discipline.has(keyFor('training', item.id, id)));
-        const known = (reliable ? expected : logs).filter((item) => item.status !== 'unknown');
+        const coveredTrainings = new Set<string>();
+        const loggedTrainings = new Set(logs.map((item) => item.training_id));
+        let unknownRoster = false;
+        for (const training of held) {
+          if (!within(training.session_date)) continue;
+          const { members } = coverageByTraining.get(training.id)!;
+          if (members) {
+            if (members.has(id)) coveredTrainings.add(training.id);
+            continue;
+          }
+          if (loggedTrainings.has(training.id) || history.some((entry) =>
+            entry.category_id === training.category_id && entry.season_id === training.season_id &&
+            entry.valid_from <= training.session_date && (!entry.valid_to || training.session_date < entry.valid_to)) ||
+            (player.category_id === training.category_id && player.joined_date <= training.session_date &&
+              (player.status === PlayerStatus.ACTIVE || player.status === PlayerStatus.INJURED))) {
+            unknownRoster = true;
+          }
+        }
+        const reliable = coveredTrainings.size > 0 && !unknownRoster;
+        const known = logs.filter((item) => item.status !== 'unknown' &&
+          (!reliable || coveredTrainings.has(item.training_id)));
         const playerScores = (disciplineByPlayer.get(id) ?? []).filter((item) => within(item.date))
           .flatMap((item) => item.scores.discipline === null ? [] : [item.scores.discipline]);
         const played = (appearancesByPlayer.get(id) ?? []).filter((item) => within(playedMatches.get(item.match_id)!.match_date));
         const minutes = summarizeAppearances(played).minutes_played;
         return [{
-          id, name: `${player.first_name} ${player.last_name}`,
+          id, name: `${player.first_name} ${player.last_name}`, sortName: sortName(player),
           baseline: baseline ? pickAbilityRatings(baseline) : null, followUp: followUp?.ratings ?? null,
           baselineDate: baseline?.training_date ?? null, followUpDate: followUp?.date ?? null,
-          attendance: known.length ? 100 * known.filter((item) => item.status === 'present' || item.status === 'late').length / known.length : null,
-          knownTrainings: known.length, expectedTrainings: reliable ? expected.length : null,
-          coverage: reliable ? 100 * known.length / expected.length : null,
+          attendance: percentage(known.filter((item) => item.status === 'present' || item.status === 'late').length, known.length),
+          knownTrainings: known.length, expectedTrainings: reliable ? coveredTrainings.size : null,
+          coverage: percentage(known.length, reliable ? coveredTrainings.size : null),
           discipline: average(playerScores), disciplineCount: playerScores.length,
           minutes: minutes.count && minutes.count === played.length ? minutes.total : null, minutesCount: minutes.count, appearances: played.length,
         }];

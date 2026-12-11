@@ -1,3 +1,4 @@
+import { formatMeasure, isReportPercentage } from '../../shared/analytics-format.ts';
 import { printAnalytics } from '../lib/analytics-print.ts';
 import React, { useEffect, useState } from 'react';
 import { abilityFields } from '../../shared/scoring.ts';
@@ -12,7 +13,8 @@ import { AnalyticsBars, AnalyticsTrend } from './AnalyticsCharts.tsx';
 const box = 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 const field = 'block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm';
 const button = 'min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-medium hover:bg-slate-50 disabled:opacity-40';
-const show = (value: string | number | null | undefined) => typeof value === 'number' ? +value.toFixed(2) : value ?? '—';
+const show = (value: string | number | null | undefined, hr: boolean, unit = '') =>
+  typeof value === 'number' ? formatMeasure(value, hr ? 'hr' : 'en', unit) : value ?? '—';
 const txt = (hr: boolean, a: string, b: string) => hr ? a : b;
 type Load = (filters: AnalyticsDateRange & { seasonId?: string; categoryId?: string; playerId?: string }) => Promise<AnalyticsOverview>;
 type Labels = Record<AnalyticsEvaluationSource, string>;
@@ -23,7 +25,8 @@ const sourceLabels = (hr: boolean): Labels => hr ? {
   training: 'Training', match: 'Match', tournament: 'Tournament', general: 'General' };
 const abilityNames = (hr: boolean) => hr ? ['Tehničke', 'Taktičke', 'Fizičke', 'Mentalne'] : ['Technical', 'Tactical', 'Physical', 'Mental'];
 
-function DataTable({ headings, rows, empty, openPlayer }: {
+function DataTable({ headings, rows, empty, openPlayer, hr }: {
+  hr: boolean;
   headings: string[]; rows: AnalyticsCsvRow[]; empty: string; openPlayer?: (row: number) => void;
 }) {
   if (!rows.length) return <p className="text-sm text-slate-500">{empty}</p>;
@@ -31,7 +34,7 @@ function DataTable({ headings, rows, empty, openPlayer }: {
     <thead className="bg-slate-50"><tr>{headings.map((label, index) => <th key={index} scope="col" className="px-3 py-2">{label}</th>)}</tr></thead>
     <tbody className="divide-y divide-slate-100">{rows.map((row, index) => <tr key={index}>
       {row.map((cell, column) => <td key={column} className="px-3 py-2 tabular-nums">
-        {openPlayer && column === 0 ? <button className="min-h-11 text-left underline" onClick={() => openPlayer(index)}>{show(cell)}</button> : show(cell)}
+        {openPlayer && column === 0 ? <button className="min-h-11 text-left underline" onClick={() => openPlayer(index)}>{show(cell, hr)}</button> : show(cell, hr, isReportPercentage(headings, row, column) ? '%' : '')}
       </td>)}
     </tr>)}</tbody>
   </table></div>;
@@ -39,7 +42,7 @@ function DataTable({ headings, rows, empty, openPlayer }: {
 
 export function AnalyticsExportButtons({ hr, rows }: { hr: boolean; rows: AnalyticsCsvRow[] }) {
   return <div className="flex flex-wrap gap-2 print:hidden">
-    <button className={button} disabled={!rows.length} onClick={() => downloadAnalytics(rows)}>{txt(hr, 'Izvezi CSV', 'Export CSV')}</button>
+    <button className={button} disabled={!rows.length} onClick={() => downloadAnalytics(rows, hr ? 'hr' : 'en')}>{txt(hr, 'Izvezi CSV', 'Export CSV')}</button>
     <button className={button} onClick={() => printAnalytics(false)}>{txt(hr, 'Ispis stranice / PDF', 'Print page / PDF')}</button>
     <button className={button} onClick={() => printAnalytics(true)}>{txt(hr, 'Ispis svih rezultata / PDF', 'Print all results / PDF')}</button>
   </div>;
@@ -100,7 +103,7 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
     : mode === 'average' ? l('Prosjek periodičnih', 'Periodic average') : l('Završna', 'Final');
   const differences: AnalyticsCsvRow[] = abilityFields.map((key, index) => [names[index],
     paired.baseline?.[key] ?? null, paired.followUp?.[key] ?? null,
-    paired.baseline && paired.followUp ? Math.round((paired.followUp[key] - paired.baseline[key]) * 100) / 100 : null]);
+    paired.baseline && paired.followUp ? paired.followUp[key] - paired.baseline[key] : null]);
   const headings = [l('Sposobnost', 'Ability'), base, next, l('Razlika', 'Difference')];
   const coverage: AnalyticsCsvRow[] = [[l('Napreduju', 'Improved'), paired.improved], [l('Bez promjene', 'Unchanged'), paired.unchanged],
     [l('Pad ocjena', 'Declined'), paired.declined], [l('Nedovoljno podataka', 'Insufficient data'), Math.max(0, total - paired.count)],
@@ -125,10 +128,10 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
       {!paired.count && <p className="my-2 text-sm">{l('Napredak je nedostupan bez potvrđene početne i naknadne evaluacije iste polusezone.', 'Progress requires a confirmed baseline and follow-up in the same half-season.')}</p>}
       <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-2">
         {paired.count > 0 && <Radar labels={names} hr={hr} ratings={[{ label: base, values: paired.baseline }, { label: next, values: paired.followUp }]} />}
-        <div><DataTable headings={headings} rows={differences} empty={empty} />
-          <p className="mt-2 text-sm">{l('Prosječan napredak', 'Average progress')} · {show(paired.progress)}</p></div>
+        <div><DataTable hr={hr} headings={headings} rows={differences} empty={empty} />
+          <p className="mt-2 text-sm">{l('Prosječan napredak', 'Average progress')} · {show(paired.progress, hr)}</p></div>
       </div>
-      {!!total && <div className="mt-3"><AnalyticsBars segmented empty={empty} values={coverage.slice(0, 4).map(([label, count]) => ({ label: String(label), count: Number(count) }))} /></div>}
+      {!!total && <div className="mt-3"><AnalyticsBars segmented language={hr ? 'hr' : 'en'} empty={empty} values={coverage.slice(0, 4).map(([label, count]) => ({ label: String(label), count: Number(count) }))} /></div>}
       <div className="mt-3"><AnalyticsExportButtons hr={hr} rows={[
         ...filters,
         [l('Vrsta usporedbe', 'Comparison type'), selectedMode], headings, ...differences, ...coverage, evaluationHead, ...evaluationRows,
@@ -140,7 +143,7 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
       </select></label>
       <AnalyticsTrend labels={days} limit={10} unit="" empty={empty} samples={l('Zapisa', 'Records')} language={hr ? 'hr' : 'en'}
         series={abilityFields.map((key, index) => ({ label: names[index], values: means.map((mean) => mean?.[key] ?? null), counts: daily.map((items) => items.length) }))} />
-      <DataTable headings={evaluationHead} rows={evaluationRows} empty={empty} openPlayer={(index) => openPlayer(records[index].player_id)} />
+      <DataTable hr={hr} headings={evaluationHead} rows={evaluationRows} empty={empty} openPlayer={(index) => openPlayer(records[index].player_id)} />
     </section>
   </>;
 }
@@ -180,7 +183,7 @@ export function GoalAnalysis({ result, hr, openPlayer }: { result: AnalyticsOver
         [txt(hr, 'Neostvareni', 'Unachieved'), goals.length - result.summary.achieved_plans_count], [txt(hr, 'Istekao rok', 'Overdue'), overdue.length]].map(([label, value]) =>
         <div key={label}><dt>{label}</dt><dd className="font-bold">{value}</dd></div>)}
     </dl>
-    <DataTable headings={hr ? ['Igrač', 'Cilj', 'Status', 'Rok', 'Ostvarenje (%)', 'Rok istekao'] : ['Player', 'Goal', 'Status', 'Due date', 'Completion (%)', 'Overdue']}
+    <DataTable hr={hr} headings={hr ? ['Igrač', 'Cilj', 'Status', 'Rok', 'Ostvarenje (%)', 'Rok istekao'] : ['Player', 'Goal', 'Status', 'Due date', 'Completion (%)', 'Overdue']}
       rows={goals.map((goal) => [dashboard.players.find((item) => item.id === goal.player_id)?.name ?? '', goal.title, labels[goal.status],
         goal.target_date, goal.progress_percent, overdue.includes(goal) ? txt(hr, 'Da', 'Yes') : '—'])}
       empty={txt(hr, 'Nema spremljenih ciljeva.', 'No recorded goals.')} openPlayer={(index) => openPlayer(goals[index].player_id)} />
@@ -206,13 +209,13 @@ export function PlayerAnalyticsProfile({ result, hr, openPlayer, close, filters 
       </div>
       <AnalyticsExportButtons hr={hr} rows={[...filters, ...overviewExport(result, 'profile')]} />
       <h4 className="my-3 font-semibold">{l('Povijest kategorija u odabranom opsegu', 'Category history in selected scope')}</h4>
-      <DataTable headings={hr ? ['Kategorija', 'Sezona', 'Od', 'Do'] : ['Category', 'Season', 'From', 'To']}
+      <DataTable hr={hr} headings={hr ? ['Kategorija', 'Sezona', 'Od', 'Do'] : ['Category', 'Season', 'From', 'To']}
         rows={profile.history.map((item) => [item.category, item.season, item.from, item.to])} empty={l('Nema povijesti u razdoblju.', 'No history in the period.')} />
       <h4 className="my-3 font-semibold">{l('Potvrđene početne reference', 'Confirmed baseline references')}</h4>
-      <DataTable headings={[l('Datum', 'Date'), l('Polusezona', 'Half-season'), ...abilityNames(hr)]}
+      <DataTable hr={hr} headings={[l('Datum', 'Date'), l('Polusezona', 'Half-season'), ...abilityNames(hr)]}
         rows={details.baseline_references.map((item) => [item.date, item.semester === 'autumn' ? l('Jesen', 'Autumn') : l('Proljeće', 'Spring'),
           ...abilityFields.map((key) => item.ratings[key])])} empty={l('Nema potvrđene početne reference.', 'No confirmed baseline.')} />
-      <DataTable headings={[l('Pokazatelj', 'Metric'), l('Vrijednost', 'Value')]} rows={[
+      <DataTable hr={hr} headings={[l('Pokazatelj', 'Metric'), l('Vrijednost', 'Value')]} rows={[
         ...(Object.keys(metrics) as (keyof Metrics)[]).filter((key) => !excluded.has(key)).map((key): AnalyticsCsvRow =>
           [[labels[key][0], labels[key][1]].filter(Boolean).join(' · '), metrics[key]]),
         [l('Kašnjenja', 'Late arrivals'), attendance.late], [l('Opravdani izostanci', 'Excused absences'), attendance.excused],
@@ -379,22 +382,22 @@ export function AnalyticsComparisons({ result, categories, seasons, season, cate
         [l('Kategorija', 'Category'), category || null], [l('Igrač', 'Player'), player || null], headings, ...dateRows, ...rows]} />
       {kind === 'players' && <div className="mt-3 flex flex-wrap gap-2 print:hidden">{visible.map((item) => <button key={item.label}
         className={button} onClick={() => item.id && openPlayer(item.id)}>{item.label}</button>)}</div>}
-      <DataTable headings={headings} rows={[...dateRows, ...rows]} empty={empty} />
+      <DataTable hr={hr} headings={headings} rows={[...dateRows, ...rows]} empty={empty} />
       {!periods && <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
         {(['technical', 'tactical', 'physical', 'mental', 'sport', 'discipline', 'final', 'attendance', 'progress', 'trainings', 'appearances', 'minutes', 'goals', 'assists'] as const).map((key) =>
-          <MetricChart key={key} title={labels[key][0]} unit={labels[key][1]} entries={visible.map((item, index) => ({ label: item.label, value: metrics[index][key] }))} />)}
+          <MetricChart hr={hr} key={key} title={labels[key][0]} unit={labels[key][1]} entries={visible.map((item, index) => ({ label: item.label, value: metrics[index][key] }))} />)}
       </div>}
     </>}
   </section>;
 }
 
-function MetricChart({ title, unit, entries }: { title: string; unit: string; entries: { label: string; value: number | null }[] }) {
+function MetricChart({ title, unit, entries, hr }: { hr: boolean; title: string; unit: string; entries: { label: string; value: number | null }[] }) {
   const max = unit === '%' ? 100 : unit === '/10' ? 10 : Math.max(1, ...entries.map((item) => Math.abs(item.value ?? 0)));
   const signed = entries.some((item) => (item.value ?? 0) < 0);
   return <figure data-analytics-metric className="min-w-0 rounded-lg border p-3 print:break-inside-avoid">
     <figcaption className="mb-2 text-sm font-semibold [overflow-wrap:anywhere]">{title}{unit && ` (${unit})`}</figcaption>
     <ul className="space-y-2 text-xs">{entries.map(({ label, value }) => <li key={label}>
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2"><span className="[overflow-wrap:anywhere]">{label}</span><b className="tabular-nums">{show(value)}</b></div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2"><span className="[overflow-wrap:anywhere]">{label}</span><b className="tabular-nums">{show(value, hr, unit === '%' ? '%' : '')}</b></div>
       {value !== null && <svg viewBox={signed ? '-100 0 200 6' : '0 0 100 6'} preserveAspectRatio="none" aria-hidden
         className="mt-1 h-1.5 w-full rounded bg-slate-100">
         <rect x={Math.min(0, value * 100 / max)} width={Math.abs(value) * 100 / max} height="6" fill={value < 0 ? '#b91c1c' : '#15803d'} />

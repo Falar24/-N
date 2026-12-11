@@ -1,3 +1,4 @@
+import { formatMeasure, percentage } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -1076,7 +1077,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs font-medium text-slate-500">{t.trainings.summary.attendanceRate}</p>
           <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
-            {summary.attendance_rate !== null ? `${summary.attendance_rate}%` : '—'}
+            {summary.attendance_rate !== null ? `${formatMeasure(summary.attendance_rate, language, '%')}` : '—'}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5 truncate">
             {t.trainings.summary.attendanceRateHint}
@@ -1156,7 +1157,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
                   const sum = tr.attendance_summary;
                   const present = sum.present + sum.late;
                   const absent = sum.absent + sum.excused;
-                  const pct = sum.recorded > 0 ? Math.round((present / sum.recorded) * 100) : null;
+                  const pct = percentage(present, sum.recorded);
                   const coachesText = formatCoachNames(tr);
 
                   return (
@@ -1224,7 +1225,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
                       </td>
 
                       <td className="py-3.5 px-4 align-top whitespace-nowrap text-right font-mono tabular-nums text-xs font-bold text-slate-900">
-                        {pct !== null ? `${pct}%` : '—'}
+                        {pct !== null ? `${formatMeasure(pct, language, '%')}` : '—'}
                       </td>
 
                       {canMutateTrainings && (
@@ -1267,7 +1268,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
               const sum = tr.attendance_summary;
               const present = sum.present + sum.late;
               const absent = sum.absent + sum.excused;
-              const pct = sum.recorded > 0 ? Math.round((present / sum.recorded) * 100) : null;
+              const pct = percentage(present, sum.recorded);
               const coachesText = formatCoachNames(tr);
 
               return (
@@ -1297,7 +1298,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
                     {pct !== null && (
                       <span className="font-mono tabular-nums text-xs font-bold text-[#16A34A] shrink-0">
-                        {pct}%
+                        {formatMeasure(pct, language, '%')}
                       </span>
                     )}
                   </div>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryRepository } from '../src/server/db/in-memory-repository.ts';
 import { createSeededStore } from '../src/server/db/store.ts';
-import { analyticsInsights, bootstrapSpearman, correlation, describe, spearman, type StatisticalPlayer } from '../src/shared/analytics-statistics.ts';
+import { analyticsInsights, bootstrapSpearman, correlation, describe, histogram, spearman, type StatisticalPlayer } from '../src/shared/analytics-statistics.ts';
 import { analyticsPlayerPage } from '../src/client/lib/analytics.ts';
 import { analyticsCsv, overviewExport } from '../src/client/lib/analytics-export.ts';
 
@@ -50,6 +50,9 @@ test('paired bootstrap is reproducible and omits unavailable or degenerate inter
   const interval = bootstrapSpearman(values);
   assert.ok(interval && interval[0] < spearman(values)! && interval[1] > spearman(values)!);
   assert.deepEqual(bootstrapSpearman(values), interval);
+  // Independently computed using Python statistics.correlation on average ranks.
+  assert.ok(Math.abs(interval[0] - 0.6726533014818706) < 1e-12);
+  assert.ok(Math.abs(interval[1] - 0.9037122801655378) < 1e-12);
   assert.equal(bootstrapSpearman(values.slice(0, 29)), null);
   assert.equal(bootstrapSpearman(values.map(([x]) => [x, x] as const)), null);
 });
@@ -93,7 +96,8 @@ test('statistical cohort applies season, semester, source, authorization and bas
   const result = observations.players.find((item) => item.id === record.player_id)!;
   assert.equal(result.knownTrainings, 7); // 6–12 September; days 5 and 14 are outside the assessment window
   assert.equal(result.followUp?.technical_rating, 7);
-  assert.equal(result.coverage, null);
+  assert.equal(result.expectedTrainings, 8);
+  assert.equal(result.coverage, 87.5); // Historical membership explains the missing outcome.
   assert.equal(result.minutes, null);
   assert.equal(observations.players.filter((item) => item.id === record.player_id).length, 1);
   assert.equal((await repo.getAnalyticsOverview(school, { ...filters, assignedCatIds: new Set(['cat-demo-a-26-u13']) })).details.statistics?.players.length, 0);
@@ -128,4 +132,14 @@ test('all-results view uses the same search and sort as paging and exports beyon
   assert.equal(list.allRows.length, rows.length);
   const csv = analyticsCsv(overviewExport(overview, 'attendance'));
   assert.ok(list.allRows.every((item) => csv.includes(item.name)));
+});
+
+test('histograms keep negative values, shared boundaries and constant samples', () => {
+  assert.deepEqual(histogram([-3, -2, -1, 0, 0, 1, 2, 3, 3, NaN]), [
+    { lower: -3, upper: -1, count: 2 },
+    { lower: -1, upper: 1, count: 3 },
+    { lower: 1, upper: 3, count: 4 },
+  ]);
+  assert.deepEqual(histogram([2, 2, Infinity]), [{ lower: 2, upper: 2, count: 2 }]);
+  assert.deepEqual(histogram([]), []);
 });

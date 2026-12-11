@@ -50,10 +50,10 @@
   .report-print-host .report-document-section { padding-top: 0.6em; margin-top: 0.6em; }
   .report-print-host :is(header, .report-section-heading, h2, h3) { break-after: avoid; }
   .report-print-host :is(.report-chart, tr) { break-inside: avoid; }
-  .report-print-host .report-chart { filter: grayscale(1); max-width: 120mm; margin-inline: auto; }
+  .report-print-host .report-chart { max-width: 120mm; margin-inline: auto; }
   .report-print-host .report-table-scroll { overflow: visible; }
   .report-print-host table { table-layout: fixed; font-size: 0.88em; }
-  .report-print-host table.report-wide-table { font-size: 0.76em; }
+  .report-print-host table.report-wide-table { font-size: 0.88em; }
   .report-print-host thead { display: table-header-group; }
   .report-print-host tbody { display: table-row-group; }
   .report-print-host :is(th, td) { overflow-wrap: anywhere; }
@@ -62,4 +62,20 @@
 .report-print-host .report-chart { max-width: 120mm; margin-inline: auto; }
 @media screen {
   .report-document table.report-wide-table { min-width: 48rem; }
+}
+
+.report-portrait-tables { display: none; }
+.report-document .report-season { white-space: nowrap; overflow-wrap: normal; }
+.report-column-group h4 { font-weight: 600; break-after: avoid; }
+
+@media print {
+  .report-print-host .report-screen-table { display: none; }
+  .report-print-host .report-portrait-tables { display: block; }
+  .report-print-host .report-column-group + .report-column-group { margin-top: 1em; }
+  .report-print-host .report-wide-table th { hyphens: auto; overflow-wrap: anywhere; }
+}
+
+@media print {
+  [data-analytics-print-heading].report-document { border: 0; padding: 0; background: white; }
+  [data-analytics-print-heading] .report-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

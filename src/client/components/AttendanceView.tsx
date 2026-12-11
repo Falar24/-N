@@ -1,3 +1,4 @@
+import { formatMeasure, percentage } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -225,7 +226,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
                 {filteredTrainings.map((tr) => {
                   const sum = tr.attendance_summary;
                   const present = sum.present + sum.late;
-                  const pct = sum.recorded > 0 ? Math.round((present / sum.recorded) * 100) : null;
+                  const pct = percentage(present, sum.recorded);
                   return (
                     <tr
                       key={tr.id}
@@ -265,7 +266,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
                           {sum.recorded}/{sum.total_players}
                         </p>
                         {pct !== null && (
-                          <p className="text-[#16A34A] font-semibold mt-0.5">{pct}%</p>
+                          <p className="text-[#16A34A] font-semibold mt-0.5">{formatMeasure(pct, language, '%')}</p>
                         )}
                       </td>
                     </tr>
@@ -280,7 +281,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
             {filteredTrainings.map((tr) => {
               const sum = tr.attendance_summary;
               const present = sum.present + sum.late;
-              const pct = sum.recorded > 0 ? Math.round((present / sum.recorded) * 100) : null;
+              const pct = percentage(present, sum.recorded);
               return (
                 <button
                   key={tr.id}
@@ -298,7 +299,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
                     </div>
                     <span className="font-mono tabular-nums text-slate-700">
                       {sum.recorded}/{sum.total_players}
-                      {pct !== null ? ` (${pct}%)` : ''}
+                      {pct !== null ? ` (${formatMeasure(pct, language, '%')})` : ''}
                     </span>
                   </div>
 

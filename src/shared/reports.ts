@@ -103,8 +103,17 @@ export interface ReportConfiguration {
   recommendations: string;
 }
 
+export interface MatchResultSeries {
+  label: string;
+  known: number;
+  fixtures: number;
+  outcomes: { label: string; count: number | null; percentage: number | null }[];
+  goals: { label: string; count: number | null }[];
+}
+
 export type ReportChart =
   | { kind: 'radar'; labels: string[]; ratings: { label: string; values: AbilityRatings | null }[] }
+  | { kind: 'matchResults'; series: MatchResultSeries[] }
   | { kind: 'bars'; values: { label: string; count: number }[] }
   | { kind: 'trend'; labels: string[]; limit: number; unit: string; series: { label: string; values: (number | null)[]; counts: number[] }[] };
 

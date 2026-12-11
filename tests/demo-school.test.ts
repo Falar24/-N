@@ -1,3 +1,6 @@
+import { pairedAbilities, summarizePaired } from '../src/shared/analytics-comparison.ts';
+import { buildGeneratedReport } from '../src/server/report-generator.ts';
+import { formatMeasure } from '../src/shared/analytics-format.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -12,7 +15,7 @@ import { AcademyDataStore } from '../src/server/db/store.ts';
 import { buildReportDocument } from '../src/server/reports.ts';
 import { scoreEvent, type EventDiscipline } from '../src/shared/scoring.ts';
 import type { Tournament } from '../src/shared/match-events.ts';
-import { ReportType } from '../src/shared/types.ts';
+import { ReportType, UserRole } from '../src/shared/types.ts';
 
 const today = '2026-12-11';
 const manifest = makeManifest(today);
@@ -98,6 +101,56 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
 
   const filters = { assignedCatIds: null, seasonId: String(manifest.seasons[0].id), dateFrom: '2026-08-01', dateTo: '2026-11-30' };
   const analytics = await repo.getAnalyticsOverview(schoolId, filters);
+  const quality = analytics.details.attendance_quality;
+  assert.equal(quality.unknown, 3);
+  assert.equal(quality.explicitly_expected, 1020);
+  assert.equal(quality.explicitly_expected_recorded, 1017);
+  assert.equal(quality.explicit_coverage, 1017 / 1020 * 100);
+  assert.equal(formatMeasure(quality.explicit_coverage, 'hr', '%'), '99,71 %');
+  assert.equal(formatMeasure(99.999, 'en', '%'), '99.99%');
+  assert.equal(formatMeasure(100, 'hr', '%'), '100 %');
+  assert.equal(formatMeasure(null, 'hr', '%'), '—');
+  const statistical = await repo.getAnalyticsOverview(schoolId, {
+    ...filters, statistics: { semester: 'autumn', source: 'periodic' },
+  });
+  const outcomes = statistical.details.statistics!.players;
+  assert.equal(outcomes.length, 20);
+  assert.ok(outcomes.every(row => row.expectedTrainings === 50));
+  assert.equal(outcomes.filter(row => row.knownTrainings === 49 && row.coverage === 98).length, 3);
+  assert.equal(outcomes.filter(row => row.knownTrainings === 50 && row.coverage === 100).length, 17);
+  const fields = ['technical_rating', 'tactical_rating', 'physical_rating', 'mental_rating'];
+  const referenceProgress = (rows: DemoRow[]) => {
+    const latest = new Map([...rows].sort((a, b) => String(a.evaluation_date).localeCompare(String(b.evaluation_date))
+      || String(a.id).localeCompare(String(b.id))).map(row => [row.player_id, row]));
+    return [...latest.values()].flatMap(row => fields.map(field => Number(row[field]) - 6))
+      .reduce((sum, value) => sum + value, 0) / (4 * latest.size);
+  };
+  for (const [source, rows] of [
+    ['periodic', manifest.periodic_player_evaluations.filter(row => row.kind === 'periodic')],
+    ['final', manifest.periodic_player_evaluations.filter(row => row.kind === 'final')],
+    ['match', manifest.player_evaluations.filter(row => row.match_id)],
+    ['tournament', manifest.player_evaluations.filter(row => row.tournament_id)],
+  ] as const) {
+    const progress = analytics.details.progress.find(row => row.source === source)!;
+    assert.ok(Math.abs(progress.average_ability_change - referenceProgress(rows)) < 1e-12, source);
+  }
+  const period = { kind: 'custom' as const, from: filters.dateFrom, to: filters.dateTo };
+  const author = { id: accounts[0].id, first_name: 'Tena', last_name: 'Ogledna', school_id: schoolId,
+    email: accounts[0].email, role: UserRole.SCHOOL_ADMIN, active: true, is_demo: true, created_at: today, updated_at: today };
+  const generated = await buildGeneratedReport(repo, schoolId, author, {
+    template: 'category', categoryId: String(manifest.categories[0].id), seasonId: filters.seasonId,
+    language: 'hr', periods: [period], sections: ['progress'], tables: true, charts: true,
+    title: '', conclusion: '', recommendations: '',
+  });
+  const periodicReport = generated.sections[0].rows.find(row => row[3] === 'Periodična');
+  const periodicAnalysis = summarizePaired(pairedAbilities(analytics.details, 'latest'));
+  assert.ok(Math.abs(Number(periodicReport?.[8]) - periodicAnalysis.progress!) < 1e-12);
+  assert.equal(periodicReport?.[9], periodicAnalysis.count);
+  const latestAll = referenceProgress([
+    ...manifest.periodic_player_evaluations, ...manifest.player_evaluations.filter(row => !row.training_id),
+  ]);
+  assert.equal(latestAll, 1.475);
+  assert.ok(Math.abs(analytics.details.dashboard.progression.average! - latestAll) < 1e-12);
   assert.equal(analytics.details.matches.regular.known_results, 17);
   assert.equal(analytics.details.matches.tournament.known_results, 7);
   const other = await repo.getAnalyticsData('other-school', { assignedCatIds: null });
@@ -111,6 +164,9 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   assert.equal(dashboardCalendar(data, result.evaluationEvents).filter(item => item.date > today && ['TRAINING', 'MATCH'].includes(item.type)).length, 3);
   const report = await buildReportDocument(repo, schoolId, { ...filters, type: ReportType.ATTENDANCE, language: 'hr' });
   assert.ok(report.sections.some(section => section.rows.length >= 20));
+  const names = [...manifest.players].sort((a, b) => String(a.last_name).localeCompare(String(b.last_name), 'hr') ||
+    String(a.first_name).localeCompare(String(b.first_name), 'hr')).map(row => `${row.first_name} ${row.last_name}`);
+  assert.deepEqual(report.rows.map(row => row[0]), names);
 });
 
 test('offline dry-run has no connection and apply requires exact project and school confirmation', () => {

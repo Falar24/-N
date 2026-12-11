@@ -1,3 +1,5 @@
+import type { MatchResultSeries } from '../../shared/reports.ts';
+import { formatMeasure } from '../../shared/analytics-format.ts';
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { layoutTimeTicks, timePosition } from '../lib/analytics-chart-layout.ts';
 
@@ -54,7 +56,10 @@ function TrendChart({ labels, series, limit, unit, samples, language, printFrien
   const height = width < 450 ? 210 : 250;
   const bottom = height - 33;
   const x = (index: number) => timePosition(timeline[index], timeline[0], timeline.at(-1)!, left, right);
-  const y = (value: number) => bottom - value / limit * (bottom - 14);
+  const observed = series.flatMap(({ values }) => values.filter((value): value is number => value !== null));
+  const min = Math.min(limit === 10 && unit !== '%' ? 1 : 0, ...observed);
+  const max = Math.max(limit, ...observed);
+  const y = (value: number) => bottom - (value - min) / (max - min) * (bottom - 14);
   const ticks = useMemo(() => {
     const context = document.createElement('canvas').getContext('2d');
     if (context) context.font = '12px system-ui, sans-serif';
@@ -66,15 +71,15 @@ function TrendChart({ labels, series, limit, unit, samples, language, printFrien
   const selected = points.find((point) => point.key === active);
   const detail = (point: typeof points[number]) => {
     const suffix = unit === '%' ? ' %' : unit ? ` ${unit}` : ' / 10';
-    return `${dates.format(timeline[point.at])} · ${point.item.label} · ${numbers.format(point.value)}${suffix} · ${samples} ${numbers.format(point.item.counts[point.at])}`;
+    return `${dates.format(timeline[point.at])} · ${point.item.label} · ${formatMeasure(point.value, language, unit === '%' ? '%' : '')}${unit === '%' ? '' : suffix} · ${samples} ${numbers.format(point.item.counts[point.at])}`;
   };
 
   return <div ref={ref} className="min-w-0 print:break-inside-avoid" data-analytics-trend>
     <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" fontFamily="system-ui, sans-serif" role="group"
       aria-label={language === 'hr' ? 'Vremenski grafikon' : 'Time series chart'}>
-      {[0, 0.5, 1].map((part) => <g key={part}>
-        <line x1={left} y1={y(limit * part)} x2={right} y2={y(limit * part)} stroke="#e2e8f0" />
-        <text data-axis="y" x={left - 7} y={y(limit * part) + 4} textAnchor="end" fontSize="12" fill="#475569">{numbers.format(limit * part)}{unit}</text>
+      {[min, (min + max) / 2, max].map((tick) => <g key={tick}>
+        <line x1={left} y1={y(tick)} x2={right} y2={y(tick)} stroke="#e2e8f0" />
+        <text data-axis="y" x={left - 7} y={y(tick) + 4} textAnchor="end" fontSize="12" fill="#475569">{formatMeasure(tick, language, unit)}</text>
       </g>)}
       {points.map(({ key, item, at, index, value }) => {
         const previous = at > 0 ? item.values[at - 1] : null;
@@ -119,24 +124,52 @@ function TrendChart({ labels, series, limit, unit, samples, language, printFrien
   </div>;
 }
 
-export function AnalyticsBars({ values, empty, segmented = false }: {
-  values: { label: string; count: number }[]; empty: string; segmented?: boolean;
+export function AnalyticsBars({ values, empty, segmented = false, neutral = false, language = 'hr' }: {
+  values: { label: string; count: number }[]; empty: string; segmented?: boolean; neutral?: boolean; language?: 'hr' | 'en';
 }) {
+  const color = (index: number) => neutral ? '#475569' : colors[index % colors.length];
   const total = values.reduce((sum, item) => sum + item.count, 0);
   if (!total) return <p className="text-sm text-slate-500">{empty}</p>;
   const max = Math.max(...values.map((item) => item.count));
   return <>
     {segmented && <svg viewBox="0 0 100 8" preserveAspectRatio="none" className="mb-3 h-3 w-full rounded" aria-hidden>
       {values.map(({ label, count }, index) => <rect key={label} x={values.slice(0, index).reduce((sum, item) => sum + item.count, 0) * 100 / total}
-        width={count * 100 / total} height="8" fill={colors[index % colors.length]} />)}
+        width={count * 100 / total} height="8" fill={color(index)} />)}
     </svg>}
     <ul className="space-y-2 text-sm text-slate-700" data-analytics-bars>
       {values.map(({ label, count }, index) => <li key={label}>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2"><span className="[overflow-wrap:anywhere]"><span className="mr-2 inline-block size-2 rounded-full" aria-hidden style={{ backgroundColor: colors[index % colors.length] }} />{label}</span><b className="tabular-nums">{count}</b></div>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2"><span className="[overflow-wrap:anywhere]"><span className="mr-2 inline-block size-2 rounded-full" aria-hidden style={{ backgroundColor: color(index) }} />{label}</span><b className="tabular-nums">{formatMeasure(count, language)}</b></div>
         {!segmented && <svg viewBox="0 0 100 6" preserveAspectRatio="none" className="mt-1 h-1.5 w-full rounded bg-slate-100" aria-hidden>
-          <rect width={count * 100 / max} height="6" fill={colors[index % colors.length]} />
+          <rect width={count * 100 / max} height="6" fill={color(index)} />
         </svg>}
       </li>)}
     </ul>
   </>;
+}
+
+export function MatchResultCharts({ series, language }: { series: MatchResultSeries[]; language: 'hr' | 'en' }) {
+  const hr = language === 'hr';
+  return <div className="grid gap-4 sm:grid-cols-2">
+    {series.map(item => {
+      const extent = Math.max(1, ...item.goals.map(goal => Math.abs(goal.count ?? 0)));
+      return <div key={item.label} className="min-w-0">
+        <h4 className="font-semibold">{item.label}</h4>
+        <p className="mb-2 text-sm">{hr ? 'Poznati rezultati' : 'Known results'} · {formatMeasure(item.known, language)} / {formatMeasure(item.fixtures, language)}</p>
+        <AnalyticsBars segmented language={language} empty={hr ? 'Nema poznatih rezultata.' : 'No known results.'}
+          values={item.outcomes.flatMap(point => point.count === null ? [] : [{
+            label: `${point.label} · ${formatMeasure(point.percentage, language, '%')}`, count: point.count,
+          }])} />
+        {item.known > 0 && <ul className="mt-3 space-y-2 text-sm">
+          {item.goals.map(({ label, count }) => count !== null && <li key={label}>
+            <div className="flex justify-between gap-2"><span>{label}</span><b>{formatMeasure(count, language)}</b></div>
+            <svg viewBox="0 0 100 6" preserveAspectRatio="none" className="h-1.5 w-full bg-slate-100" aria-hidden>
+              <line x1="50" x2="50" y1="0" y2="6" stroke="#64748b" />
+              <rect x={50 + Math.min(0, count) / extent * 50} width={Math.abs(count) / extent * 50} height="6"
+                fill={count < 0 ? '#9a3412' : '#1d4ed8'} />
+            </svg>
+          </li>)}
+        </ul>}
+      </div>;
+    })}
+  </div>;
 }

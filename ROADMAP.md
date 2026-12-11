@@ -82,3 +82,10 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 
 - [x] Deterministički skup U11, prikupljanje manifesta i transakcijski paketi za Supabase SQL Editor.
 - [ ] Vlasnički pregled i odobrenje prije izvršavanja nad Supabase projektom. [Upute](docs/demo-school.md)
+
+## Analitička točnost i kvaliteta izvješća
+
+- [x] Odgođeno zaokruživanje, potvrđeni sastavi u Naprednoj analitici i provjera zasebnih izvora napretka na determinističkim podacima.
+- [x] Ljestvice grafikona, intervali histograma, tvorba korelacijske matrice i odvojeni grafikoni rezultata utakmica.
+- [x] Ujednačeno zaglavlje PDF-a, portretni i pejzažni ispis širokih tablica, abecedni popisi i provjera CSV i Excel izvoza.
+- [ ] Vlasnički pregled i odobrenje Pull Requesta. Provjera RLS-a na stvarnoj bazi ostaje izvan ovog zadatka.

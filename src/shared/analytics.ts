@@ -131,6 +131,7 @@ export interface AnalyticsDetails {
 export interface AnalyticsPlayerOption {
   id: string;
   name: string;
+  sortName?: string;
 }
 
 export interface AnalyticsDashboard {
@@ -148,7 +149,7 @@ export interface AnalyticsDashboard {
   shootouts: { regular: number; tournament: number };
   progression: { average: number | null; players: number; evaluations: number };
   rows: {
-    id: string; name: string; category_id: string; category: string; season: string;
+    id: string; name: string; sortName?: string; category_id: string; category: string; season: string;
     present: number | null; late: number | null; excused: number | null; absent: number | null; unknown: number | null;
     attendance: number | null; coverage: number | null;
     regular: number | null; tournament: number | null;

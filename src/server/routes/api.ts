@@ -1,3 +1,4 @@
+import { percentage } from '../../shared/analytics-format.ts';
 import { confirmTrainingRoster, trainingRosterDetails } from '../training-roster.ts';
 import type { TrainingSession, AttendanceRosterItem } from '../../shared/types.ts';
 import { attendanceCoverageForRecords } from '../training-attendance-coverage.ts';
@@ -1242,7 +1243,7 @@ export function createApiRouter(
       const late = history.filter((h) => h.status === AttendanceStatus.LATE).length;
       const absent = history.filter((h) => h.status === AttendanceStatus.ABSENT).length;
       const excused = history.filter((h) => h.status === AttendanceStatus.EXCUSED).length;
-      const rate = total > 0 ? Math.round(((present + late) / total) * 100) : null;
+      const rate = percentage(present + late, total);
       const rated = history.filter((h) => h.training_rating !== null);
       const avg_training_rating =
         rated.length > 0
