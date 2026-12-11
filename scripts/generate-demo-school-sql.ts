@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { accounts, makeManifest, schoolId as legacySchoolId, seed, type DemoRow } from './demo-school-data.ts';
@@ -70,6 +71,19 @@ function packTables(tables: Record<string, DemoRow[]>) {
   return { strings, tables: packed };
 }
 
+async function triggerFingerprints() {
+  const directory = new URL('../supabase/migrations/', import.meta.url);
+  const files = (await readdir(directory)).filter(filename => /^\d{4}_.+\.sql$/.test(filename)).sort();
+  const functions: Record<string, string> = {};
+  for (const filename of files) {
+    const source = await readFile(new URL(filename, directory), 'utf8');
+    for (const [, name, body] of source.matchAll(/CREATE (?:OR REPLACE )?FUNCTION public\.(\w+)\(\)\s*RETURNS trigger[^$]*\$\$([\s\S]*?)\$\$/gi)) {
+      functions[name] = createHash('md5').update(body.replace(/\r\n/g, '\n').trim()).digest('hex');
+    }
+  }
+  return functions;
+}
+
 export async function makePackages(input: unknown) {
   const identity = readIdentity(input);
   const authIds = Object.fromEntries(identity.accounts.map(row => [row.email, row.authId]));
@@ -81,11 +95,18 @@ export async function makePackages(input: unknown) {
   const encoded = Buffer.from(JSON.stringify({ ...payload, ...packTables(tables) }))
     .toString('base64').match(/.{1,120}/g)!.join('\n');
   const template = await readFile(new URL('./demo-school-editor.sql', import.meta.url), 'utf8');
-  function sql(action: 'SEED' | 'REMOVE') {
+  const fingerprints = JSON.stringify(await triggerFingerprints());
+  function sql(action: 'SEED' | 'REMOVE', transactionTest = false) {
     return template.replaceAll('__ACTION__', action).replace('__MANIFEST_B64__', encoded)
-      .replaceAll('__PROJECT_REF__', identity.projectRef).replaceAll('__SCHOOL_UUID__', identity.schoolId);
+      .replaceAll('__PROJECT_REF__', identity.projectRef).replaceAll('__SCHOOL_UUID__', identity.schoolId)
+      .replace('__TRIGGER_FINGERPRINTS__', fingerprints)
+      .replace('__PACKAGE_MODE__', transactionTest ? 'TRANSACTION_TEST' : 'STANDARD')
+      .replace('__END_TRANSACTION__', transactionTest ? 'ROLLBACK' : 'COMMIT');
   }
-  return { manifest: payload, seed: sql('SEED'), remove: sql('REMOVE') };
+  return {
+    manifest: payload, seed: sql('SEED'), remove: sql('REMOVE'),
+    seedTransactionTest: sql('SEED', true), removeTransactionTest: sql('REMOVE', true),
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -100,6 +121,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ['manifest.json', JSON.stringify(files.manifest, null, 2) + '\n'],
       ['seed.sql', files.seed],
       ['remove.sql', files.remove],
+      ['seed-transaction-test.sql', files.seedTransactionTest],
+      ['remove-transaction-test.sql', files.removeTransactionTest],
     ]) {
       await writeFile(join(outputPath, filename), body, { flag: 'wx', mode: 0o600 });
     }

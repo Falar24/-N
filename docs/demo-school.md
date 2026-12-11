@@ -63,7 +63,7 @@ Lozinke unesite kroz postojeći obrazac i sačuvajte u odobrenom spremištu tajn
 ./node_modules/.bin/tsx scripts/generate-demo-school-sql.ts   /tmp/nk-demo-identity.json /tmp/nk-demo-sql
 ```
 
-Izvoz daje `manifest.json`, `seed.sql` i `remove.sql`. Sačuvajte sva tri iz iste generacije. Operativni datum ostaje isti za ponovljena izvršavanja i uklanjanje. Prozor od 1. prosinca 2026. do 27. srpnja 2027. ostavlja dovoljno vremena unutar sezone za predstojeće aktivnosti i rokove. Ako je datum izvan tog prozora, generator prekida izvoz.
+Izvoz daje `manifest.json`, `seed.sql`, `remove.sql`, `seed-transaction-test.sql` i `remove-transaction-test.sql`. Sačuvajte datoteke iz iste generacije. Operativni datum ostaje isti za ponovljena izvršavanja i uklanjanje. Prozor od 1. prosinca 2026. do 27. srpnja 2027. ostavlja dovoljno vremena unutar sezone za predstojeće aktivnosti i rokove. Ako je datum izvan tog prozora, generator prekida izvoz.
 
 ## 3. Pregled i popunjavanje
 
@@ -82,6 +82,20 @@ Paket postavlja postojeći atribut `schools.is_demo` na `true` i staru sezonu za
 4. Kao `SUPERADMIN` deaktivirajte školu i svih pet računa kroz sučelje. Provjerite status svakog računa. Ako sučelje prijavi pogrešku Auth sinkronizacije, provjerite stvarni status u postojećoj administraciji. Škola, aplikacijski i Auth računi ostaju evidentirani.
 
 Ako netko nakon seedanja promijeni ocjenu, doda trening, izradi drugu sezonu ili poveže zapis izvan manifesta, paket prekida postupak radi zasebnog pregleda tih podataka. Ponovite dry-run s izvornim manifestom ako je ishod prethodnog poziva nejasan. Potvrđena transakcija ostavlja cijeli skup u novom stanju. Prekinuta transakcija ostavlja ga u prethodnom stanju. Pri zauzetoj tablici, paket prekida čekanje nakon dvije sekunde. Pregled i izvršavanje mogu kratkotrajno odgoditi upise aplikacije, pa ih obavite izvan prometnog termina.
+
+## Transakcijski test
+
+`seed-transaction-test.sql` koristite na praznom sportskom skupu, a `remove-transaction-test.sql` na prethodno popunjenom skupu koji odgovara manifestu. Datoteka se pokreće cijela, nakon provjere projekta i UUID-a u zaglavlju, bez izmjene potvrde. Izvršava isti INSERT, UPDATE ili DELETE kao odgovarajući redovni paket, postojeće okidače, odgođena ograničenja i završnu usporedbu s manifestom. Izvješće prikazuje količine iz stanja provjerenog prije poništenja. Poslovne promjene poništavaju se unutar bloka, a cijela transakcija završava naredbom `ROLLBACK`. Nakon testa obični `DRY_RUN` može potvrditi izvorno stanje.
+
+Pregledane migracije koriste UUID-ove, transakcijske upise i lokalne provjere. Test prekida prije trajnih upisa ako otkrije neočekivano tijelo poslovnog okidača, aktivni DDL okidač koji može reagirati na privremene tablice, sekvencu ili nepoznatu izvršivu ovisnost. Ako projekt ima takav objekt, potrebno ga je zasebno pregledati prije transakcijskog testa. PostgreSQL dijagnostika i zapis izvršavanja mogu ostati vidljivi nakon poništenja.
+
+## Zaključavanja i utjecaj na druge škole
+
+Paketi koriste savjetodavno zaključavanje po UUID-u škole za međusobno isključenje paketa. Tablična zaključavanja trebaju i zato što aplikacijski upisi ne sudjeluju u tom savjetodavnom zaključavanju. Ona sprječavaju promjene i nove retke između provjere manifesta i izvršavanja, uključujući stvaranje veza koje bi naknadno utjecale na kaskadno brisanje. Zaključavaju se tablice manifesta, identiteti, tablice sa školskim opsegom i otkrivene tablice s ulaznim stranim ključevima.
+
+Obično čitanje može nastaviti. Upisi u zaključane zajedničke tablice mogu čekati bez obzira na školu, uključujući promjenu zapisa prisutnosti ili administrativni Auth upis. To vrijedi i za dry-run i transakcijski test. `lock_timeout = '2s'` ograničava čekanje paketa na **pojedino** zaključavanje. `statement_timeout = '60s'` ograničava cijeli glavni SQL blok zajedno sa stjecanjem i držanjem zaključavanja. Na PostgreSQL-u 17 i novijem `transaction_timeout = '65s'` daje granicu cijele transakcije. Na starijoj verziji vrijedi ograničenje po naredbi i `idle_in_transaction_session_timeout = '5s'` za svaki neaktivni razmak. Ondje nema jedinstvenog roka za višedijelnu transakciju. Izvršite cijelu datoteku u jednom pozivu, u terminu s manje upisa.
+
+Zaključavanje samo postojećih redaka ne štiti od novih redaka u opsegu provjere. Sigurno sužavanje tražilo bi dokaz za svaki izostavljeni odnos da postojeći FK i zaključavanje roditeljskog ključa onemogućuju i novi i preusmjereni zapis. Alternativa bi bila zajedničko zaključavanje po školi u svim aplikacijskim i izravnim upisima. Trenutačni paketi zadržavaju tablična zaključavanja jer aplikacija nema taj zajednički protokol.
 
 Stare TypeScript ulazne točke zadržavaju samo izvanmrežni pregled referentnog skupa. Za SQL Editor koristite pakete opisane iznad.
 

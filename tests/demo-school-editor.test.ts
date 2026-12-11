@@ -125,3 +125,39 @@ test('previous command cannot open a live connection or invoke Auth even with a 
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /postojeće sučelje aplikacije/);
 });
+
+test('transaction test packages exercise the same mutation body with forced checks and two rollback boundaries', async () => {
+  const { seed, remove, seedTransactionTest, removeTransactionTest } = await makePackages(fixture);
+  for (const [normal, preview, action] of [
+    [seed, seedTransactionTest, 'SEED'], [remove, removeTransactionTest, 'REMOVE'],
+  ]) {
+    assert.match(normal, /package_mode CONSTANT text := 'STANDARD'/);
+    assert.match(normal, /\nCOMMIT;\n$/);
+    assert.match(preview, /package_mode CONSTANT text := 'TRANSACTION_TEST'/);
+    assert.match(preview, new RegExp(`action CONSTANT text := '${action}'`));
+    assert.match(preview, /\nROLLBACK;\n$/);
+    assert.doesNotMatch(preview, /^COMMIT;/m);
+    assert.equal(preview.replace("package_mode CONSTANT text := 'TRANSACTION_TEST'", "package_mode CONSTANT text := 'STANDARD'")
+      .replace(/\nROLLBACK;\n$/, '\nCOMMIT;\n'), normal);
+    after(preview, 'TRANSACTION_TEST zahtijeva stvarnu promjenu', 'UPDATE public.seasons SET is_current = false');
+    after(preview, 'DELETE FROM public.%I', 'SET CONSTRAINTS ALL IMMEDIATE');
+    after(preview, 'SET CONSTRAINTS ALL IMMEDIATE', "RAISE EXCEPTION USING ERRCODE = 'PDT01'");
+    after(preview, "EXCEPTION WHEN SQLSTATE 'PDT01'", 'ROLLBACK;');
+  }
+});
+
+test('transaction test audits trigger source and blocks unknown side effects before staging or mutation', async () => {
+  const { seedTransactionTest } = await makePackages(fixture);
+  const fingerprints = /trigger_fingerprints CONSTANT jsonb := '([^']+)'/.exec(seedTransactionTest)?.[1];
+  assert.ok(fingerprints);
+  const audit = JSON.parse(fingerprints);
+  for (const name of ['set_updated_at', 'capture_semester_baseline', 'validate_confirmed_training_attendance',
+    'validate_periodic_assessment', 'validate_discipline_player']) assert.match(audit[name], /^[a-f0-9]{32}$/);
+  for (const check of ['pg_event_trigger', 'trigger_fingerprints->>p.proname',
+    "a.attidentity <> ''", 'nextval|setval', 'pg_opclass', 'pg_get_expr(k.conbin', 'objid']) {
+    after(seedTransactionTest, check, 'CREATE TEMP TABLE demo_table_info');
+  }
+  assert.match(seedTransactionTest, /transaction_timeout', '65s'/);
+  assert.match(seedTransactionTest, /statement_timeout = '60s'/);
+  assert.match(seedTransactionTest, /idle_in_transaction_session_timeout = '5s'/);
+});

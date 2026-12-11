@@ -1,16 +1,27 @@
 -- __ACTION__ / project __PROJECT_REF__ / school __SCHOOL_UUID__
 -- In Supabase Dashboard verify the project reference above. Run this entire file.
--- Dry-run is the default. To apply, replace DRY_RUN in the confirmation below
--- with __PROJECT_REF__/__SCHOOL_UUID__/__ACTION__.
+-- Standard files default to DRY_RUN. Dedicated TRANSACTION_TEST files always roll back.
+-- To apply a standard file, set confirmation to __PROJECT_REF__/__SCHOOL_UUID__/__ACTION__.
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '60s';
+SET LOCAL idle_in_transaction_session_timeout = '5s';
+DO $timeouts$
+BEGIN
+  IF current_setting('server_version_num')::int >= 170000 THEN
+    PERFORM set_config('transaction_timeout', '65s', true);
+  END IF;
+END
+$timeouts$;
 SET LOCAL TIME ZONE 'UTC';
 SET LOCAL search_path = pg_catalog, public;
 DO $demo$
 DECLARE
   confirmation CONSTANT text := 'DRY_RUN';
   action CONSTANT text := '__ACTION__';
+  package_mode CONSTANT text := '__PACKAGE_MODE__';
+  trigger_fingerprints CONSTANT jsonb := '__TRIGGER_FINGERPRINTS__';
+  transaction_test CONSTANT boolean := package_mode = 'TRANSACTION_TEST';
   manifest CONSTANT jsonb := convert_from(decode('__MANIFEST_B64__', 'base64'), 'UTF8')::jsonb;
   target CONSTANT uuid := (manifest->>'schoolId')::uuid;
   original_season CONSTANT uuid := (manifest->>'initialSeasonId')::uuid;
@@ -37,10 +48,10 @@ DECLARE
   was_seeded boolean;
   expected_seeded boolean;
   pass int;
-  dry_run boolean := confirmation = 'DRY_RUN';
+  dry_run boolean := NOT transaction_test AND confirmation = 'DRY_RUN';
   counts jsonb := '{}';
 BEGIN
-  IF NOT dry_run AND confirmation <> concat(manifest->>'projectRef', '/', target, '/', action) THEN
+  IF NOT dry_run AND NOT transaction_test AND confirmation <> concat(manifest->>'projectRef', '/', target, '/', action) THEN
     RAISE EXCEPTION 'Potvrda ne odgovara projektu, školi i postupku.';
   END IF;
   IF current_user <> 'postgres' OR NOT EXISTS (
@@ -92,6 +103,9 @@ BEGIN
     RAISE EXCEPTION 'Nesklad početne sezone ili oznake demonstracijske škole.';
   END IF;
   was_seeded := current_marker;
+  IF transaction_test AND was_seeded = (action = 'SEED') THEN
+    RAISE EXCEPTION 'TRANSACTION_TEST zahtijeva stvarnu promjenu: SEED na praznom ili REMOVE na popunjenom skupu.';
+  END IF;
 
   IF (SELECT count(*) FROM public.users WHERE school_id = target) <> 5 OR EXISTS (
     SELECT 1 FROM jsonb_to_recordset(manifest->'accounts') AS m(id uuid, "authId" uuid, email text, role text)
@@ -135,6 +149,71 @@ BEGIN
     RAISE EXCEPTION 'Neočekivana struktura, pravilo ili okidač.';
   END IF;
 
+  IF transaction_test AND (
+    current_setting('session_replication_role') <> 'origin' OR EXISTS (
+      SELECT 1 FROM pg_event_trigger e WHERE e.evtenabled IN ('O', 'A')
+      AND e.evtevent IN ('ddl_command_start', 'ddl_command_end', 'sql_drop', 'table_rewrite')
+      AND (e.evttags IS NULL OR e.evttags && ARRAY['CREATE TABLE','CREATE TABLE AS','CREATE INDEX','DROP TABLE'])
+    ) OR EXISTS (
+      SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
+      JOIN pg_language l ON l.oid = p.prolang
+      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools']) AND NOT t.tgisinternal
+        AND (l.lanname <> 'plpgsql' OR EXISTS (
+          SELECT 1 FROM unnest(p.proconfig) AS config(value)
+          WHERE replace(config.value, '"', '') <> 'search_path='
+        ) OR
+          md5(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'))
+            IS DISTINCT FROM trigger_fingerprints->>p.proname
+          OR t.tgqual IS NOT NULL OR t.tgnargs <> 0)
+    ) OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      JOIN pg_type t ON t.oid = a.atttypid
+      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+        AND (t.typnamespace <> 'pg_catalog'::regnamespace OR t.typtype = 'd' OR a.attidentity <> '')
+    ) OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_attrdef d ON d.adrelid = c.oid
+      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+        AND pg_get_expr(d.adbin, d.adrelid) ~* '\m(nextval|setval)\M'
+    ) OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL (
+        SELECT pg_get_expr(d.adbin, d.adrelid) AS body FROM pg_attrdef d WHERE d.adrelid = c.oid
+        UNION ALL
+        SELECT pg_get_expr(k.conbin, k.conrelid) FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'c'
+        UNION ALL
+        SELECT pg_get_expr(i.indexprs, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
+        UNION ALL
+        SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
+      ) expressions
+      CROSS JOIN LATERAL regexp_matches(expressions.body, '\m([a-z_][a-z_0-9]*)[[:space:]]*\(', 'gi') AS call(parts)
+      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+        AND lower(call.parts[1]) NOT IN (
+          'and', 'or', 'not', 'in', 'any', 'all', 'when', 'then', 'else', 'numeric', 'coalesce', 'mod', 'lower',
+          'now', 'gen_random_uuid', 'length', 'char_length', 'btrim', 'jsonb_typeof', 'num_nonnulls'
+        )
+    ) OR EXISTS (
+      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_depend d ON
+        (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT oid FROM pg_constraint WHERE conrelid = c.oid AND contype = 'c'))
+        OR (d.classid = 'pg_attrdef'::regclass AND d.objid IN (SELECT oid FROM pg_attrdef WHERE adrelid = c.oid))
+        OR (d.classid = 'pg_class'::regclass AND d.objid IN (SELECT indexrelid FROM pg_index WHERE indrelid = c.oid))
+      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+        AND (
+          (d.refclassid = 'pg_proc'::regclass AND EXISTS (
+            SELECT 1 FROM pg_proc p WHERE p.oid = d.refobjid AND p.pronamespace <> 'pg_catalog'::regnamespace))
+          OR (d.refclassid = 'pg_operator'::regclass AND EXISTS (
+            SELECT 1 FROM pg_operator o WHERE o.oid = d.refobjid AND o.oprnamespace <> 'pg_catalog'::regnamespace))
+          OR (d.refclassid = 'pg_opclass'::regclass AND EXISTS (
+            SELECT 1 FROM pg_opclass o WHERE o.oid = d.refobjid AND o.opcnamespace <> 'pg_catalog'::regnamespace))
+        )
+    )
+  ) THEN
+    RAISE EXCEPTION 'TRANSACTION_TEST zaustavljen: objekt sheme izvan provjerenog skupa može imati nuspojave.';
+  END IF;
+
   CREATE TEMP TABLE demo_table_info (
     table_name text PRIMARY KEY, columns_sql text, keys_sql text, first_key text, expected_rows int
   ) ON COMMIT DROP;
@@ -161,6 +240,10 @@ BEGIN
       WHERE a.attrelid = format('public.%I', table_name)::regclass AND a.attnum > 0 AND NOT a.attisdropped
       ORDER BY a.attnum
     LOOP
+      IF transaction_test AND table_name = 'semester_baselines'
+        AND field.expression IS NOT NULL AND field.expression <> '''[]''::jsonb' THEN
+        RAISE EXCEPTION 'TRANSACTION_TEST: neočekivana zadana vrijednost početne procjene.';
+      END IF;
       IF field.identity <> '' THEN RAISE EXCEPTION 'Neočekivani identity stupac %.%', table_name, field.name; END IF;
       IF field.generated <> '' THEN
         IF NOT ((table_name = 'periodic_player_evaluations' AND field.name = 'overall_rating')
@@ -274,63 +357,73 @@ BEGIN
     END IF;
   END LOOP;
 
-  FOR pass IN 1..2 LOOP
-    expected_seeded := CASE WHEN pass = 1 THEN was_seeded ELSE action = 'SEED' END;
-    FOR relation IN SELECT info.* FROM pg_temp.demo_table_info info ORDER BY info.table_name COLLATE "C" LOOP
-      predicate := CASE WHEN relation.table_name = 'seasons' THEN '(r.school_id = $1 AND r.id <> $2)' ELSE 'r.school_id = $1' END;
-      EXECUTE format(
-        'SELECT count(*), count(*) FILTER (WHERE m.%I IS NULL OR to_jsonb(m) <> to_jsonb(r))
-         FROM public.%I r LEFT JOIN pg_temp.%I m ON %s WHERE %s OR m.%I IS NOT NULL',
-        relation.first_key, relation.table_name, 'demo_' || relation.table_name,
-        relation.keys_sql, predicate, relation.first_key)
-        INTO actual_rows, unexpected_rows USING target, original_season;
-      counts := counts || jsonb_build_object(relation.table_name, actual_rows);
-      IF unexpected_rows <> 0 OR actual_rows <> (CASE WHEN expected_seeded THEN relation.expected_rows ELSE 0 END) THEN
-        RAISE EXCEPTION 'Nesklad manifesta za % (pronađeno %, izvan manifesta ili izmijenjeno %).',
-          relation.table_name, actual_rows, unexpected_rows;
-      END IF;
-    END LOOP;
-    IF pass = 2 OR dry_run OR was_seeded = (action = 'SEED') THEN EXIT; END IF;
+  -- Keep business changes inside a savepoint even if only the DO statement is selected.
+  BEGIN
+    FOR pass IN 1..2 LOOP
+      expected_seeded := CASE WHEN pass = 1 THEN was_seeded ELSE action = 'SEED' END;
+      FOR relation IN SELECT info.* FROM pg_temp.demo_table_info info ORDER BY info.table_name COLLATE "C" LOOP
+        predicate := CASE WHEN relation.table_name = 'seasons' THEN '(r.school_id = $1 AND r.id <> $2)' ELSE 'r.school_id = $1' END;
+        EXECUTE format(
+          'SELECT count(*), count(*) FILTER (WHERE m.%I IS NULL OR to_jsonb(m) <> to_jsonb(r))
+           FROM public.%I r LEFT JOIN pg_temp.%I m ON %s WHERE %s OR m.%I IS NOT NULL',
+          relation.first_key, relation.table_name, 'demo_' || relation.table_name,
+          relation.keys_sql, predicate, relation.first_key)
+          INTO actual_rows, unexpected_rows USING target, original_season;
+        counts := counts || jsonb_build_object(relation.table_name, actual_rows);
+        IF unexpected_rows <> 0 OR actual_rows <> (CASE WHEN expected_seeded THEN relation.expected_rows ELSE 0 END) THEN
+          RAISE EXCEPTION 'Nesklad manifesta za % (pronađeno %, izvan manifesta ili izmijenjeno %).',
+            relation.table_name, actual_rows, unexpected_rows;
+        END IF;
+      END LOOP;
+      IF pass = 2 OR dry_run OR was_seeded = (action = 'SEED') THEN EXIT; END IF;
 
-    IF action = 'SEED' THEN
-      UPDATE public.seasons SET is_current = false WHERE id = original_season AND school_id = target AND is_current;
-      IF NOT FOUND THEN RAISE EXCEPTION 'Početna sezona više nije tekuća.'; END IF;
-    END IF;
-    FOR relation IN
-      SELECT info.* FROM pg_temp.demo_table_info info
-      ORDER BY array_position(tab_order, info.table_name) * (CASE WHEN action = 'SEED' THEN 1 ELSE -1 END)
-    LOOP
       IF action = 'SEED' THEN
-        IF relation.table_name = 'semester_baselines' THEN CONTINUE; END IF; -- Captured by migration 0008.
-        EXECUTE format('INSERT INTO public.%I (%s) SELECT %s FROM pg_temp.%I',
-          relation.table_name, relation.columns_sql, relation.columns_sql, 'demo_' || relation.table_name);
-      ELSE
-        EXECUTE format('DELETE FROM public.%I r USING pg_temp.%I m
-          WHERE r.school_id = $1 AND %s AND to_jsonb(r) = to_jsonb(m)',
-          relation.table_name, 'demo_' || relation.table_name, relation.keys_sql) USING target;
+        UPDATE public.seasons SET is_current = false WHERE id = original_season AND school_id = target AND is_current;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Početna sezona više nije tekuća.'; END IF;
       END IF;
-      GET DIAGNOSTICS changed_rows = ROW_COUNT;
-      IF changed_rows <> relation.expected_rows THEN RAISE EXCEPTION 'Nepotpuna izmjena: %.', relation.table_name; END IF;
+      FOR relation IN
+        SELECT info.* FROM pg_temp.demo_table_info info
+        ORDER BY array_position(tab_order, info.table_name) * (CASE WHEN action = 'SEED' THEN 1 ELSE -1 END)
+      LOOP
+        IF action = 'SEED' THEN
+          IF relation.table_name = 'semester_baselines' THEN CONTINUE; END IF; -- Captured by migration 0008.
+          EXECUTE format('INSERT INTO public.%I (%s) SELECT %s FROM pg_temp.%I',
+            relation.table_name, relation.columns_sql, relation.columns_sql, 'demo_' || relation.table_name);
+        ELSE
+          EXECUTE format('DELETE FROM public.%I r USING pg_temp.%I m
+            WHERE r.school_id = $1 AND %s AND to_jsonb(r) = to_jsonb(m)',
+            relation.table_name, 'demo_' || relation.table_name, relation.keys_sql) USING target;
+        END IF;
+        GET DIAGNOSTICS changed_rows = ROW_COUNT;
+        IF changed_rows <> relation.expected_rows THEN RAISE EXCEPTION 'Nepotpuna izmjena: %.', relation.table_name; END IF;
+      END LOOP;
+      IF action = 'REMOVE' THEN
+        UPDATE public.seasons SET is_current = true WHERE id = original_season AND school_id = target AND NOT is_current;
+        IF NOT FOUND THEN RAISE EXCEPTION 'Vraćanje početne sezone nije uspjelo.'; END IF;
+      END IF;
+      UPDATE public.schools SET is_demo = (action = 'SEED') WHERE id = target AND is_demo = was_seeded;
+      IF NOT FOUND OR NOT EXISTS (
+        SELECT 1 FROM public.schools s WHERE s.id = target AND s.is_demo = (action = 'SEED')
+          AND md5((to_jsonb(s) - ARRAY['updated_at', 'is_demo'])::text) = manifest->>'schoolFingerprint'
+      ) OR NOT EXISTS (
+        SELECT 1 FROM public.seasons s WHERE s.id = original_season AND s.school_id = target
+          AND s.is_current = (action = 'REMOVE')
+          AND md5((to_jsonb(s) - ARRAY['updated_at', 'is_current'])::text) = manifest->>'seasonFingerprint'
+      ) THEN
+        RAISE EXCEPTION 'Nesklad nakon izmjene oznake škole i početne sezone.';
+      END IF;
+      SET CONSTRAINTS ALL IMMEDIATE;
     END LOOP;
-    IF action = 'REMOVE' THEN
-      UPDATE public.seasons SET is_current = true WHERE id = original_season AND school_id = target AND NOT is_current;
-      IF NOT FOUND THEN RAISE EXCEPTION 'Vraćanje početne sezone nije uspjelo.'; END IF;
+    IF transaction_test THEN
+      RAISE EXCEPTION USING ERRCODE = 'PDT01', MESSAGE = 'Poništenje uspješnog transakcijskog testa.';
     END IF;
-    UPDATE public.schools SET is_demo = (action = 'SEED') WHERE id = target AND is_demo = was_seeded;
-    IF NOT FOUND OR NOT EXISTS (
-      SELECT 1 FROM public.schools s WHERE s.id = target AND s.is_demo = (action = 'SEED')
-        AND md5((to_jsonb(s) - ARRAY['updated_at', 'is_demo'])::text) = manifest->>'schoolFingerprint'
-    ) OR NOT EXISTS (
-      SELECT 1 FROM public.seasons s WHERE s.id = original_season AND s.school_id = target
-        AND s.is_current = (action = 'REMOVE')
-        AND md5((to_jsonb(s) - ARRAY['updated_at', 'is_current'])::text) = manifest->>'seasonFingerprint'
-    ) THEN
-      RAISE EXCEPTION 'Nesklad nakon izmjene oznake škole i početne sezone.';
-    END IF;
-  END LOOP;
+  EXCEPTION WHEN SQLSTATE 'PDT01' THEN
+    IF NOT transaction_test THEN RAISE; END IF;
+  END;
   CREATE TEMP TABLE demo_editor_report ON COMMIT DROP AS
-    SELECT action AS operation, dry_run AS preview, was_seeded AS initially_seeded,
-      CASE WHEN dry_run THEN false ELSE was_seeded <> (action = 'SEED') END AS applied,
+    SELECT action AS operation, package_mode AS mode, dry_run AS preview,
+      transaction_test AS rollback_expected, was_seeded AS initially_seeded,
+      CASE WHEN dry_run THEN false ELSE was_seeded <> (action = 'SEED') END AS changes_exercised,
       tab AS table_name, jsonb_array_length(manifest->'tables'->tab->'rows') AS planned,
       (counts->>tab)::int AS found
     FROM unnest(tab_order) AS item(tab);
@@ -338,4 +431,4 @@ BEGIN
 END
 $demo$;
 SELECT * FROM pg_temp.demo_editor_report ORDER BY table_name;
-COMMIT;
+__END_TRANSACTION__;
