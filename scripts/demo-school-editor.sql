@@ -171,6 +171,10 @@ BEGIN
     FROM pg_event_trigger e JOIN pg_proc p ON p.oid = e.evtfoid
     JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
     WHERE e.evtenabled IN ('O', 'A')
+      AND e.evtevent IN ('ddl_command_start', 'ddl_command_end', 'sql_drop', 'table_rewrite')
+      -- Staging uses CREATE TABLE and CREATE TABLE AS. Include index creation
+      -- from inline keys/LIKE and DROP TABLE for temporary-table cleanup.
+      AND (e.evttags IS NULL OR e.evttags && ARRAY['CREATE TABLE', 'CREATE TABLE AS', 'CREATE INDEX', 'DROP TABLE'])
       AND NOT EXISTS (
         SELECT 1 FROM (VALUES
           ('pgrst_ddl_watch', 'ddl_command_end', '342e927ea51f4d25b391b616a2fd6b469763eccdd6609d22b1c95fffbd9aca30'),

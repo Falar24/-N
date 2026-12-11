@@ -177,8 +177,6 @@ test('transaction guard allows only the two audited Supabase event trigger defin
       ['pgrst_ddl_watch', 'ddl_command_end', ddl],
       ['pgrst_drop_watch', 'sql_drop', drop],
     ]);
-    // The catalog query rejects every active trigger outside this entire matching tuple.
-    assert.match(guard, /WHERE e\.evtenabled IN \('O', 'A'\)\s+AND NOT EXISTS \(/);
     assert.match(guard, /p\.oid = e\.evtfoid/);
     const predicate = guard.split('AS audited(trigger_name, event_name, body_sha256)')[1];
     assert.deepEqual(predicate.trim().split(/\s+AND\s+/).map(part => part.replace(/\s+/g, ' ')), [
@@ -218,5 +216,53 @@ test('each application trigger keeps the function binding defined in the migrati
   }
   for (const [, trigger, fn] of migrations.matchAll(/CREATE TRIGGER (\w+)\s+[^;]+?EXECUTE FUNCTION public\.(\w+)\(\)/g)) {
     assert.equal(aliases.get(trigger) ?? trigger, fn, trigger);
+  }
+});
+
+test('transaction guard checks table DDL and ignores the four extension-only Supabase triggers', async () => {
+  const { seedTransactionTest, removeTransactionTest } = await makePackages(fixture);
+  const production = [
+    { name: 'pgrst_ddl_watch', event: 'ddl_command_end', tags: null },
+    { name: 'pgrst_drop_watch', event: 'sql_drop', tags: null },
+    { name: 'issue_graphql_placeholder', event: 'sql_drop', tags: ['DROP EXTENSION'] },
+    { name: 'issue_pg_cron_access', event: 'ddl_command_end', tags: ['CREATE EXTENSION'] },
+    { name: 'issue_pg_graphql_access', event: 'ddl_command_end', tags: ['CREATE EXTENSION'] },
+    { name: 'issue_pg_net_access', event: 'ddl_command_end', tags: ['CREATE EXTENSION'] },
+  ].map(trigger => ({ ...trigger, enabled: 'O' }));
+  const items = (sql: string) => [...sql.matchAll(/'([^']+)'/g)].map(([, item]) => item);
+  for (const sql of [seedTransactionTest, removeTransactionTest]) {
+    const filter = /WHERE e\.evtenabled IN \(([^)]+)\)\s+AND e\.evtevent IN \(([^)]+)\)\s+(?:--[^\n]*\n\s*)*AND \(e\.evttags IS NULL OR e\.evttags && ARRAY\[([^\]]+)\]\)\s+AND NOT EXISTS \(/.exec(sql);
+    assert.ok(filter);
+    const [, modes, events, tags] = filter.map(items);
+    assert.deepEqual(tags, ['CREATE TABLE', 'CREATE TABLE AS', 'CREATE INDEX', 'DROP TABLE']);
+    type Trigger = (typeof production)[number];
+    const relevant = (trigger: Trigger) => modes.includes(trigger.enabled) && events.includes(trigger.event)
+      && (trigger.tags === null || trigger.tags.some(tag => tags.includes(tag)));
+    assert.deepEqual(production.filter(relevant).map(trigger => trigger.name), ['pgrst_ddl_watch', 'pgrst_drop_watch']);
+
+    // The four names are not exempted. If their metadata overlaps the package,
+    // the trigger must be inspected just like any other relevant trigger.
+    for (const trigger of production.slice(2)) {
+      assert.ok(relevant({ ...trigger, tags: ['CREATE EXTENSION', 'CREATE TABLE'] }));
+      assert.ok(relevant({ ...trigger, tags: null }));
+      assert.doesNotMatch(sql, new RegExp(trigger.name));
+    }
+    for (const [event, registeredTags] of [
+      ['ddl_command_start', ['CREATE TABLE']],
+      ['ddl_command_end', ['CREATE TABLE AS']],
+      ['ddl_command_end', ['CREATE INDEX']],
+      ['sql_drop', ['DROP TABLE']],
+      ['table_rewrite', null],
+    ] as const) {
+      assert.ok(relevant({ name: 'unknown', enabled: 'A', event, tags: registeredTags ? [...registeredTags] : null }));
+    }
+    assert.ok(!relevant({ ...production[0], enabled: 'D' }));
+    assert.ok(!relevant({ ...production[0], enabled: 'R' }));
+    const ddl = /^\s*(?:EXECUTE format\(')?((?:CREATE|ALTER|DROP|TRUNCATE|COMMENT|GRANT|REVOKE) [^\n]+)/gm;
+    assert.deepEqual([...sql.matchAll(ddl)].map(([, statement]) => statement.split(' (')[0]), [
+      'CREATE TEMP TABLE demo_table_info',
+      'CREATE TEMP TABLE %I',
+      'CREATE TEMP TABLE demo_editor_report ON COMMIT DROP AS',
+    ]);
   }
 });
