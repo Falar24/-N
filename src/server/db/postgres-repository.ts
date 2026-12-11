@@ -1,3 +1,4 @@
+import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
@@ -1817,7 +1818,10 @@ export class PostgresRepository implements AcademyRepository {
          FROM public.players p
          WHERE p.school_id = $1
            AND (
-             (p.category_id = $2 AND p.status IN ('active', 'injured'))
+             (NOT EXISTS (SELECT 1 FROM public.training_roster_revisions WHERE training_id = $3)
+               AND p.category_id = $2 AND p.status IN ('active', 'injured'))
+             OR EXISTS (SELECT 1 FROM public.training_roster_members m WHERE m.training_id = $3 AND m.player_id = p.id
+               AND m.version = (SELECT max(version) FROM public.training_roster_revisions WHERE training_id = $3))
              OR EXISTS (
                SELECT 1 FROM public.attendance_records ar
                WHERE ar.training_session_id = $3 AND ar.school_id = $1 AND ar.player_id = p.id
@@ -2214,6 +2218,85 @@ export class PostgresRepository implements AcademyRepository {
     return (res.rowCount ?? 0) > 0;
   }
 
+  private rosterProjection(alias: 't' | 'fact') {
+    return `(SELECT ARRAY(SELECT m.player_id FROM public.training_roster_members m
+      WHERE m.training_id = r.training_id AND m.version = r.version)
+      FROM public.training_roster_revisions r WHERE r.training_id = ${alias}.id
+      ORDER BY r.version DESC LIMIT 1) AS confirmed_roster`;
+  }
+
+  private async rosterRevisions(db: QueryableDb, training: TrainingSession): Promise<TrainingRosterRevision[]> {
+    const { rows } = await db.query(
+      `SELECT r.version, r.confirmed_by, r.confirmed_at, r.reason,
+         ARRAY(SELECT player_id FROM public.training_roster_members m
+           WHERE m.training_id = r.training_id AND m.version = r.version ORDER BY m.player_id) AS player_ids
+       FROM public.training_roster_revisions r
+       WHERE r.training_id = $1 AND r.school_id = $2 AND r.category_id = $3 AND r.season_id = $4
+       ORDER BY r.version DESC`, [training.id, training.school_id, training.category_id, training.season_id]);
+    return rows.map((row) => ({ version: Number(row.version), playerIds: row.player_ids as string[],
+      confirmedBy: String(row.confirmed_by), confirmedAt: toIso(row.confirmed_at), reason: row.reason ? String(row.reason) : null }));
+  }
+
+  public listTrainingRosterRevisions(training: TrainingSession) {
+    return this.rosterRevisions(this.pool, training);
+  }
+
+  private async rosterEvidence(db: QueryableDb, training: TrainingSession): Promise<string[]> {
+    const { rows } = await db.query(
+      `SELECT player_id FROM public.attendance_records WHERE training_session_id = $1 AND school_id = $2
+       UNION SELECT player_id FROM public.player_evaluations WHERE training_id = $1 AND school_id = $2
+       UNION SELECT player_id FROM public.event_discipline WHERE event_type = 'training' AND event_id = $1 AND school_id = $2`,
+      [training.id, training.school_id]);
+    return rows.map((row) => String(row.player_id));
+  }
+
+  public trainingRosterEvidence(training: TrainingSession) {
+    return this.rosterEvidence(this.pool, training);
+  }
+
+  public async saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision) {
+    await withPgTransaction(this.pool, async (db) => {
+      const { rows } = await db.query(
+        'SELECT id FROM public.training_sessions WHERE id = $1 AND school_id = $2 AND category_id = $3 AND season_id = $4 AND session_date = $5::date AND status <> \'cancelled\' FOR UPDATE',
+        [training.id, training.school_id, training.category_id, training.season_id, training.session_date]);
+      if (!rows.length) throw new RepositoryError(409, 'Training changed; reload before confirming');
+      const [current] = await this.rosterRevisions(db, training);
+      if ((current?.version ?? 0) + 1 !== revision.version) throw new RepositoryError(409, 'Roster changed; reload before confirming');
+      const actor = (await db.query(
+        "SELECT role FROM public.users WHERE id = $1 AND school_id = $2 AND active AND role IN ('SCHOOL_ADMIN', 'HEAD_COACH') FOR SHARE",
+        [revision.confirmedBy, training.school_id])).rows[0];
+      if (!actor) throw new RepositoryError(403, 'Roster confirmation is forbidden');
+      const retained = new Set(current?.playerIds);
+      const additions = revision.playerIds.filter((id) => !retained.has(id));
+      const addedPlayers = (await db.query(
+        'SELECT category_id FROM public.players WHERE school_id = $1 AND id = ANY($2::uuid[]) FOR SHARE',
+        [training.school_id, additions])).rows;
+      if (addedPlayers.length !== additions.length) throw new RepositoryError(403, 'Selected player is unavailable');
+      if (actor.role === UserRole.HEAD_COACH) {
+        const categories = [...new Set([training.category_id, ...addedPlayers.map((row) => String(row.category_id))])];
+        const assigned = (await db.query(
+          'SELECT category_id FROM public.coach_category_assignments WHERE user_id = $1 AND school_id = $2 AND category_id = ANY($3::uuid[]) FOR SHARE',
+          [revision.confirmedBy, training.school_id, categories])).rows;
+        if (new Set(assigned.map((row) => String(row.category_id))).size !== categories.length) {
+          throw new RepositoryError(403, 'A selected category is no longer assigned');
+        }
+      }
+      const selected = new Set(revision.playerIds);
+      if ((await this.rosterEvidence(db, training)).some((id) => !selected.has(id))) {
+        throw new RepositoryError(409, 'Resolve existing player records before excluding them from the roster');
+      }
+      await db.query(
+        `INSERT INTO public.training_roster_revisions (training_id, school_id, category_id, season_id, version, confirmed_by, confirmed_at, reason)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [training.id, training.school_id, training.category_id, training.season_id, revision.version,
+          revision.confirmedBy, revision.confirmedAt, revision.reason]);
+      await db.query(
+        `INSERT INTO public.training_roster_members (training_id, version, school_id, player_id)
+         SELECT $1,$2,$3, player_id FROM unnest($4::uuid[]) AS player_id`,
+        [training.id, revision.version, training.school_id, revision.playerIds]);
+    });
+  }
+
   public async getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership> {
     const result = await this.pool.query(
       `WITH members AS (
@@ -2247,11 +2330,16 @@ export class PostgresRepository implements AcademyRepository {
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
     if (!isUuid(trainingId)) return null;
     return withPgTransaction(this.pool, async (client) => {
-      const trRes = await client.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1', [
+      const trRes = await client.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1 FOR UPDATE', [
         trainingId,
       ]);
       if (!trRes.rows[0]) return null;
       let training = mapTraining(trRes.rows[0]);
+
+      const [confirmed] = await this.rosterRevisions(client, training);
+      if (confirmed && input.entries.some((entry) => !confirmed.playerIds.includes(entry.player_id))) {
+        throw new RepositoryError(409, 'Attendance player is outside the confirmed roster');
+      }
 
       for (const entry of input.entries) {
         await client.query(
@@ -3299,7 +3387,7 @@ export class PostgresRepository implements AcademyRepository {
       const args: unknown[] = [schoolId, categoryIds, seasonIds];
       const byChild = perPlayer && childId ? ` AND player_id = $${args.push(childId)}::uuid` : '';
       return this.pool.query(
-        `SELECT fact.* FROM public.${table} fact WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
+        `SELECT fact.*${table === 'training_sessions' ? ', ' + this.rosterProjection('fact') : ''} FROM public.${table} fact WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
          AND EXISTS (SELECT 1 FROM public.categories c WHERE c.id = fact.category_id AND c.season_id = fact.season_id AND c.school_id = $1)${byChild}`,
         args
       );
@@ -3317,8 +3405,8 @@ export class PostgresRepository implements AcademyRepository {
           [schoolId, seasonIds]),
         this.listScoringRules(schoolId),
       ]);
-    const playerIds = [...new Set([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
-      .flatMap(({ rows }) => rows.map((row) => String(row.player_id))))];
+    const playerIds = [...new Set([...([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
+      .flatMap(({ rows }) => rows.map((row) => String(row.player_id)))), ...trainings.rows.flatMap((row) => (row.confirmed_roster ?? []) as string[])])];
     const players = await this.pool.query(
       childId ? 'SELECT * FROM public.players WHERE school_id = $1 AND id = $2'
         : 'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
@@ -3330,7 +3418,7 @@ export class PostgresRepository implements AcademyRepository {
         school_id: String(row.school_id), season_id: String(row.season_id), category_id: String(row.category_id),
         player_id: String(row.player_id), valid_from: toDateStr(row.valid_from), valid_to: row.valid_to ? toDateStr(row.valid_to) : null,
       })),
-      trainings: trainings.rows.map(mapTraining), attendance: attendance.rows.map(rawAttendance),
+      trainings: trainings.rows.map((row) => ({ ...mapTraining(row), confirmed_roster: (row.confirmed_roster ?? undefined) as string[] | undefined })), attendance: attendance.rows.map(rawAttendance),
       matches: matches.rows.map(mapMatch), appearances: appearances.rows.map(mapMatchAppearance),
       evaluations: evaluations.rows.map(rawEvaluation), plans: plans.rows.map(mapDevelopmentPlan),
       tournaments,
@@ -3387,7 +3475,7 @@ export class PostgresRepository implements AcademyRepository {
           ON season.id = c.season_id AND season.school_id = c.school_id
         WHERE c.school_id = $1 AND c.id = ANY($2::uuid[]) AND season.end_date >= $3::date
       ), training AS (
-        SELECT t.id, t.school_id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status
+        SELECT t.id, t.school_id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status, ${this.rosterProjection('t')}
         FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date AND (NOT $5::boolean OR t.session_date >= $3::date)
       ), matches AS (
         SELECT m.id, m.category_id, m.season_id, m.opponent, m.match_date, m.kickoff_time, m.location, m.status,

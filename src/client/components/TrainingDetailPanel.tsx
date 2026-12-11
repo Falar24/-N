@@ -1,3 +1,4 @@
+import { TrainingRosterPanel } from './TrainingRosterPanel.tsx';
 import type { TrainingAttendanceCoverage } from '../../shared/dashboard.ts';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { TrainingEvaluationEditor } from './TrainingEvaluationEditor.tsx';
@@ -50,6 +51,7 @@ interface TrainingDetailPanelProps {
   onDeleted?: (trainingId: string) => void;
   refreshKey?: number;
   initialScoringTab?: 'evaluations';
+  initialRosterOpen?: boolean;
   linkedScope?: NavigationContext;
 }
 
@@ -60,7 +62,7 @@ export function TrainingDetailPanel({
   onEditTraining,
   onTrainingUpdated,
   onDeleted,
-  refreshKey = 0, initialScoringTab, linkedScope,
+  refreshKey = 0, initialScoringTab, initialRosterOpen, linkedScope,
 }: TrainingDetailPanelProps) {
   const { token, user, clearSession, t, language } = useAuth();
 
@@ -78,6 +80,7 @@ export function TrainingDetailPanel({
   const [classifiedAbsent, setClassifiedAbsent] = useState<string[]>([]);
   const [quickSelection, setQuickSelection] = useState<string[]>([]);
   const [coverage, setCoverage] = useState<TrainingAttendanceCoverage | null>(null);
+  const [rosterOpen, setRosterOpen] = useState(initialRosterOpen || linkedScope?.intent === 'roster');
   const [roster, setRoster] = useState<AttendanceRosterItem[]>([]);
   const [drafts, setDrafts] = useState<Record<string, DraftAttendanceEntry>>({});
   const [loading, setLoading] = useState(true);
@@ -574,7 +577,7 @@ export function TrainingDetailPanel({
                 <span>
                   {
                     coverage?.expected != null ? `${t.trainings.recordedCount}: ${coverage.recorded}/${coverage.expected}` :
-                      language === 'hr' ? 'Potrebno provjeriti sastav treninga' : 'Training roster needs verification'
+                      language === 'hr' ? 'Potrebno potvrditi sastav treninga' : 'Training roster needs confirmation'
                   }
                 </span>
               </p>
@@ -608,6 +611,15 @@ export function TrainingDetailPanel({
           </div>
         </div>
       </div>
+
+      {user && (user.role === UserRole.SCHOOL_ADMIN || user.role === UserRole.HEAD_COACH || user.role === UserRole.ASSISTANT_COACH) &&
+        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+          <button type="button" className="min-h-11 rounded-lg border px-3 text-sm font-semibold dark:border-slate-600"
+            aria-expanded={rosterOpen} onClick={() => setRosterOpen(!rosterOpen)}>
+            {language === 'hr' ? 'Sastav treninga' : 'Training roster'}
+          </button>
+          {rosterOpen && <TrainingRosterPanel key={trainingId} trainingId={trainingId} onSaved={() => void loadDetails()} />}
+        </section>}
 
       {/* Attendance & Rating Section */}
       {isCancelled ? (

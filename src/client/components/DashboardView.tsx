@@ -88,7 +88,7 @@ function obligationDescription(item: DashboardObligation, l: Translation, n: Int
     return l('Potrebno ažurirati status treninga.', 'The training session status needs updating.');
   }
   if (item.type === 'ATTENDANCE' && item.expected === null) {
-    return l('Potrebno provjeriti povijesni sastav treninga.', 'The historical training roster needs verification.');
+    return l('Potrebno potvrditi sastav treninga.', 'The training roster needs confirmation.');
   }
   if (item.type === 'MATCH_RESULT') return l('Potrebno unijeti rezultat utakmice.', 'The match result needs to be recorded.');
   if (item.type === 'TOURNAMENT_EVALUATION' && item.expected === null) {

@@ -99,6 +99,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   // Selected training for detail panel (preserves all list filters on return)
   const { context } = _props;
+  const [createdRosterFor, setCreatedRosterFor] = useState<string | null>(null);
   const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(context?.trainingId ?? null);
   const [detailRefreshKey, setDetailRefreshKey] = useState(0);
 
@@ -457,7 +458,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
           onUnauthorized: clearSession,
         });
       } else {
-        await apiRequest('/api/trainings', {
+        const result = await apiRequest<{ training: TrainingSessionWithDetails }>('/api/trainings', {
           method: 'POST',
           token,
           body: {
@@ -466,6 +467,10 @@ export function TrainingsView(_props: TrainingsViewProps) {
           },
           onUnauthorized: clearSession,
         });
+        if (!isSuperadmin && result.training.status !== 'cancelled') {
+          setCreatedRosterFor(result.training.id);
+          setSelectedTrainingId(result.training.id);
+        }
       }
       setModalOpen(false);
       await loadTrainings();
@@ -694,10 +699,12 @@ export function TrainingsView(_props: TrainingsViewProps) {
         <TrainingDetailPanel
           key={selectedTrainingId}
           trainingId={selectedTrainingId}
+          initialRosterOpen={createdRosterFor === selectedTrainingId}
           linkedScope={context?.trainingId === selectedTrainingId ? context : undefined}
           initialScoringTab={context?.intent === 'ratings' || context?.intent === 'baseline' ? 'evaluations' : undefined}
           backLabel={t.trainings.backToList}
           onBack={() => {
+            setCreatedRosterFor(null);
             setSelectedTrainingId(null);
             loadTrainings();
           }}

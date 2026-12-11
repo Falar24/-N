@@ -1,3 +1,4 @@
+import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import type { AnalyticsData } from '../analytics.ts';
@@ -471,6 +472,9 @@ export interface AcademyRepository {
   createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails>;
   updateTraining(trainingId: string, patch: UpdateTrainingInput): Promise<TrainingSessionWithDetails | null>;
   deleteTraining(trainingId: string): Promise<boolean>;
+  listTrainingRosterRevisions(training: TrainingSession): Promise<TrainingRosterRevision[]>;
+  saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision): Promise<void>;
+  trainingRosterEvidence(training: TrainingSession): Promise<string[]>;
   getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership>;
   getTrainingAttendance(
     trainingId: string

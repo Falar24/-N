@@ -1,3 +1,4 @@
+import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
@@ -920,6 +921,7 @@ export class InMemoryRepository implements AcademyRepository {
   }
 
   public async deleteTraining(trainingId: string): Promise<boolean> {
+    if (this.store.trainingRosterRevisions.has(trainingId)) throw new RepositoryError(409, 'A confirmed training cannot be deleted');
     const existing = this.store.trainingSessions.get(trainingId);
     if (!existing) return false;
     this.store.trainingSessions.delete(trainingId);
@@ -929,6 +931,55 @@ export class InMemoryRepository implements AcademyRepository {
       }
     }
     return true;
+  }
+
+  public async listTrainingRosterRevisions(training: TrainingSession): Promise<TrainingRosterRevision[]> {
+    const current = this.store.trainingSessions.get(training.id);
+    return current?.school_id === training.school_id && current.category_id === training.category_id && current.season_id === training.season_id
+      ? structuredClone(this.store.trainingRosterRevisions.get(training.id) ?? []) : [];
+  }
+
+  public async trainingRosterEvidence(training: TrainingSession): Promise<string[]> {
+    return this.rosterEvidence(training);
+  }
+
+  private rosterEvidence(training: TrainingSession): string[] {
+    return [...new Set([
+      ...[...this.store.attendanceRecords.values()].filter((row) => row.school_id === training.school_id && row.training_session_id === training.id),
+      ...[...this.store.playerEvaluations.values()].filter((row) => row.school_id === training.school_id && row.training_id === training.id),
+      ...[...this.eventDiscipline.values()].filter((row) => row.school_id === training.school_id && row.event_type === 'training' && row.event_id === training.id),
+    ].map((row) => row.player_id))];
+  }
+
+  public async saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision) {
+    const current = this.store.trainingSessions.get(training.id);
+    if (!current || current.school_id !== training.school_id || current.category_id !== training.category_id ||
+      current.season_id !== training.season_id || current.session_date !== training.session_date || current.status === 'cancelled') {
+      throw new RepositoryError(409, 'Training changed; reload before confirming');
+    }
+    const previous = this.store.trainingRosterRevisions.get(training.id) ?? [];
+    if ((previous[0]?.version ?? 0) + 1 !== revision.version) throw new RepositoryError(409, 'Roster changed; reload before confirming');
+    const actor = this.store.users.get(revision.confirmedBy);
+    if (!actor?.active || actor.school_id !== training.school_id ||
+      (actor.role !== UserRole.SCHOOL_ADMIN && actor.role !== UserRole.HEAD_COACH)) {
+      throw new RepositoryError(403, 'Roster confirmation is forbidden');
+    }
+    const previousMembers = new Set(previous[0]?.playerIds);
+    const assignments = actor.role === UserRole.HEAD_COACH
+      ? this.store.getAssignedCategoryIdsForCoach(actor.id, training.school_id) : null;
+    if (assignments && !assignments.has(training.category_id)) throw new RepositoryError(403, 'Training category is no longer assigned');
+    for (const id of revision.playerIds) {
+      if (previousMembers.has(id)) continue;
+      const player = this.store.players.get(id);
+      if (!player || player.school_id !== training.school_id || (assignments && !assignments.has(player.category_id))) {
+        throw new RepositoryError(403, 'Selected player is unavailable');
+      }
+    }
+    const selected = new Set(revision.playerIds);
+    if (this.rosterEvidence(training).some((id) => !selected.has(id))) {
+      throw new RepositoryError(409, 'Resolve existing player records before excluding them from the roster');
+    }
+    this.store.trainingRosterRevisions.set(training.id, [structuredClone(revision), ...previous]);
   }
 
   public async getTrainingAttendanceMembership(training: TrainingSession): Promise<AttendanceMembership> {
@@ -957,6 +1008,11 @@ export class InMemoryRepository implements AcademyRepository {
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
     const training = this.store.trainingSessions.get(trainingId);
     if (!training) return null;
+
+    const confirmed = this.store.trainingRosterRevisions.get(trainingId)?.[0];
+    if (confirmed && input.entries.some((entry) => !confirmed.playerIds.includes(entry.player_id))) {
+      throw new RepositoryError(409, 'Attendance player is outside the confirmed roster');
+    }
 
     const now = new Date().toISOString();
     for (const entry of input.entries) {
@@ -1512,13 +1568,15 @@ export class InMemoryRepository implements AcademyRepository {
     const baselines = records(store.semesterBaselines.values());
     const periodic = records(store.periodicAssessments.values());
     const discipline = records(this.eventDiscipline.values());
-    const playerIds = new Set([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
-      .flatMap((items) => items.map((item) => item.player_id)));
+    const trainings = facts(store.trainingSessions.values()).map((item) => ({ ...item,
+      confirmed_roster: store.trainingRosterRevisions.get(item.id)?.[0]?.playerIds }));
+    const playerIds = new Set([...([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
+      .flatMap((items) => items.map((item) => item.player_id))), ...trainings.flatMap((item) => item.confirmed_roster ?? [])]);
     return {
       seasons: [...store.seasons.values()].filter((item) => item.school_id === schoolId), categories,
       players: [...store.players.values()].filter((item) => item.school_id === schoolId &&
         (childId ? item.id === childId : categorySeasons.has(item.category_id) || playerIds.has(item.id))),
-      history, trainings: facts(store.trainingSessions.values()), attendance,
+      history, trainings, attendance,
       matches: facts(store.matches.values()), appearances, evaluations, plans,
       tournaments: facts(this.tournaments.values()).map((item) => childId ? { ...item, player_ids: item.player_ids.filter((id) => id === childId) } : item),
       semesters: [...store.semesters.values()].filter((item) => item.school_id === schoolId),

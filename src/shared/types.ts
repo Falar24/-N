@@ -235,6 +235,7 @@ export const AbsenceReason = {
 export type AbsenceReason = (typeof AbsenceReason)[keyof typeof AbsenceReason];
 
 export interface TrainingSession {
+  confirmed_roster?: string[];
   id: string;
   school_id: string;
   category_id: string;

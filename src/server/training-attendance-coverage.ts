@@ -1,9 +1,9 @@
 import type { TrainingAttendanceCoverage } from '../shared/dashboard.ts';
 import type { EventDiscipline } from '../shared/scoring.ts';
-import { PlayerStatus, type AttendanceRecord, type Player, type PlayerCategoryHistory, type TrainingSession } from '../shared/types.ts';
-import { attendanceStatus } from './analytics.ts';
+import { AttendanceStatus, PlayerStatus, type AttendanceRecord, type Player, type PlayerCategoryHistory, type TrainingSession } from '../shared/types.ts';
 
-type Scope = Pick<TrainingSession, 'school_id' | 'category_id' | 'season_id' | 'session_date'>;
+
+type Scope = Pick<TrainingSession, 'school_id' | 'category_id' | 'season_id' | 'session_date' | 'confirmed_roster'>;
 export interface AttendanceMembership {
   players: Pick<Player, 'id' | 'category_id' | 'joined_date' | 'status'>[];
   history: Pick<PlayerCategoryHistory, 'school_id' | 'category_id' | 'season_id' | 'player_id' | 'valid_from' | 'valid_to'>[];
@@ -36,7 +36,11 @@ export function trainingAttendanceMembers(training: Scope, membership: Attendanc
 }
 
 export function trainingAttendanceCoverage(members: ReadonlySet<string> | null,
-  observed: ReadonlySet<string>, excluded: ReadonlySet<string>): TrainingAttendanceCoverage {
+  observed: ReadonlySet<string>, excluded: ReadonlySet<string>, confirmed = false): TrainingAttendanceCoverage {
+  if (confirmed && members) {
+    const recorded = [...members].filter((id) => observed.has(id)).length;
+    return { expected: members.size, recorded, outside: observed.size - recorded };
+  }
   if (!members || [...observed].some((id) => !members.has(id))) return { expected: null, recorded: observed.size };
   const expected = [...members].filter((id) => !excluded.has(id));
   return { expected: expected.length, recorded: expected.filter((id) => observed.has(id)).length };
@@ -54,5 +58,23 @@ export function attendanceCoverageForRecords(
   const observed = new Set([...new Set([...attendance.keys(), ...outcomes.keys()])]
     .filter((id) => attendanceStatus(attendance.get(id), outcomes.get(id)) !== 'unknown'));
   const excluded = new Set([...outcomes.values()].filter((row) => !row.expected).map((row) => row.player_id));
-  return trainingAttendanceCoverage(trainingAttendanceMembers(training, membership), observed, excluded);
+  return trainingAttendanceCoverage(training.confirmed_roster ? new Set(training.confirmed_roster) :
+    trainingAttendanceMembers(training, membership), observed, excluded, !!training.confirmed_roster);
+}
+
+export function attendanceStatus(record?: Pick<AttendanceRecord, 'status'>, discipline?: Pick<EventDiscipline, 'status'>) {
+  switch (discipline?.status) {
+    case 'on_time': return 'present';
+    case 'late_excused':
+    case 'late_unexcused': return 'late';
+    case 'absent_excused': return 'excused';
+    case 'absent_unexcused': return 'unexcused';
+  }
+  switch (record?.status) {
+    case AttendanceStatus.PRESENT: return 'present';
+    case AttendanceStatus.LATE: return 'late';
+    case AttendanceStatus.EXCUSED: return 'excused';
+    case AttendanceStatus.ABSENT: return 'unclassified';
+    default: return 'unknown';
+  }
 }

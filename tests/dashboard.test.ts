@@ -226,7 +226,7 @@ test('batched PostgreSQL operational projection matches in-memory output and que
         const { frequencies, ...facts } = projection;
         return { rows: [{ ...facts, frequencies: [...frequencies].map(([category_id, frequency]) => ({ category_id, frequency })) }] };
       }
-      const table = sql.includes('FROM public.tournaments t') ? 'tournaments' : /FROM public\.(\w+)/.exec(sql)?.[1];
+      const table = sql.includes('FROM public.tournaments t') ? 'tournaments' : (/FROM public\.(\w+) fact/.exec(sql) ?? /FROM public\.(\w+)/.exec(sql))?.[1];
       if (table === 'categories') return { rows: categories.map(replaceSchool) };
       if (table === 'seasons') return { rows: [...store.seasons.values()].filter((item) => item.school_id === school).map(replaceSchool) };
       if (table === 'users') return { rows: [{ count: 2 }] };

@@ -1,3 +1,4 @@
+import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { SeasonSemester, SemesterBaseline } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore } from '../../shared/scoring.ts';
@@ -60,6 +61,7 @@ export class AcademyDataStore {
   public coachAssignments = new Map<string, CoachCategoryAssignment>();
   public players = new Map<string, Player>();
   public playerHistory = new Map<string, PlayerCategoryHistory>();
+  public trainingRosterRevisions = new Map<string, TrainingRosterRevision[]>();
   public trainingSessions = new Map<string, TrainingSession>();
   public attendanceRecords = new Map<string, AttendanceRecord>();
   public playerEvaluations = new Map<string, PlayerEvaluation>();
@@ -347,12 +349,13 @@ export class AcademyDataStore {
     }
 
     const rosterPlayers = new Map<string, Player>();
+    const confirmed = this.trainingRosterRevisions.get(training.id)?.[0];
     for (const player of this.players.values()) {
       if (player.school_id !== training.school_id) continue;
       const inCategoryNow =
         player.category_id === training.category_id &&
         (player.status === PlayerStatus.ACTIVE || player.status === PlayerStatus.INJURED);
-      if (inCategoryNow || recordByPlayerId.has(player.id)) {
+      if ((confirmed ? confirmed.playerIds.includes(player.id) : inCategoryNow) || recordByPlayerId.has(player.id)) {
         rosterPlayers.set(player.id, player);
       }
     }
