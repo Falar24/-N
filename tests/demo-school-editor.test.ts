@@ -84,6 +84,8 @@ test('static package contract keeps guards before writes, rejects row drift, and
     assert.match(sql, /pg_try_advisory_xact_lock/);
     after(sql, "SET LOCAL lock_timeout = '2s'", 'LOCK TABLE');
     after(sql, 'LOCK TABLE', 'Nesklad UUID-a ili identiteta škole');
+    after(sql, 'objekt sheme izvan provjerenog skupa', 'INCLUDING INDEXES INCLUDING CONSTRAINTS');
+    after(sql, 'INCLUDING INDEXES INCLUDING CONSTRAINTS', 'jsonb_populate_recordset');
     after(sql, 'Nesklad aplikacijskih ili Auth identiteta', 'UPDATE public.seasons SET is_current = false');
     after(sql, 'Ulazna veza izvan manifesta', 'DELETE FROM public.%I');
     after(sql, 'Izlazna veza izvan manifesta', 'DELETE FROM public.%I');
