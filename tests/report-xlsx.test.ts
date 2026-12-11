@@ -78,6 +78,6 @@ test('incomplete coverage stays below 100 in CSV and retains full numeric precis
     const numeric = [...table.matchAll(/r="B[234]" s="\d+"><v>([\d.]+)<\/v>/g)].map(([, value]) => Number(value));
     assert.deepEqual(numeric, values.slice(0, 3).map(value => Number(value) / 100));
     assert.match(table, /r="B5" s="\d+"\/>/);
-    assert.match(book.get('xl/styles.xml')!, /99\.99%/);
+    assert.ok(book.get('xl/styles.xml')!.includes(`99${separator}99%`));
   }
 });

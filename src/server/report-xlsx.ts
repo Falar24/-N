@@ -59,8 +59,11 @@ export async function generatedReportXlsx(
         const format = l('dd.mm.yyyy', 'yyyy-mm-dd');
         return { ...style, value: dateValue, type: Date, format: value === timestampCell ? format + ' hh:mm' : format };
       }
-      if (typeof value === 'number') return { ...style, value: percent ? value / 100 : value, type: Number,
-        align: 'right', format: percent ? (value < 100 && value >= 99.995 ? '"99.99%"' : value === 100 ? '0%' : '0.00%') : Number.isInteger(value) ? '#,##0' : '#,##0.00' };
+      if (typeof value === 'number') {
+        const percentFormat = value < 100 && value >= 99.995 ? l('"99,99%"', '"99.99%"') : value === 100 ? '0%' : '0.00%';
+        return { ...style, value: percent ? value / 100 : value, type: Number,
+          align: 'right', format: percent ? percentFormat : Number.isInteger(value) ? '#,##0' : '#,##0.00' };
+      }
       return { ...style, ...textCell(String(value)) };
     }) as CellObject[]);
     const headers: CellObject[] = headings.map((heading) => ({
