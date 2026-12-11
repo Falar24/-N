@@ -12,7 +12,7 @@ const scope: DashboardContext = {
 
 test('dashboard obligations open the intended module with the authorized record and assessment period', () => {
   const expected = {
-    ATTENDANCE: ['attendance', undefined], TRAINING_STATUS: ['trainings', undefined],
+    ATTENDANCE: ['attendance', 'roster'], TRAINING_STATUS: ['trainings', undefined],
     TRAINING_RATING: ['trainings', 'ratings'], BASELINE: ['trainings', 'baseline'],
     PERIODIC: ['performance', 'periodic'], FINAL: ['performance', 'final'],
     MATCH_RESULT: ['matches', 'result'], TOURNAMENT_EVALUATION: ['matches', 'tournamentEvaluation'],

@@ -1,3 +1,4 @@
+import { confirmTrainingRoster, trainingRosterDetails } from '../training-roster.ts';
 import type { TrainingSession, AttendanceRosterItem } from '../../shared/types.ts';
 import { attendanceCoverageForRecords } from '../training-attendance-coverage.ts';
 import { advancedDashboard, dashboardCoach } from '../dashboard.ts';
@@ -1546,17 +1547,34 @@ export function createApiRouter(
       if (evaluations.some((evaluation) => evaluation.training_id === training.id)) {
         return res.status(409).json({ error: 'A training with evaluations cannot be deleted' });
       }
+      if ((await repo.listTrainingRosterRevisions(training)).length) return res.status(409).json({ error: 'A confirmed training cannot be deleted' });
       await repo.deleteTraining(training.id);
       return res.json({ success: true, id: training.id });
     })
   );
 
+  const trainingRosterReaders = requireRole(UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
+  const trainingRosterWriters = requireRole(UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH);
+  for (const [method, roles] of [['get', trainingRosterReaders], ['post', trainingRosterWriters]] as const) {
+    router[method]('/trainings/:id/roster', auth, roles, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const training = await repo.getTrainingById(req.params.id);
+      if (!training) return res.sendStatus(404);
+      if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
+      const user = req.auth!.user;
+      if (method === 'post') await confirmTrainingRoster(repo, training, user, req.body);
+      return res.json(await trainingRosterDetails(repo, training, user));
+    }));
+  }
+
   async function attendanceCoverage(training: TrainingSession, roster: AttendanceRosterItem[]) {
-    const [membership, discipline] = await Promise.all([
+    const [membership, discipline, revisions] = await Promise.all([
       repo.getTrainingAttendanceMembership(training),
       repo.listEventDiscipline(training.school_id, { eventId: training.id }),
+      repo.listTrainingRosterRevisions(training),
     ]);
-    return attendanceCoverageForRecords(training, membership, roster.flatMap(({ record }) => record ? [record] : []), discipline);
+    return attendanceCoverageForRecords({ ...training, confirmed_roster: revisions[0]?.playerIds }, membership, roster.flatMap(({ record }) => record ? [record] : []), discipline);
   }
 
   router.get(

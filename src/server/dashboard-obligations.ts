@@ -66,9 +66,10 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     if (!attendanceMembersByDate.has(key)) {
       attendanceMembersByDate.set(key, trainingAttendanceMembers(item, { players: data.players, history: history.get(item.category_id) ?? [] }));
     }
-    const coverage = trainingAttendanceCoverage(attendanceMembersByDate.get(key) ?? null, observed, excluded);
+    const coverage = trainingAttendanceCoverage(item.confirmed_roster ? new Set(item.confirmed_roster) :
+      attendanceMembersByDate.get(key) ?? null, observed, excluded, !!item.confirmed_roster);
     const { expected, recorded } = coverage;
-    if (expected === null || recorded < expected) {
+    if (expected === null || recorded < expected || (coverage.outside ?? 0) > 0) {
       add('ATTENDANCE', 'INCOMPLETE', item.id, item.title, { ...dashboardContext(item), trainingId: item.id },
         expected === null ? { expected: null, completed: recorded, affectedPlayers: null } : counted(expected, recorded));
     }

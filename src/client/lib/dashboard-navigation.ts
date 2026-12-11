@@ -4,7 +4,7 @@ import { UserRole } from '../../shared/types.ts';
 import type { NavSection } from '../components/AppShell.tsx';
 
 export interface NavigationContext extends Partial<DashboardContext> {
-  intent?: 'create' | 'createTournament' | 'ratings' | 'baseline' | 'periodic' | 'final' | 'tournamentEvaluation' | 'result';
+  intent?: 'create' | 'createTournament' | 'ratings' | 'baseline' | 'periodic' | 'final' | 'tournamentEvaluation' | 'result' | 'roster';
   range?: NonNullable<AdvancedDashboard['period']>;
 }
 
@@ -22,7 +22,7 @@ export const initialDashboardFilters: DashboardFilters = { query: { period: 'mon
 export function dashboardDestination(item: DashboardEvent | DashboardObligation): [NavSection, NavigationContext] {
   const context = item.context;
   switch (item.type) {
-    case 'ATTENDANCE': return ['attendance', context];
+    case 'ATTENDANCE': return ['attendance', 'expected' in item && item.expected === null ? { ...context, intent: 'roster' } : context];
     case 'TRAINING_RATING': return ['trainings', { ...context, intent: 'ratings' }];
     case 'BASELINE': return ['trainings', { ...context, intent: 'baseline' }];
     case 'TRAINING':

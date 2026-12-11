@@ -106,7 +106,7 @@ test('analytics distinguishes recorded assessment, training discipline, tourname
   assert.equal(analytics.attendance_breakdown.avg_training_rating, 8);
   assert.equal(details.attendance_quality.unknown, 1);
   assert.equal(details.attendance_quality.unexcused_absences, 1);
-  assert.equal(details.attendance_quality.explicit_coverage, 75);
+  assert.equal(details.attendance_quality.explicit_coverage, null); // Classified outcomes alone do not prove the full historical roster.
   assert.equal(analytics.attendance_breakdown.absent, 1);
   assert.equal(analytics.attendance_breakdown.excused, 1);
   assert.equal(details.evaluations.filter((item) => item.id === detail.id).length, 1);
@@ -141,7 +141,7 @@ test('repositories return equal analytics using the same scoped legacy data', as
   };
   const pool = {
     async query(sql: string, values: unknown[]) {
-      const table = /FROM public\.(\w+)/.exec(sql)?.[1] as keyof typeof tables;
+      const table = (/FROM public\.(\w+) fact/.exec(sql) ?? /FROM public\.(\w+)/.exec(sql))?.[1] as keyof typeof tables;
       assert.equal(values[0], scopedSchool);
       let rows = [...(tables[table]?.values() ?? [])].map(replaceSchool).filter((row) => row.school_id === values[0]);
       if (sql.includes('player_id = $4')) rows = rows.filter((row) => (row as { player_id?: string }).player_id === values[3]);

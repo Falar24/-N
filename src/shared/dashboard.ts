@@ -24,6 +24,7 @@ export interface DashboardCalendarQuery extends DashboardScopeQuery {
   limit?: number;
 }
 export interface TrainingAttendanceCoverage {
+  outside?: number;
   expected: number | null;
   recorded: number;
 }

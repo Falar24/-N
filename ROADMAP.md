@@ -72,3 +72,8 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Faza 3/4. Responzivni prikazi za osoblje, vremenski filtri, straničeni kalendar i obveze, kontekstualne akcije i osvježavanje pri povratku na Dashboard.
 - [x] Faza 4/4. Moduli se učitavaju na zahtjev, kalendar i sažetak obrađuju uži skup podataka, a završna provjera pokriva ovlasti, respondiranje na pogreške, funkcionalne scenarije i regresije.
 - [ ] Vlasnički pregled i odobrenje za Pull Request. Stvarna PostgreSQL latencija i RLS ostaju za zasebnu provjeru u odobrenom okruženju. [Izvješće i mjerenja faze 4](docs/dashboard-phase4.md)
+
+## Potvrđeni sastavi treninga
+
+- [x] Pregled, potvrda i revizije sastava treninga te zajednička pokrivenost Prisutnosti, Dashboarda, Analitike i Izvješća.
+- [ ] Provjeriti migraciju 0010 i RLS na odobrenom neprodukcijskom PostgreSQL-u prije produkcijske primjene.

@@ -2,6 +2,14 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-11 — Potvrđeni sastavi treninga
+
+- Treninzi i Prisutnost prikazuju prijedlog očekivanog sastava, nepodudarnosti s poviješću kategorije, pokrivenost i povijest potvrda. Izrada treninga otvara prijedlog. Dashboardova obveza za nepoznat sastav vodi izravno u pregled sastava.
+- Potvrđuju školski administratori i dodijeljeni glavni treneri. Pomoćni treneri mogu pregledati sastav i nastaviti evidentirati prisutnost. Roditelji nemaju pristup ruti sastava. Dodavanje igrača iz druge kategorije zahtijeva pristup toj kategoriji ili intervenciju školskog administratora.
+- Migracija `0010_training_roster_confirmation.sql` dodaje nepromjenjive verzije i članove sastava povezane sa školom, kategorijom i sezonom treninga. Poslužitelj sprema novu verziju transakcijski, provjerava prethodnu verziju i ovlasti te zahtijeva razlog naknadne izmjene. Staro i novo stanje ostaju spremljeni, a razlike članova izvode se iz uzastopnih verzija. Izravan pristup tablicama klijentskim ulogama je zatvoren. Potvrđeni treninzi i referencirani igrači zadržavaju revizijski trag, pa je njihovo fizičko brisanje ograničeno.
+- Pokrivenost koristi potvrđeni sastav ili pouzdano izvedenu povijesnu pripadnost. Sastavi s nepouzdanim nazivnikom ne ulaze u zbirni nazivnik. Stopa prisutnosti i ocjene i dalje koriste postojeće ishode i pravila. Potvrda ne mijenja sportske ili disciplinske zapise, povijest kategorija ni datume pridruživanja. Isključenje igrača s postojećim zapisom traži prethodno razrješenje nesklada.
+- Primjena u okruženju zahtijeva migraciju prije pokretanja novog koda. Migracija ne popunjava sastave unatrag. PostgreSQL i RLS treba provjeriti u odobrenom neprodukcijskom okruženju prije primjene u produkciji.
+
 ## 2026-12-10 — Napredna nadzorna ploča, faza 4
 
 - Veći odredišni moduli koriste `React.lazy` i `Suspense`. Navigacija ostaje dostupna tijekom učitavanja. Za pogrešku ili dugotrajno čekanje sučelje nudi kontrolirano osvježavanje, a granica pogreške omogućuje povratak na Dashboard.
