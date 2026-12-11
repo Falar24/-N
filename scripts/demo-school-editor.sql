@@ -166,52 +166,57 @@ BEGIN
           md5(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'))
             IS DISTINCT FROM trigger_fingerprints->>p.proname
           OR t.tgqual IS NOT NULL OR t.tgnargs <> 0)
-    ) OR EXISTS (
-      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-      JOIN pg_type t ON t.oid = a.atttypid
-      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
-        AND (t.typnamespace <> 'pg_catalog'::regnamespace OR t.typtype = 'd' OR a.attidentity <> '')
-    ) OR EXISTS (
-      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_attrdef d ON d.adrelid = c.oid
-      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
-        AND pg_get_expr(d.adbin, d.adrelid) ~* '\m(nextval|setval)\M'
-    ) OR EXISTS (
-      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      CROSS JOIN LATERAL (
-        SELECT pg_get_expr(d.adbin, d.adrelid) AS body FROM pg_attrdef d WHERE d.adrelid = c.oid
-        UNION ALL
-        SELECT pg_get_expr(k.conbin, k.conrelid) FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'c'
-        UNION ALL
-        SELECT pg_get_expr(i.indexprs, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
-        UNION ALL
-        SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
-      ) expressions
-      CROSS JOIN LATERAL regexp_matches(expressions.body, '\m([a-z_][a-z_0-9]*)[[:space:]]*\(', 'gi') AS call(parts)
-      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
-        AND lower(call.parts[1]) NOT IN (
-          'and', 'or', 'not', 'in', 'any', 'all', 'when', 'then', 'else', 'numeric', 'coalesce', 'mod', 'lower',
-          'now', 'gen_random_uuid', 'length', 'char_length', 'btrim', 'jsonb_typeof', 'num_nonnulls'
-        )
-    ) OR EXISTS (
-      SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_depend d ON
-        (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT oid FROM pg_constraint WHERE conrelid = c.oid AND contype = 'c'))
-        OR (d.classid = 'pg_attrdef'::regclass AND d.objid IN (SELECT oid FROM pg_attrdef WHERE adrelid = c.oid))
-        OR (d.classid = 'pg_class'::regclass AND d.objid IN (SELECT indexrelid FROM pg_index WHERE indrelid = c.oid))
-      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
-        AND (
-          (d.refclassid = 'pg_proc'::regclass AND EXISTS (
-            SELECT 1 FROM pg_proc p WHERE p.oid = d.refobjid AND p.pronamespace <> 'pg_catalog'::regnamespace))
-          OR (d.refclassid = 'pg_operator'::regclass AND EXISTS (
-            SELECT 1 FROM pg_operator o WHERE o.oid = d.refobjid AND o.oprnamespace <> 'pg_catalog'::regnamespace))
-          OR (d.refclassid = 'pg_opclass'::regclass AND EXISTS (
-            SELECT 1 FROM pg_opclass o WHERE o.oid = d.refobjid AND o.opcnamespace <> 'pg_catalog'::regnamespace))
-        )
     )
   ) THEN
-    RAISE EXCEPTION 'TRANSACTION_TEST zaustavljen: objekt sheme izvan provjerenog skupa može imati nuspojave.';
+    RAISE EXCEPTION 'TRANSACTION_TEST zaustavljen: sesija ili okidač izvan provjerenog skupa može imati nuspojave.';
+  END IF;
+
+  -- Staging copies and evaluates defaults, generated expressions, checks and indexes.
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    JOIN pg_type t ON t.oid = a.atttypid
+    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+      AND (t.typnamespace <> 'pg_catalog'::regnamespace OR t.typtype = 'd' OR a.attidentity <> '')
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_attrdef d ON d.adrelid = c.oid
+    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+      AND pg_get_expr(d.adbin, d.adrelid) ~* '\m(nextval|setval)\M'
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL (
+      SELECT pg_get_expr(d.adbin, d.adrelid) AS body FROM pg_attrdef d WHERE d.adrelid = c.oid
+      UNION ALL
+      SELECT pg_get_expr(k.conbin, k.conrelid) FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'c'
+      UNION ALL
+      SELECT pg_get_expr(i.indexprs, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
+      UNION ALL
+      SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i WHERE i.indrelid = c.oid
+    ) expressions
+    CROSS JOIN LATERAL regexp_matches(expressions.body, '\m([a-z_][a-z_0-9]*)[[:space:]]*\(', 'gi') AS call(parts)
+    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+      AND lower(call.parts[1]) NOT IN (
+        'and', 'or', 'not', 'in', 'any', 'all', 'when', 'then', 'else', 'numeric', 'coalesce', 'mod', 'lower',
+        'now', 'gen_random_uuid', 'length', 'char_length', 'btrim', 'jsonb_typeof', 'num_nonnulls'
+      )
+  ) OR EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_depend d ON
+      (d.classid = 'pg_constraint'::regclass AND d.objid IN (SELECT oid FROM pg_constraint WHERE conrelid = c.oid AND contype = 'c'))
+      OR (d.classid = 'pg_attrdef'::regclass AND d.objid IN (SELECT oid FROM pg_attrdef WHERE adrelid = c.oid))
+      OR (d.classid = 'pg_class'::regclass AND d.objid IN (SELECT indexrelid FROM pg_index WHERE indrelid = c.oid))
+    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools'])
+      AND (
+        (d.refclassid = 'pg_proc'::regclass AND EXISTS (
+          SELECT 1 FROM pg_proc p WHERE p.oid = d.refobjid AND p.pronamespace <> 'pg_catalog'::regnamespace))
+        OR (d.refclassid = 'pg_operator'::regclass AND EXISTS (
+          SELECT 1 FROM pg_operator o WHERE o.oid = d.refobjid AND o.oprnamespace <> 'pg_catalog'::regnamespace))
+        OR (d.refclassid = 'pg_opclass'::regclass AND EXISTS (
+          SELECT 1 FROM pg_opclass o WHERE o.oid = d.refobjid AND o.opcnamespace <> 'pg_catalog'::regnamespace))
+      )
+  ) THEN
+    RAISE EXCEPTION 'Paket je zaustavljen: objekt sheme izvan provjerenog skupa može imati nuspojave.';
   END IF;
 
   CREATE TEMP TABLE demo_table_info (
@@ -272,7 +277,7 @@ BEGIN
     IF keys_sql IS NULL THEN RAISE EXCEPTION 'Nedostaje primarni ključ: %', table_name; END IF;
     SELECT string_agg(quote_ident(name), ', ' ORDER BY name) INTO input_columns
     FROM (SELECT DISTINCT unnest(fields) AS name) f;
-    EXECUTE format('CREATE TEMP TABLE %I (LIKE public.%I INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING INDEXES) ON COMMIT DROP',
+    EXECUTE format('CREATE TEMP TABLE %I (LIKE public.%I INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING INDEXES INCLUDING CONSTRAINTS) ON COMMIT DROP',
       'demo_' || table_name, table_name);
     EXECUTE format('INSERT INTO pg_temp.%I (%s) SELECT %s FROM jsonb_populate_recordset(NULL::public.%I, $1)',
       'demo_' || table_name, input_columns, input_columns, table_name) USING rows_json;

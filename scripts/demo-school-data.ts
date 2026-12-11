@@ -121,7 +121,7 @@ export function makeManifest(
   function evaluation(player: string, event: Record<string, string>, date: string, scores: [number, number, number, number]) {
     const [technical_rating, tactical_rating, physical_rating, mental_rating] = scores;
     const computed = computeSportsScores(...scores, []);
-    add('player_evaluations', { ...scope, ...event, id: id(`eval/${Object.values(event)[0]}/${player}`),
+    add('player_evaluations', { ...scope, training_id: null, match_id: null, tournament_id: null, ...event, id: id(`eval/${Object.values(event)[0]}/${player}`),
       player_id: player, evaluator_user_id: coach, evaluation_date: date, period_label: date,
       rating_scale: 10, technical_rating, tactical_rating, physical_rating, mental_rating,
       base_rating: computed.base_rating, comment_adjustment: computed.comment_adjustment, overall_rating: computed.overall_rating,
@@ -215,7 +215,7 @@ export function makeManifest(
         assists: assisted.filter(player => player === entry.player).length, recorded_by_user_id: coach });
       if (!tournament) add('event_discipline', { ...scope, event_type: 'match', event_id: matchId,
         event_date: date, player_id: entry.player, expected: true, status: 'on_time',
-        changed_by: coach, reason: '', rules_pinned: true });
+        late_minutes: null, reason_code: null, changed_by: coach, reason: '', rules_pinned: true });
       if (!tournament && minutes) {
         const value = form(entry.index, week / 16);
         evaluation(entry.player, { match_id: matchId }, date, [rating(value + 0.3), rating(value),
@@ -238,7 +238,7 @@ export function makeManifest(
     for (const entry of invited) {
       add('tournament_players', { ...scope, tournament_id: tournamentId, player_id: entry.player });
       add('event_discipline', { ...scope, event_type: 'tournament', event_id: tournamentId, event_date: first,
-        player_id: entry.player, expected: true, status: 'on_time', reason: '', changed_by: coach, rules_pinned: true });
+        player_id: entry.player, expected: true, status: 'on_time', late_minutes: null, reason_code: null, reason: '', changed_by: coach, rules_pinned: true });
     }
     const stages = index ? ['group', 'group', 'semifinal', 'third_place'] : ['group', 'semifinal', 'final'];
     stages.forEach((stage, slot) => match(`cup/${index}/${slot}`, index && slot >= 2 ? last : first, 5 + slot,
@@ -250,7 +250,8 @@ export function makeManifest(
     }
   }
   add('matches', { ...scope, id: id('match/future'), coach_id: coach, opponent: opponents[0], match_date: shift(today, 3),
-    kickoff_time: '10:00', location: 'Igralište Javor', status: 'scheduled', competition_type: 'friendly',
+    kickoff_time: '10:00', location: 'Igralište Javor', is_home: true, status: 'scheduled', competition_type: 'friendly',
+    goals_for: null, goals_against: null, tournament_id: null, stage: null,
     duration_minutes: 60, is_demo: true });
   manifest.semester_baselines = manifest.player_evaluations.filter(row => row.training_id).map(row => ({
     ...scope, kind: 'autumn', player_id: row.player_id, training_id: row.training_id,

@@ -50,13 +50,18 @@ export function readIdentity(input: unknown): EditorIdentity {
   };
 }
 
-function packTables(tables: Record<string, DemoRow[]>) {
+export function packTables(tables: Record<string, DemoRow[]>) {
   const strings: string[] = [];
   const indexes = new Map<string, number>();
   const packed = Object.fromEntries(Object.entries(tables).map(([table, rows]) => {
     const columns = [...new Set(rows.flatMap(row => Object.keys(row)))].sort();
-    const values = rows.map(row => columns.map(column => {
-      const value = row[column] ?? null;
+    const values = rows.map((row, rowIndex) => columns.map(column => {
+      // The SQL package inserts the same columns for every row. An omitted key
+      // would become SQL NULL instead of letting the column default apply.
+      const value = row[column];
+      if (!Object.hasOwn(row, column) || value === undefined) {
+        throw new Error(`Nedostaje svojstvo ${table}.${column} u retku ${rowIndex + 1}.`);
+      }
       if (typeof value !== 'string') return value;
       let index = indexes.get(value);
       if (index === undefined) {
