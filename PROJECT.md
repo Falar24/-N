@@ -25,3 +25,7 @@ SUPERADMIN, SCHOOL_ADMIN, HEAD_COACH, ASSISTANT_COACH, PARENT. Ovlasti se provje
 
 ## Trenutna referenca
 Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i patch grafikona napretka. Vlasnik je potvrdio rad grafikona nakon objave. Aktualni udaljeni HEAD i stanje baze nisu neovisno provjereni. Pravila rada: AGENTS.md; plan: ROADMAP.md; povijest: CHANGELOG.md.
+
+## Demonstracijska škola
+
+Škola i računi za NK Demo kreiraju se kroz postojeće sučelje. Izvanmrežni generator veže sportske podatke uz taj identitet i priprema transakcijske pakete za SQL Editor. [Upute](docs/demo-school.md)

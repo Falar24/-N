@@ -77,3 +77,8 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 
 - [x] Pregled, potvrda i revizije sastava treninga te zajednička pokrivenost Prisutnosti, Dashboarda, Analitike i Izvješća.
 - [ ] Provjeriti migraciju 0010 i RLS na odobrenom neprodukcijskom PostgreSQL-u prije produkcijske primjene.
+
+## Demonstracijska škola
+
+- [x] Deterministički skup U11, prikupljanje manifesta i transakcijski paketi za Supabase SQL Editor.
+- [ ] Vlasnički pregled i odobrenje prije izvršavanja nad Supabase projektom. [Upute](docs/demo-school.md)

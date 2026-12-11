@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-11 — Demonstracijska škola NK Demo
+
+- Škola i pet računa otvaraju se kroz postojeće sučelje. SQL manifest potvrđuje njihove stvarne UUID-ove, početnu sezonu i operativni datum.
+- Izvanmrežni generator izvozi deterministički skup U11 i dva transakcijska SQL paketa za popunjavanje i uklanjanje sportskih podataka. Uklanjanje čuva identitete i vraća početnu oznaku škole i tekuću sezonu. [Upute](docs/demo-school.md)
+
 ## 2026-12-11 — Potvrđeni sastavi treninga
 
 - Treninzi i Prisutnost prikazuju prijedlog očekivanog sastava, nepodudarnosti s poviješću kategorije, pokrivenost i povijest potvrda. Izrada treninga otvara prijedlog. Dashboardova obveza za nepoznat sastav vodi izravno u pregled sastava.
