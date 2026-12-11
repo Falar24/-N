@@ -333,10 +333,10 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         { label: final, value: scoring.training.final, unit: ' / 10', note: `${samples} ${scoring.training.final_count}` },
         { label: l('Potvrđene sportske ocjene', 'Confirmed sporting ratings'), value: scoring.training.sport_count },
       ]} /><div className="grid gap-3 lg:grid-cols-2">
-        <Panel title={l('Održani treninzi po mjesecima', 'Completed sessions by month')}><AnalyticsBars values={[...months].map(([label, count]) => ({ label, count }))} empty={empty} /></Panel>
-        <Panel title={l('Vrsta treninga', 'Training focus')}><AnalyticsBars values={data.focus.map(({ key, count }) => ({ label: focus[key] ?? key, count }))} empty={empty} segmented />
+        <Panel title={l('Održani treninzi po mjesecima', 'Completed sessions by month')}><AnalyticsBars language={language} values={[...months].map(([label, count]) => ({ label, count }))} empty={empty} /></Panel>
+        <Panel title={l('Vrsta treninga', 'Training focus')}><AnalyticsBars language={language} values={data.focus.map(({ key, count }) => ({ label: focus[key] ?? key, count }))} empty={empty} segmented />
           {data.topics.length > 0 && <details className="mt-4"><summary className="cursor-pointer py-2 text-sm font-medium">{l('Teme prema spremljenim naslovima', 'Topics by recorded training title')}</summary>
-            <AnalyticsBars values={data.topics.map(({ key, count }) => ({ label: key, count }))} empty={empty} />
+            <AnalyticsBars language={language} values={data.topics.map(({ key, count }) => ({ label: key, count }))} empty={empty} />
           </details>}
         </Panel>
       </div>{scoreTrend}</>;
@@ -349,8 +349,8 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         family: l('Obitelj', 'Family'), approved: l('Odobreni izostanak', 'Approved absence'), other: l('Ostalo', 'Other') };
       return <><Metrics language={language} items={[rateMetric, coverageMetric, ...distribution.map(({ label, count }) => ({ label, value: count }))]} />
         <div className="grid gap-3 lg:grid-cols-2">
-          <Panel title={l('Raspodjela prisutnosti', 'Attendance breakdown')}><AnalyticsBars values={distribution} empty={empty} segmented /></Panel>
-          <Panel title={l('Evidentirani razlozi izostanka', 'Recorded absence reasons')}><AnalyticsBars values={Object.entries(data.absence_reasons).map(([key, count]) => ({ label: reasons[key as keyof typeof reasons] ?? key, count }))} empty={empty} /></Panel>
+          <Panel title={l('Raspodjela prisutnosti', 'Attendance breakdown')}><AnalyticsBars language={language} values={distribution} empty={empty} segmented /></Panel>
+          <Panel title={l('Evidentirani razlozi izostanka', 'Recorded absence reasons')}><AnalyticsBars language={language} values={Object.entries(data.absence_reasons).map(([key, count]) => ({ label: reasons[key as keyof typeof reasons] ?? key, count }))} empty={empty} /></Panel>
         </div>{attendanceTrend}
         <Panel title={l('Prisutnost igrača', 'Player attendance')}><PlayerTable hr={hr} rows={data.rows} openPlayer={openPlayer} columns={[
           { key: 'present', label: present }, { key: 'late', label: late }, { key: 'excused', label: excused }, { key: 'absent', label: absent },
@@ -383,7 +383,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
           { label: l('Pobjede', 'Wins'), count: item.wins }, { label: l('Neriješeno', 'Draws'), count: item.draws },
           { label: l('Porazi', 'Losses'), count: item.losses },
         ];
-        return <Panel title={title}><AnalyticsBars values={outcomes} empty={empty} segmented /><dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+        return <Panel title={title}><AnalyticsBars language={language} values={outcomes} empty={empty} segmented /><dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
           {[
             [l('Utakmice s poznatim rezultatom', 'Matches with known results'), `${item.known_results}/${item.fixtures}`],
             [l('Postignuti golovi', 'Goals scored'), format(item.goals_for)], [l('Primljeni golovi', 'Goals conceded'), format(item.goals_against)],
@@ -428,7 +428,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
             .map((value, index) => <td className="px-2 py-2" key={index}>{format(value)}</td>)}
         </tr>)}</tbody></table></div>
       </Panel><Panel title={t.analytics.remarksTitle}>
-        <AnalyticsBars values={Object.values(EvaluationRemarkCode).map((code) => ({
+        <AnalyticsBars language={language} values={Object.values(EvaluationRemarkCode).map((code) => ({
           label: t.performance.remarks[code], count: analytics.remarks_summary.by_code[code],
         }))} empty={empty} />
         <p className="mt-3 text-sm text-slate-600">{t.analytics.netAdjustment} · {format(analytics.remarks_summary.net_adjustment_avg)}</p>

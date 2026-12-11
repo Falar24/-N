@@ -21,6 +21,6 @@ export function formatExportNumber(value: number): number {
 const metricHeaders = new Set(['Pokazatelj', 'Metric', 'Podatak', 'Field']);
 export function isReportPercentage(columns: string[], row: readonly unknown[], index: number): boolean {
   const heading = columns[index];
-  return heading?.endsWith('%') || (index > 0 && metricHeaders.has(columns[0]) &&
-    typeof row[0] === 'string' && row[0].endsWith('%') && (index === 1 || (index === 2 && heading === 'B')));
+  return (heading?.endsWith('%') || heading?.endsWith('(%)')) || (index > 0 && metricHeaders.has(columns[0]) &&
+    typeof row[0] === 'string' && row[0].endsWith('%') && (index === 1 || (index === 2 && ['B', 'Turnirske', 'Tournament'].includes(heading))));
 }

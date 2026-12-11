@@ -1,9 +1,9 @@
-import { displayPercentage, formatExportNumber, isReportPercentage } from '../shared/analytics-format.ts';
+import { displayPercentage, formatExportNumber, isReportPercentage, percentage } from '../shared/analytics-format.ts';
 import { createHash } from 'node:crypto';
 import { analyticsMetrics, averageAbilities, compareValues, pairedAbilities, summarizePaired } from '../shared/analytics-comparison.ts';
 import { abilityFields } from '../shared/scoring.ts';
 import { sanitizeCsvCell } from '../shared/csv.ts';
-import { defaultReportLayout, reportTemplates, type GeneratedReport, type ReportChart, type ReportConfiguration, type ReportSection, type ReportSectionId } from '../shared/reports.ts';
+import { defaultReportLayout, reportTemplates, type GeneratedReport, type MatchResultSeries, type ReportChart, type ReportConfiguration, type ReportSection, type ReportSectionId } from '../shared/reports.ts';
 import { reportSectionLabels, reportTemplateLabels } from '../shared/report-labels.ts';
 import { resolveReportPeriod } from '../shared/report-periods.ts';
 import { ReportType, TrainingStatus, UserRole, type AnalyticsOverview, type PublicUser } from '../shared/types.ts';
@@ -139,15 +139,11 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   ] as const;
   for (const [type, keys] of legacyTypes) {
     if (!keys.some((key) => needed.includes(key))) continue;
-    const doc = await buildReportDocument(repo, schoolId, { ...scope, type, language }, [meta.school, first, season]);
+    const doc = await buildReportDocument(repo, schoolId, { ...scope, type, language, numericCells: true }, [meta.school, first, season]);
     for (const item of doc.sections) {
-      // The legacy document formats some numeric cells as display strings. The generator keeps typed values for export.
-      const indices = item.id === 'attendance' ? [8, 9, 15] : item.id === 'scoring' ? [1, 2, 3] : [];
       sections.set(item.id, {
         ...item,
         columns: item.columns.map((column, index) => item.id === 'attendance' && index === 9 ? `${column} /10` : column),
-        rows: item.rows.map((row) => row.map((cell, index) => typeof cell === 'string' && indices.includes(index) &&
-          /^\d+(?:\.\d+)?(?:%|\/10)?$/.test(cell) ? parseFloat(cell) : cell)),
       });
     }
   }
@@ -251,21 +247,44 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
     details.development_goals.map((item) => [players.get(item.player_id), item.title, item.target_date, display(item.status), item.progress_percent]),
     { methodology: l('Status cilja je trenutačno spremljeno stanje. Povijesno stanje nije evidentirano.',
       'Goal status reflects the current saved value. Historical status is not recorded.') });
-  const resultRows = (key: 'regular' | 'tournament') => {
+  const matchResult = (key: 'regular' | 'tournament'): MatchResultSeries => {
     const m = details.matches[key];
-    return [l('Utakmice', 'Fixtures'), l('Poznati rezultati', 'Known results'), l('Pobjede', 'Wins'), l('Neriješeno', 'Draws'),
-      l('Porazi', 'Losses'), l('Golovi za', 'Goals for'), l('Golovi protiv', 'Goals against'), l('Raspucavanja', 'Shootouts')]
-      .map((label, index): [string, number | null] => [label, [m.fixtures, m.known_results, m.wins, m.draws, m.losses,
-        m.goals_for, m.goals_against, dashboard.shootouts[key]][index]]);
+    return {
+      label: key === 'regular' ? l('Redovne utakmice', 'Regular matches') : l('Turnirske utakmice', 'Tournament matches'),
+      known: m.known_results, fixtures: m.fixtures,
+      outcomes: ([[l('Pobjede', 'Wins'), m.wins], [l('Neriješeno', 'Draws'), m.draws],
+        [l('Porazi', 'Losses'), m.losses]] as const).map(([label, count]) => ({
+        label, count: m.known_results ? count : null, percentage: percentage(count, m.known_results),
+      })),
+      goals: [
+        { label: l('Postignuti golovi', 'Goals scored'), count: m.goals_for },
+        { label: l('Primljeni golovi', 'Goals conceded'), count: m.goals_against },
+        { label: l('Gol-razlika', 'Goal difference'), count: m.goals_for === null || m.goals_against === null
+          ? null : m.goals_for - m.goals_against },
+      ],
+    };
   };
-  const matchResult = resultRows('regular');
-  const tournamentResult = resultRows('tournament');
+  const resultRows = (result: MatchResultSeries, shootouts: number): [string, number | null][] => [
+    [l('Utakmice', 'Fixtures'), result.fixtures], [l('Poznati rezultati', 'Known results'), result.known],
+    ...result.outcomes.flatMap(({ label, count, percentage }): [string, number | null][] =>
+      [[label, count], [`${label} %`, percentage]]),
+    ...result.goals.map(({ label, count }): [string, number | null] => [label, count]),
+    [l('Raspucavanja', 'Shootouts'), shootouts],
+  ];
+  const regular = matchResult('regular');
+  const tournamentSeries = matchResult('tournament');
+  const regularRows = resultRows(regular, dashboard.shootouts.regular);
+  const tournamentRows = resultRows(tournamentSeries, dashboard.shootouts.tournament);
+  const resultsMethod = l('Postoci uključuju samo utakmice s poznatim rezultatom. Golovi ne uključuju raspucavanja.',
+    'Percentages include matches with known results only. Goals exclude penalty shootouts.');
   add('results', [metric, l('Redovne', 'Regular'), l('Turnirske', 'Tournament')],
-    [...matchResult.map(([label, count], index) => [label, count, tournamentResult[index][1]]),
-      [l('Turniri', 'Tournaments'), null, details.tournaments.length]]);
-  for (const [id, rows] of [['regularResults', matchResult], ['tournamentResults', tournamentResult]] as const) {
-    add(id, summaryCols, rows, { chart: bars(rows.slice(2, 5).map(([label, count]) => [label, count ?? 0])) });
-  }
+    [...regularRows.map(([label, count], index) => [label, count, tournamentRows[index][1]]),
+      [l('Turniri', 'Tournaments'), null, details.tournaments.length]],
+    { chart: { kind: 'matchResults', series: [regular, tournamentSeries] }, methodology: resultsMethod });
+  add('regularResults', summaryCols, regularRows,
+    { chart: { kind: 'matchResults', series: [regular] }, methodology: resultsMethod });
+  add('tournamentResults', summaryCols, tournamentRows,
+    { chart: { kind: 'matchResults', series: [tournamentSeries] }, methodology: resultsMethod });
   const fixtureColumns = [date, l('Protivnik', 'Opponent'), l('Faza', 'Stage'), l('Status', 'Status'), l('Za', 'For'), l('Protiv', 'Against'),
     l('Raspucavanje za', 'Shootout for'), l('Raspucavanje protiv', 'Shootout against')];
   const tournamentNames = new Map(details.tournaments.map((item) => [item.id, item.name]));
@@ -354,6 +373,15 @@ export function generatedReportCsv(document: GeneratedReport, sectionId?: string
       const chart = section.chart;
       if (chart.kind === 'bars') rows.push([local('Pokazatelj', 'Indicator'), local('Vrijednost', 'Value')],
         ...chart.values.map((point) => [point.label, point.count]));
+      if (chart.kind === 'matchResults') {
+        rows.push([local('Vrsta utakmice', 'Match type'), local('Pokazatelj', 'Indicator'), local('Vrijednost', 'Value'),
+          local('Udio %', 'Share %')]);
+        for (const series of chart.series) {
+          rows.push(...series.outcomes.map(point => [series.label, point.label, point.count,
+            point.percentage === null ? null : displayPercentage(point.percentage)]));
+          rows.push(...series.goals.map(point => [series.label, point.label, point.count, null]));
+        }
+      }
       if (chart.kind === 'trend') {
         rows.push([local('Datum', 'Date'), local('Pokazatelj', 'Indicator'), local('Vrijednost', 'Value'), local('Jedinica', 'Unit'), local('Zapisi', 'Records')]);
         for (const series of chart.series) rows.push(...chart.labels.map((label, index) => [label, series.label, series.values[index], chart.unit || '/10', series.counts[index]]));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryRepository } from '../src/server/db/in-memory-repository.ts';
 import { createSeededStore } from '../src/server/db/store.ts';
-import { analyticsInsights, bootstrapSpearman, correlation, describe, spearman, type StatisticalPlayer } from '../src/shared/analytics-statistics.ts';
+import { analyticsInsights, bootstrapSpearman, correlation, describe, histogram, spearman, type StatisticalPlayer } from '../src/shared/analytics-statistics.ts';
 import { analyticsPlayerPage } from '../src/client/lib/analytics.ts';
 import { analyticsCsv, overviewExport } from '../src/client/lib/analytics-export.ts';
 
@@ -129,4 +129,14 @@ test('all-results view uses the same search and sort as paging and exports beyon
   assert.equal(list.allRows.length, rows.length);
   const csv = analyticsCsv(overviewExport(overview, 'attendance'));
   assert.ok(list.allRows.every((item) => csv.includes(item.name)));
+});
+
+test('histograms keep negative values, shared boundaries and constant samples', () => {
+  assert.deepEqual(histogram([-3, -2, -1, 0, 0, 1, 2, 3, 3, NaN]), [
+    { lower: -3, upper: -1, count: 2 },
+    { lower: -1, upper: 1, count: 3 },
+    { lower: 1, upper: 3, count: 4 },
+  ]);
+  assert.deepEqual(histogram([2, 2, Infinity]), [{ lower: 2, upper: 2, count: 2 }]);
+  assert.deepEqual(histogram([]), []);
 });

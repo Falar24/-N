@@ -11,6 +11,7 @@ interface ReportRequest extends AnalyticsScope {
   type: ReportType;
   language: 'hr' | 'en';
   periodLabel?: string;
+  numericCells?: boolean;
 }
 
 export async function buildReportDocument(repo: AcademyRepository, schoolId: string, request: ReportRequest, snapshot?: [School | null, AnalyticsOverview, Season | null]): Promise<ReportDocument> {
@@ -25,7 +26,10 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
   const l = (hr: string, en: string) => language === 'hr' ? hr : en;
   const identity = [l('Igrač', 'Player'), l('Kategorija', 'Category'), l('Sezona', 'Season')];
   const cells = (values: (string | number | null)[]) => values.map((value) => value ?? '—');
-  const percent = (value: number | null) => formatMeasure(value, language, '%').replace(/\s+%$/, '%');
+  const percent = (value: number | null) => request.numericCells ? value
+    : formatMeasure(value, language, '%').replace(/\s+%$/, '%');
+  const score = (value: number | null, unit = '') => request.numericCells || value === null
+    ? value : `${value.toFixed(2)}${unit}`;
   const name = (player: typeof players[number]) => [player.name, player.category, player.season];
   const section = (id: string, title: string, columns: string[], rows: ReportPreview['rows'], recordCount = rows.length): ReportSection =>
     ({ id, title, columns, rows, recordCount });
@@ -46,7 +50,7 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
         players.map((player) => {
           const a = player.attendance;
           return cells([...name(player), a.known, a.present, a.late, a.excused, a.absent + a.unclassified, percent(a.rate),
-            a.sport === null ? null : `${a.sport.toFixed(2)}/10`, a.absent, a.unclassified, a.unknown, a.rated, a.expected, percent(a.coverage)]);
+            score(a.sport, '/10'), a.absent, a.unclassified, a.unknown, a.rated, a.expected, percent(a.coverage)]);
         }), quality.known),
         denominator: quality.explicitly_expected,
         coverage: quality.explicit_coverage,
@@ -97,7 +101,7 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
           l('Disciplina %', 'Discipline %'), ...identity.slice(1), l('Sportski zapisi', 'Sport records'), l('Konačni zapisi', 'Final records'),
           l('Disciplinski zapisi', 'Discipline records')], players.map((player) => {
           const scores = project(player);
-          return cells([player.name, scores.sport?.toFixed(2) ?? null, scores.final?.toFixed(2) ?? null, scores.discipline?.toFixed(2) ?? null,
+          return cells([player.name, score(scores.sport), score(scores.final), score(scores.discipline),
             player.category, player.season, ...scores.counts]);
         }), players.reduce((sum, player) => sum + project(player).counts[0], 0));
       sections = [scoreSection('scoring', l('Sva vrednovanja', 'All scores'), (player) => player.scores),

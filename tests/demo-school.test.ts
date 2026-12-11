@@ -117,7 +117,7 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   assert.equal(outcomes.filter(row => row.knownTrainings === 50 && row.coverage === 100).length, 17);
   const fields = ['technical_rating', 'tactical_rating', 'physical_rating', 'mental_rating'];
   const referenceProgress = (rows: DemoRow[]) => {
-    const latest = new Map(rows.toSorted((a, b) => String(a.evaluation_date).localeCompare(String(b.evaluation_date))
+    const latest = new Map([...rows].sort((a, b) => String(a.evaluation_date).localeCompare(String(b.evaluation_date))
       || String(a.id).localeCompare(String(b.id))).map(row => [row.player_id, row]));
     return [...latest.values()].flatMap(row => fields.map(field => Number(row[field]) - 6))
       .reduce((sum, value) => sum + value, 0) / (4 * latest.size);

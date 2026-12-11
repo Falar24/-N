@@ -135,6 +135,31 @@ test('generator validates all templates, scoped metadata, authorization and exac
 
     const empty = await document(await generate(admin, { ...makeConfig('matches'), periods: [{ kind: 'day', anchor: '2020-01-01' }] }));
     assert.deepEqual(empty.sections.find((item) => item.id === 'fixtures')?.rows, []);
+    const results = empty.sections.find(item => item.id === 'regularResults')?.chart;
+    assert.equal(results?.kind, 'matchResults');
+    if (results?.kind !== 'matchResults') assert.fail('Missing match chart');
+    assert.equal(results.series[0].known, 0);
+    assert.ok(results.series[0].outcomes.every(item => item.count === null && item.percentage === null));
+    assert.ok(results.series[0].goals.every(item => item.count === null));
+    for (const language of ['hr', 'en'] as const) {
+      const matchConfig = { ...makeConfig('matches'), language, sections: ['regularResults'] as const };
+      const config = { ...matchConfig, sections: [...matchConfig.sections] };
+      const report = await document(await generate(admin, config));
+      const chart = report.sections[0].chart;
+      assert.equal(chart?.kind, 'matchResults');
+      if (chart?.kind !== 'matchResults') assert.fail('Missing regular match chart');
+      assert.equal(chart.series.length, 1);
+      const group = chart.series[0];
+      assert.ok(group.known > 0);
+      assert.equal(group.outcomes.reduce((sum, item) => sum + (item.count ?? 0), 0), group.known);
+      assert.ok(Math.abs(group.outcomes.reduce((sum, item) => sum + (item.percentage ?? 0), 0) - 100) < 1e-10);
+      assert.equal(group.goals[2].count, group.goals[0].count! - group.goals[1].count!);
+      const csv = await generate(admin, config, report.revision);
+      assert.match(await csv.text(), language === 'hr' ? /Vrsta utakmice;Pokazatelj;Vrijednost;Udio %/ : /Match type;Indicator;Value;Share %/);
+      const tablesOnly = await document(await generate(admin, { ...config, charts: false }));
+      assert.equal(tablesOnly.sections[0].chart, undefined);
+    }
+
 
     const styled: ReportConfiguration = { ...makeConfig('attendance'), categoryId, sections: ['attendanceSummary', 'attendance'],
       layout: { orientation: 'landscape', density: 'compact', showLogo: false },

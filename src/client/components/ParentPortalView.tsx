@@ -1,3 +1,4 @@
+import { formatMeasure } from '../../shared/analytics-format.ts';
 import { ParentReportView } from './ParentReportView.tsx';
 import { PlayerScoringPanel } from './ScoringPanels.tsx';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -432,13 +433,13 @@ export function ParentPortalView() {
                                 </p>
                               </div>
                               <div className="text-xs font-semibold text-slate-800 font-mono tabular-nums">
-                                {t.development.statuses[plan.status]} · {plan.progress_percent}%
+                                {t.development.statuses[plan.status]} · {formatMeasure(plan.progress_percent, language, '%')}
                               </div>
                             </div>
                             <div className="h-2 w-full rounded bg-slate-100 overflow-hidden">
                               <div
                                 className="h-full bg-[#16A34A]"
-                                style={{ width: `${plan.progress_percent}%` }}
+                                style={{ width: `${formatMeasure(plan.progress_percent, language, '%')}` }}
                               />
                             </div>
                             {plan.goal_description && (

@@ -3,7 +3,7 @@ import React from 'react';
 import demoCrest from '../../assets/images/demo_academy_crest_1796160791442.jpg';
 import type { GeneratedReport, ReportChart } from '../../shared/reports.ts';
 import { abilityFields } from '../../shared/scoring.ts';
-import { AnalyticsBars, AnalyticsTrend } from './AnalyticsCharts.tsx';
+import { AnalyticsBars, AnalyticsTrend, MatchResultCharts } from './AnalyticsCharts.tsx';
 import { Radar } from './AnalyticsAdvanced.tsx';
 import './report-document.css';
 
@@ -13,7 +13,8 @@ function Chart({ chart, language, l }: { chart: ReportChart; language: 'hr' | 'e
   const empty = l('Nema podataka za grafikon.', 'No chart data.');
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
   const fmt = (value: number | null | undefined) => value == null ? '—' : number.format(value);
-  if (chart.kind === 'bars') return <AnalyticsBars values={chart.values} empty={empty} />;
+  if (chart.kind === 'bars') return <AnalyticsBars values={chart.values} empty={empty} language={language} />;
+  if (chart.kind === 'matchResults') return <MatchResultCharts series={chart.series} language={language} />;
   if (chart.kind === 'radar') return <>
     <Radar ratings={chart.ratings} labels={chart.labels} hr={language === 'hr'} printFriendly />
     <ul className="report-series-summary">
