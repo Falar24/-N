@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
-import pg, { type Client } from 'pg';
+import type { createClient } from '@supabase/supabase-js';
+import type { Client } from 'pg';
 import { accounts, makeManifest, schoolId, seed, zagrebDate } from './demo-school-data.ts';
-import { checkAppAccounts, inspectIdentity, manageData, verifyAuthInDatabase } from './demo-school-db.ts';
+import { verifyAuthInDatabase } from './demo-school-db.ts';
 
 type Action = 'seed' | 'remove';
 type AuthAdmin = ReturnType<typeof createClient>['auth']['admin'];
@@ -10,7 +9,6 @@ type AuthIds = Record<string, string>;
 type AuthUser = { id: string; email?: string; app_metadata: Record<string, unknown> };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const lockKey = createHash('sha256').update(schoolId).digest().readBigInt64BE().toString();
 
 export function projectConfig(env: NodeJS.ProcessEnv) {
   const ref = env.DEMO_SUPABASE_PROJECT_REF ?? '';
@@ -134,64 +132,7 @@ async function run(action: Action, args: string[], env: NodeJS.ProcessEnv) {
   if (options.apply && options.confirmation !== `${config.ref}/${schoolId}`) {
     throw new Error('Potvrda ne odgovara točnom projektu i UUID-u škole.');
   }
-  // Existing postgres login, with TLS verification enabled. Use session pooling for the advisory lock.
-  const db = new pg.Client({ connectionString: config.connectionString, ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 10000 });
-  const auth = createClient(config.url, config.key, {
-    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(10000) }) },
-  }).auth.admin;
-  try {
-    await db.connect();
-    const identity = await db.query(`
-      SELECT current_user = 'postgres' AND exists (
-        SELECT 1 FROM pg_roles WHERE rolname = current_user AND (rolbypassrls OR rolsuper)) AS allowed,
-        pg_try_advisory_lock($1::bigint) AS locked`, [lockKey]);
-    if (!identity.rows[0].allowed) throw new Error('Potrebna je postojeća vlasnička uloga postgres.');
-    if (!identity.rows[0].locked) throw new Error('Drugi postupak već obrađuje demonstracijsku školu.');
-    // Confirm Auth credentials even when there are no demo accounts to look up.
-    const probe = await auth.getUserById(schoolId);
-    if (probe.error?.status !== 404 || probe.error.code !== 'user_not_found') {
-      throw new Error('Auth API nije potvrdio slobodan rezervirani UUID ili nije dostupan.');
-    }
-    let ids = await discover(db, auth, options.date);
-    const observe = (apply: boolean, lockAuth = true) => manageData(
-      db, action, makeManifest(options.date, ids), options.date, apply, ids, lockAuth,
-    );
-    const before = await transaction(db, () => observe(false), false);
-    console.log('Trenutačni zapisi');
-    console.table({ ...before, 'auth.users': Object.keys(ids).length });
-    if (!options.apply) return;
-
-    if (action === 'seed' && Object.keys(ids).length !== accounts.length) {
-      if (!Object.keys(ids).length && options.date !== zagrebDate()) {
-        throw new Error('Operativni datum prvog popunjavanja mora biti današnji datum u Zagrebu.');
-      }
-      const missing = accounts.filter(account => !ids[account.email]);
-      const passwords = missing.map(account => env[`DEMO_PASSWORD_${accounts.indexOf(account) + 1}`]);
-      if (passwords.some(value => !value || value.length < 16) || new Set(passwords).size !== passwords.length) {
-        throw new Error('Nedostajući demo računi zahtijevaju različite lozinke s najmanje 16 znakova.');
-      }
-      await transaction(db, async () => {
-        await observe(false, false);
-        if (await inspectIdentity(db)) throw new Error('Postojeća škola ima nepotpune Auth račune.');
-        await provisionMissing(auth, ids, passwords, options.date);
-      }, false);
-      ids = await discover(db, auth, options.date);
-    }
-    await transaction(db, () => observe(true), true);
-    if (action === 'remove' && Object.keys(ids).length) {
-      await transaction(db, async () => {
-        // Recheck the whole application domain and hold its locks through the Auth calls.
-        await observe(false, false);
-        if (await inspectIdentity(db)) throw new Error('Škola još postoji.');
-        await checkAppAccounts(db, ids, true);
-        await deleteDemoAuth(auth, ids, options.date);
-      }, false);
-    }
-    console.log(action === 'seed' ? 'Popunjavanje je dovršeno.' : 'Uklanjanje je dovršeno.');
-  } finally {
-    await db.end().catch(() => undefined);
-  }
+  throw new Error('Upotrijebite postojeće sučelje aplikacije za račune i generate-demo-school-sql.ts za SQL Editor.');
 }
 
 export async function main(action: Action) {

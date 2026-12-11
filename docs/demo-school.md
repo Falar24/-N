@@ -1,8 +1,10 @@
 # NK Demo – demonstracijska škola
 
-Identitet škole je `c5ca9eb5-82f8-55cb-a15e-711d84094bd6`. Skup `20261211` koristi kategoriju U11, sezonu od 1. kolovoza 2026. do 31. srpnja 2027. i jesensku polusezonu do 30. studenoga 2026. Skripte se pokreću ručno iz repozitorija. Za podatke se koriste postojeće migracije do 0010 i postojeći Supabase Auth.
+Škola koristi UUID koji dodijeli postojeće sučelje. Skup `20261211` koristi kategoriju U11, sezonu od 1. kolovoza 2026. do 31. srpnja 2027. i jesensku polusezonu do 30. studenoga 2026. Za rad su potrebni postojeća aplikacija, pristup SQL Editoru odabranog projekta i lokalni Node.js s postojećim ovisnostima repozitorija. SQL paketi ne traže zasebnu PostgreSQL vezu, lozinku baze ni Auth ključ.
 
 ## Popis zapisa
+
+Škola, pet aplikacijskih korisnika i pet Auth računa postoje prije izvoza. Tablica uključuje te identitete kao preduvjete te sportsku sezonu koja se dodaje uz početnu sezonu.
 
 | Tablica | Broj |
 | --- | ---: |
@@ -33,63 +35,54 @@ Identitet škole je `c5ca9eb5-82f8-55cb-a15e-711d84094bd6`. Skup `20261211` kori
 
 Tri evidencije prisutnosti namjerno nedostaju od 1.020 očekivanih prema potvrđenim sastavima. Tri potvrđena sudionika drugog treninga nemaju sportsku ocjenu. Dva predstojeća treninga, jedan prošli trening sa statusom `scheduled` i jedna predstojeća utakmica dopunjuju povijesni skup. Utakmice uključuju 17 odigranih redovnih susreta i sedam turnirskih susreta. Aplikacija koristi `event_discipline.expected` za poziv na redovnu utakmicu, `tournament_players` za poziv na turnir i `match_appearances.played` za potvrđeni nastup. Početne procjene nastaju iz 20 detaljnih ocjena prvog treninga putem postojećeg okidača. Tablica periodičnih procjena sadrži 80 periodičnih i 20 završnih procjena.
 
-## Pokretanje iz GitHub Codespacesa
+## 1. Otvorite školu i račune
 
-Koristite postojeću instalaciju ovisnosti prema pravilima repozitorija. Tajne konfigurirajte u odobrenom Codespaceu izvan repozitorija. Za autorizirano izvršavanje trebaju sljedeće varijable.
+1. Kao `SUPERADMIN` u modulu Škola izradite školu s nazivom **NK Demo – demonstracijska škola** i kratkim nazivom **NK Demo**. U istom obrascu dodajte početnog školskog administratora.
+2. U novoj školi, kroz modul Korisnici, otvorite još četiri računa. Ostavite dodjele kategorije i veze s igračima praznima. Paket ih popunjava nakon kreiranja U11 i igrača.
+3. Provjerite jesu li škola i računi aktivni. Zabilježite aplikacijski UUID škole iz rezultata kreiranja ili ga očitajte SELECT upitom u odobrenom SQL Editoru. Nemojte ručno mijenjati zadanu sezonu `2026/27`, `is_demo` ili veze računa.
 
-| Varijabla | Namjena |
+| Prijava | Uloga |
 | --- | --- |
-| `DEMO_SUPABASE_PROJECT_REF` | Očekivani identifikator projekta, provjeren u Supabase Dashboardu. |
-| `SUPABASE_URL` | Podržani Auth endpoint istog projekta. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Postojeći poslužiteljski ključ za Supabase Auth Admin. |
-| `DEMO_ADMIN_DATABASE_URL` | Postojeća vlasnička PostgreSQL veza za isti projekt. Koristi se direct endpoint ili Supabase session pooler na portu 5432. |
-| `DEMO_PASSWORD_1` do `DEMO_PASSWORD_5` | Zasebne lozinke s najmanje 16 znakova za račune koje tek treba stvoriti, redom iz tablice ispod. |
+| `nk-demo-2026-admin@example.com` | Školski administrator |
+| `nk-demo-2026-trener@example.com` | Glavni trener |
+| `nk-demo-2026-pomocnik@example.com` | Pomoćni trener |
+| `nk-demo-2026-roditelj1@example.com` | Roditelj Tina |
+| `nk-demo-2026-roditelj2@example.com` | Roditelj Eme |
 
-Skripte koriste istu PostgreSQL sesiju za zaključavanje, čitanje kataloga, provjeru manifesta i poslovnu transakciju. Zaključavanje sesije ostaje aktivno tijekom poziva Auth Admin API-ja. Ručno kopiranje SQL-a u SQL Editor ne prenosi to zaključavanje na Auth korak. Vlasnička veza koristi postojeću vjerodajnicu i provjerava TLS certifikat. Ako Codespace ne može koristiti direct endpoint, koristite postojeći session pooler. Transakcijski pooler nije prikladan za zaključavanje sesije.
+Lozinke unesite kroz postojeći obrazac i sačuvajte u odobrenom spremištu tajni. Ako sučelje javi pogrešku tijekom kreiranja, prvo provjerite jesu li korisnik i pripadajući Auth identitet uspješno povezani. Početni administrator mora imati ispravan UUID škole i u Auth metapodacima.
 
-## Plan, provjera i popunjavanje
+## 2. Prikupite i izvezite manifest
 
-Skripta zadano radi dry-run. Izvanmrežni pregled daje planirane količine. Mrežni pregled dodatno provjerava projekt, vlasničku ulogu, katalog, Auth identitete, kolizije, strane ključeve i postojeće retke. Mrežni pregled koristi sesijske privremene tablice i poništava transakciju.
-
-```bash
-./node_modules/.bin/tsx scripts/seed-demo-school.ts --dry-run --offline
-./node_modules/.bin/tsx scripts/seed-demo-school.ts --dry-run --offline --manifest > /tmp/nk-demo-manifest.json
-./node_modules/.bin/tsx scripts/seed-demo-school.ts --dry-run --date=2026-12-11
-```
-
-U primjerima zamijenite datum stvarnim datumom u zoni Europe/Zagreb i zabilježite ga kao datum manifesta. Bez parametra `--date` koristi se današnji datum u Zagrebu. Valjan je raspon od 1. prosinca 2026. do 27. srpnja 2027., koji omogućuje dovršeni povijesni skup i buduće aktivnosti unutar iste sezone. Ponovno pokretanje i uklanjanje trebaju isti datum manifesta i istu verziju koda. Izvanmrežni JSON sadrži determinističke identifikatore poslovnih redaka i definicije pet računa. Supabase dodjeljuje Auth identifikatore, koje mrežna provjera utvrđuje prema adresi, ulozi, rezerviranom UUID-u u administratorskim metapodacima i podudarnosti između PostgreSQL-a i Auth Admin API-ja.
-
-Nakon odobrenja stvarnog izvršavanja i uspješnog dry-runa:
+1. U Supabase Dashboardu provjerite referencu projekta. Otvorite SQL Editor tog projekta pod postojećom administrativnom ulogom `postgres`.
+2. U kopiji [collect-demo-school.sql](../scripts/collect-demo-school.sql) zamijenite `REPLACE_PROJECT_REF` i `REPLACE_SCHOOL_UUID` potvrđenim vrijednostima. Ako UUID nije prikazan u aplikaciji, pročitajte ga u SQL Editoru preko točne adrese početnog administratora i potvrdite naziv i kratki naziv povezane škole. Sam naziv škole nije dovoljno sidro.
+3. Pokrenite cijelu kopiju upita. Ona otvara read-only transakciju, očitava identitete i zabilježi datum prema `Europe/Zagreb`. Ako rezultat nema jedan redak s popisom točno pet računa, zaustavite se i provjerite identitete.
+4. Izvezite vrijednost iz stupca `manifest` kao jedan JSON objekt, primjerice u lokalnu datoteku `/tmp/nk-demo-identity.json`. Datoteka sadrži identifikatore računa bez vjerodajnica. Koristite je izvan repozitorija.
+5. U checkoutu grane s generatorom pokrenite sljedeću naredbu. Odredišna mapa mora biti nova.
 
 ```bash
-./node_modules/.bin/tsx scripts/seed-demo-school.ts --apply \
-  --date=2026-12-11 --confirm="${DEMO_SUPABASE_PROJECT_REF}/c5ca9eb5-82f8-55cb-a15e-711d84094bd6"
+./node_modules/.bin/tsx scripts/generate-demo-school-sql.ts   /tmp/nk-demo-identity.json /tmp/nk-demo-sql
 ```
 
-## Prijava
+Izvoz daje `manifest.json`, `seed.sql` i `remove.sql`. Sačuvajte sva tri iz iste generacije. Operativni datum ostaje isti za ponovljena izvršavanja i uklanjanje. Prozor od 1. prosinca 2026. do 27. srpnja 2027. ostavlja dovoljno vremena unutar sezone za predstojeće aktivnosti i rokove. Ako je datum izvan tog prozora, generator prekida izvoz.
 
-| Varijabla lozinke | Korisnik | Uloga |
-| --- | --- | --- |
-| `DEMO_PASSWORD_1` | `nk-demo-2026-admin@example.com` | Školski administrator |
-| `DEMO_PASSWORD_2` | `nk-demo-2026-trener@example.com` | Glavni trener |
-| `DEMO_PASSWORD_3` | `nk-demo-2026-pomocnik@example.com` | Pomoćni trener |
-| `DEMO_PASSWORD_4` | `nk-demo-2026-roditelj1@example.com` | Roditelj Tina |
-| `DEMO_PASSWORD_5` | `nk-demo-2026-roditelj2@example.com` | Roditelj Eme |
+## 3. Pregled i popunjavanje
 
-Za prijavu u redovni obrazac aplikacije koristite odgovarajuću adresu i lozinku pohranjenu u odobrenom spremištu tajni. Adrese `example.com` služe kao fiktivni identifikatori za prijavu.
+1. U zaglavlju generiranog `seed.sql` usporedite referencu projekta i UUID s odabranim projektom i potvrđenom školom. SQL provjerava identitete i sadržaj manifesta u odabranoj bazi. U kopiji baze s istim identitetima odabir projekta u Dashboardu i dalje je nužan.
+2. Zalijepite cijeli `seed.sql` u SQL Editor. S početnim `confirmation = 'DRY_RUN'` paket provjerava sve preduvjete, zaključava tablice i koristi privremene tablice. Izlaz prikazuje planirane i zatečene količine. Poslovni retci ostaju nepromijenjeni.
+3. Kad imate odobrenje za popunjavanje, u deklaraciji `confirmation CONSTANT text` unesite točno `REFERENCA_PROJEKTA/UUID_ŠKOLE/SEED`, koristeći vrijednosti iz zaglavlja datoteke. Pokrenite cijeli paket. Provjere se ponavljaju pod zaključavanjem prije izmjena.
+4. Provjerite U11, dodjele trenera i roditelja, Dashboard, Analitiku i Izvješća kroz aplikaciju.
 
-## Ponovno pokretanje, uklanjanje i oporavak
+Paket postavlja postojeći atribut `schools.is_demo` na `true` i staru sezonu zadržava uz isključenu oznaku tekuće sezone. Generirana sezona postaje tekuća u istoj transakciji. Postojeći atribut `is_demo` ne određuje autentikaciju ni uloge. Ponovljeni SEED prihvaća već upisani skup samo ako u cijelosti odgovara istom manifestu.
 
-```bash
-./node_modules/.bin/tsx scripts/remove-demo-school.ts --dry-run --date=2026-12-11
-./node_modules/.bin/tsx scripts/remove-demo-school.ts --apply \
-  --date=2026-12-11 --confirm="${DEMO_SUPABASE_PROJECT_REF}/c5ca9eb5-82f8-55cb-a15e-711d84094bd6"
-```
+## 4. Uklanjanje i deaktivacija
 
-- Nepromijenjeni postojeći skup prolazi seed bez ponovnog upisa. Promjene i dodatni zapisi nastali tijekom demonstracije zaustavljaju automatsko uklanjanje. Izlaz navodi tablicu i broj pronađenih redaka. Zasebno pregledajte i odobrite postupanje s tim zapisima prije ponovnog pokušaja.
-- Uklanjanje briše poslovne retke po provjerenom primarnom ključu i punoj podudarnosti s manifestom u jednoj transakciji. Članovi sastava brišu se prije revizija. SQL provjerava ulazne strane ključeve u katalogu, uključujući veze iz drugih shema, prije mogućeg kaskadnog brisanja.
-- Nakon neuspjelog popunjavanja pokrenite dry-run s izvornim datumom. Prepoznati Auth računi mogu ostati nakon pogreške SQL-a. Seed nastavlja s nedostajućim računima. Remove provjerava da poslovnih zapisa više nema, ponovno provjerava pripadnost računa i čisti preostale putem Auth Admin API-ja.
-- Nakon neuspjelog Auth uklanjanja ponovite dry-run i remove s istim datumom. Izostanak već uklonjenog računa nakon poslovnog brisanja očekivan je pri oporavku. Kod pogreške identiteta, veze s drugom školom ili nesklada sheme postupak staje radi zasebne provjere.
-- Mrežni pregled i izvršavanje uzimaju kratkotrajna zaključavanja koja mogu odgoditi aplikacijske upise. Pristup zaključavanju prekida se nakon dvije sekunde čekanja. Izvodite odobreno izvršavanje izvan prometnog termina.
+1. Upotrijebite `remove.sql` iz istog izvoza. Potvrdite projekt i UUID u zaglavlju te pokrenite cijelu datoteku u načinu `DRY_RUN`.
+2. Ako pregled odgovara očekivanju i uklanjanje je odobreno, u deklaraciju `confirmation CONSTANT text` unesite `REFERENCA_PROJEKTA/UUID_ŠKOLE/REMOVE` i pokrenite cijelu datoteku.
+3. Paket briše samo potpune podudarnosti s manifestom, u obrnutom redoslijedu ovisnosti. Članovi potvrđenih sastava idu prije revizija. Paket zatim vraća oznaku tekuće sezone na početnu sezonu i `schools.is_demo` na `false`. Aplikacijski okidači bilježe vrijeme promjene u `updated_at`. Pokrenite dry-run istog REMOVE paketa još jednom prije deaktivacije kako biste potvrdili prazan sportski skup.
+4. Kao `SUPERADMIN` deaktivirajte školu i svih pet računa kroz sučelje. Provjerite status svakog računa. Ako sučelje prijavi pogrešku Auth sinkronizacije, provjerite stvarni status u postojećoj administraciji. Škola, aplikacijski i Auth računi ostaju evidentirani.
 
-Automatizirana provjera koristi memorijski repozitorij i simulirani PostgreSQL klijent. Stvarna PostgreSQL transakcija, Auth pozivi i produkcijska prijava ostaju za zasebno odobrenu provjeru.
+Ako netko nakon seedanja promijeni ocjenu, doda trening, izradi drugu sezonu ili poveže zapis izvan manifesta, paket prekida postupak radi zasebnog pregleda tih podataka. Ponovite dry-run s izvornim manifestom ako je ishod prethodnog poziva nejasan. Potvrđena transakcija ostavlja cijeli skup u novom stanju. Prekinuta transakcija ostavlja ga u prethodnom stanju. Pri zauzetoj tablici, paket prekida čekanje nakon dvije sekunde. Pregled i izvršavanje mogu kratkotrajno odgoditi upise aplikacije, pa ih obavite izvan prometnog termina.
+
+Stare TypeScript ulazne točke zadržavaju samo izvanmrežni pregled referentnog skupa. Za SQL Editor koristite pakete opisane iznad.
+
+Automatizirani testovi provjeravaju generiranje, manifest i odbijanje nevaljanih ulaza, postojeće memorijske projekcije te strukturu sigurnosnih provjera i redoslijed SQL-a prema migracijama iz repozitorija. Živo izvršavanje SQL paketa i stvarna konfiguracija Supabase projekta ostaju za zasebno odobrenu provjeru.

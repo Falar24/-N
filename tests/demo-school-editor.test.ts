@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import { accounts, makeManifest } from '../scripts/demo-school-data.ts';
+import { makePackages, readIdentity } from '../scripts/generate-demo-school-sql.ts';
+
+const id = (index: number) => `01234567-4321-4321-a000-${String(index).padStart(12, '0')}`;
+const fixture = {
+  version: 1, projectRef: 'abcdefghijklmnopqrst', date: '2026-12-11',
+  schoolId: id(1), schoolFingerprint: '1'.repeat(32), initialSeasonId: id(2), seasonFingerprint: '2'.repeat(32),
+  accounts: accounts.map((account, index) => ({ email: account.email, role: account.role, id: id(10 + index), authId: id(20 + index) })),
+};
+const after = (sql: string, before: string, subsequent: string) => {
+  const offset = sql.indexOf(before);
+  assert.ok(offset >= 0, before);
+  assert.ok(sql.indexOf(subsequent, offset + before.length) >= 0, subsequent);
+};
+
+test('editor exports the full deterministic fixture bound to existing school, initial season and five accounts', async () => {
+  const first = await makePackages(fixture);
+  assert.deepEqual(await makePackages({ ...fixture, accounts: [...fixture.accounts].reverse() }), first);
+  const oldFixture = makeManifest(fixture.date);
+  for (const [table, rows] of Object.entries(first.manifest.tables)) {
+    assert.equal(rows.length, oldFixture[table].length, table);
+    assert.ok(rows.every(row => row.school_id === fixture.schoolId), table);
+  }
+  assert.equal(first.manifest.initialSeasonId, fixture.initialSeasonId);
+  assert.equal(first.manifest.date, fixture.date);
+  assert.equal(first.manifest.tables.training_roster_members.length, 1020);
+  assert.equal(first.manifest.tables.matches.filter(row => row.status === 'completed' && !row.tournament_id).length, 17);
+  assert.ok(first.manifest.tables.training_sessions.every(row => row.coach_id === fixture.accounts[1].id));
+  assert.deepEqual(first.manifest.tables.parent_player_links.map(row => row.parent_user_id), [id(13), id(14)]);
+  const other = await makePackages({ ...fixture, schoolId: id(3) });
+  assert.notDeepEqual(other.manifest.tables.players.map(row => row.id), first.manifest.tables.players.map(row => row.id));
+  for (const sql of [first.seed, first.remove]) {
+    const encoded = /decode\('([A-Za-z0-9+/=\n]+)', 'base64'\)/.exec(sql)?.[1];
+    assert.ok(encoded);
+    const { tables, strings, ...identity } = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+    assert.deepEqual({ ...identity, tables: undefined }, { ...first.manifest, tables: undefined });
+    for (const [table, rows] of Object.entries(first.manifest.tables)) {
+      const decoded = tables[table].rows.map((values: unknown[]) => Object.fromEntries(
+        tables[table].columns.map((column: string, index: number) => {
+          const value = values[index];
+          return [column, value && typeof value === 'object' && 'string' in value
+            ? strings[value.string as number] : value];
+        }),
+      ));
+      const normalized = rows.map(row => Object.fromEntries(
+        tables[table].columns.map((column: string) => [column, row[column] ?? null]),
+      ));
+      assert.deepEqual(decoded, normalized);
+    }
+    assert.ok(Buffer.byteLength(sql) < 1024 * 1024);
+  }
+});
+
+test('export rejects unbound schools, identity changes, duplicate IDs and invalid operational dates', async () => {
+  assert.throws(() => readIdentity({ ...fixture, schoolId: "invalid'; COMMIT;" }), /Nevaljan manifest/);
+  assert.throws(() => readIdentity({ ...fixture, schoolId: fixture.initialSeasonId }), /različiti/);
+  assert.throws(() => readIdentity({ ...fixture, accounts: fixture.accounts.slice(0, 4) }), /Nevaljan manifest/);
+  assert.throws(() => readIdentity({ ...fixture, accounts: [{ ...fixture.accounts[0], role: 'SUPERADMIN' }, ...fixture.accounts.slice(1)] }),
+    /Nedostaje potvrđen Auth identitet/);
+  assert.throws(() => readIdentity({ ...fixture, accounts: [{ ...fixture.accounts[0], authId: null }, ...fixture.accounts.slice(1)] }),
+    /Nedostaje potvrđen Auth identitet/);
+  await assert.rejects(makePackages({ ...fixture, date: '2026-11-30' }), /Operativni datum/);
+});
+
+test('static package contract keeps guards before writes, rejects row drift, and preserves account and season anchors', async () => {
+  const collection = await readFile(new URL('../scripts/collect-demo-school.sql', import.meta.url), 'utf8');
+  assert.match(collection, /REPEATABLE READ READ ONLY/);
+  assert.match(collection, /Europe\/Zagreb/);
+  assert.doesNotMatch(collection, /\b(INSERT INTO|UPDATE public|DELETE FROM)\b/i);
+  const { seed, remove, manifest } = await makePackages(fixture);
+  const deletionOrder = [...manifest.orderedTables].reverse();
+  assert.ok(deletionOrder.indexOf('training_roster_members') < deletionOrder.indexOf('training_roster_revisions'));
+  assert.ok(deletionOrder.indexOf('semester_baselines') < deletionOrder.indexOf('player_evaluations'));
+  assert.ok(deletionOrder.indexOf('player_evaluations') < deletionOrder.indexOf('training_sessions'));
+  assert.ok(deletionOrder.indexOf('training_sessions') < deletionOrder.indexOf('categories'));
+  assert.ok(!deletionOrder.includes('schools' as never));
+  assert.ok(!deletionOrder.includes('users' as never));
+  for (const sql of [seed, remove]) {
+    assert.match(sql, /confirmation CONSTANT text := 'DRY_RUN'/);
+    assert.match(sql, /pg_try_advisory_xact_lock/);
+    after(sql, "SET LOCAL lock_timeout = '2s'", 'LOCK TABLE');
+    after(sql, 'LOCK TABLE', 'Nesklad UUID-a ili identiteta škole');
+    after(sql, 'Nesklad aplikacijskih ili Auth identiteta', 'UPDATE public.seasons SET is_current = false');
+    after(sql, 'Ulazna veza izvan manifesta', 'DELETE FROM public.%I');
+    after(sql, 'Izlazna veza izvan manifesta', 'DELETE FROM public.%I');
+    after(sql, 'm.%I IS NULL OR to_jsonb(m) <> to_jsonb(r)', 'IF pass = 2 OR dry_run OR was_seeded');
+    after(sql, 'IF pass = 2 OR dry_run OR was_seeded', 'UPDATE public.seasons SET is_current = false');
+    after(sql, 'DELETE FROM public.%I', 'UPDATE public.seasons SET is_current = true');
+    assert.match(sql, /WHERE r.school_id = \$1 AND %s AND to_jsonb\(r\) = to_jsonb\(m\)/);
+    assert.match(sql, /array_position\(tab_order, info.table_name\) \* \(CASE WHEN action = 'SEED' THEN 1 ELSE -1 END\)/);
+    assert.match(sql, /UPDATE public.schools SET is_demo = \(action = 'SEED'\) WHERE id = target/);
+    assert.doesNotMatch(sql, /(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:auth\.|public\.users|public\.schools\s+WHERE)/i);
+    assert.doesNotMatch(sql, /DISABLE TRIGGER|ALTER TABLE|TRUNCATE|__MANIFEST_B64__/i);
+  }
+});
+
+test('all generated tables and required roster/evaluation triggers are present in checked-in migrations', async () => {
+  const dir = new URL('../supabase/migrations/', import.meta.url);
+  const filenames = (await readdir(dir)).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
+  const migrations = (await Promise.all(filenames.map(name => readFile(new URL(name, dir), 'utf8')))).join('\n');
+  const { seed, manifest } = await makePackages(fixture);
+  for (const table of manifest.orderedTables) {
+    assert.match(migrations, new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?public\\.${table}\\s*\\(`, 'i'));
+  }
+  for (const match of migrations.matchAll(/CREATE TRIGGER (\w+)\b/g)) {
+    assert.match(seed, new RegExp(`'${match[1]}'`));
+  }
+  assert.match(migrations, /training_roster_members[\s\S]+REFERENCES public.training_roster_revisions/);
+});
+
+test('previous command cannot open a live connection or invoke Auth even with a valid confirmation', () => {
+  const project = fixture.projectRef;
+  const legacySchool = 'c5ca9eb5-82f8-55cb-a15e-711d84094bd6';
+  const env = {
+    PATH: process.env.PATH, DEMO_SUPABASE_PROJECT_REF: project, SUPABASE_URL: `https://${project}.supabase.co`,
+    DEMO_ADMIN_DATABASE_URL: `postgresql://postgres@db.${project}.supabase.co:5432/postgres`,
+    SUPABASE_SERVICE_ROLE_KEY: 'synthetic-only',
+  };
+  const result = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/remove-demo-school.ts',
+    '--apply', `--confirm=${project}/${legacySchool}`, `--date=${fixture.date}`], { env, encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /postojeće sučelje aplikacije/);
+});

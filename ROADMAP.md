@@ -80,5 +80,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 
 ## Demonstracijska škola
 
-- [x] Deterministički skup U11, provjera manifesta i administrativni postupak uklanjanja.
+- [x] Deterministički skup U11, prikupljanje manifesta i transakcijski paketi za Supabase SQL Editor.
 - [ ] Vlasnički pregled i odobrenje prije izvršavanja nad Supabase projektom. [Upute](docs/demo-school.md)

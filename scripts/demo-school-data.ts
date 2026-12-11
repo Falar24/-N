@@ -13,7 +13,7 @@ type Value = string | number | boolean | null | string[];
 export type DemoRow = Record<string, Value>;
 export type Manifest = Record<string, DemoRow[]>;
 
-function id(key: string) {
+function scopedId(schoolId: string, key: string) {
   const hex = createHash('sha256').update(`${schoolId}/${key}`).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
@@ -25,7 +25,7 @@ export const accounts = [
   ['roditelj1', 'Iva', 'Loptarić', 'PARENT'],
   ['roditelj2', 'Ivan', 'Igralić', 'PARENT'],
 ].map(([key, firstName, lastName, role]) => ({
-  id: id(`user/${key}`), email: `nk-demo-2026-${key}@example.com`, firstName, lastName, role,
+  id: scopedId(schoolId, `user/${key}`), email: `nk-demo-2026-${key}@example.com`, firstName, lastName, role,
 }));
 
 export const zagrebDate = getTodayInZagreb;
@@ -51,7 +51,14 @@ const focuses = [
 ];
 const opponents = ['NK Srebrni Žir', 'NK Modri Bor', 'NK Jantarni Gaj', 'NK Crveni Izvor', 'NK Zeleni Kamen'];
 
-export function makeManifest(today: string, authIds: Readonly<Record<string, string>> = {}): Manifest {
+export function makeManifest(
+  today: string,
+  authIds: Readonly<Record<string, string>> = {},
+  identity?: { schoolId: string; userIds: Readonly<Record<string, string>> },
+): Manifest {
+  const targetSchool = identity?.schoolId ?? schoolId;
+  const id = (key: string) => scopedId(targetSchool, key);
+  const targetAccounts = accounts.map(account => ({ ...account, id: identity?.userIds[account.email] ?? account.id }));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || shift(today, 0) !== today ||
       today <= autumnEnd || shift(today, 4) > seasonEnd) {
     throw new Error('Operativni datum mora biti nakon 30.11.2026. i barem četiri dana prije kraja sezone.');
@@ -67,33 +74,33 @@ export function makeManifest(today: string, authIds: Readonly<Record<string, str
   }
   const season = id('season');
   const category = id('category');
-  const scope = { school_id: schoolId, category_id: category, season_id: season };
-  const coach = accounts[1].id;
-  add('schools', { id: schoolId, name: schoolName, short_name: 'NK Demo', is_demo: true });
-  for (const account of accounts) {
+  const scope = { school_id: targetSchool, category_id: category, season_id: season };
+  const coach = targetAccounts[1].id;
+  add('schools', { id: targetSchool, name: schoolName, short_name: 'NK Demo', is_demo: true });
+  for (const account of targetAccounts) {
     add('users', {
-      id: account.id, school_id: schoolId, first_name: account.firstName, last_name: account.lastName,
+      id: account.id, school_id: targetSchool, first_name: account.firstName, last_name: account.lastName,
       email: account.email, role: account.role, is_demo: true, auth_user_id: authIds[account.email] ?? null,
     });
   }
-  add('seasons', { id: season, school_id: schoolId, name: '2026/2027', start_date: seasonStart, end_date: seasonEnd, is_current: true });
-  add('categories', { id: category, school_id: schoolId, season_id: season, name: 'U11', age_group: 'U11' });
-  add('season_semesters', { school_id: schoolId, season_id: season, kind: 'autumn', start_date: seasonStart, end_date: autumnEnd });
+  add('seasons', { id: season, school_id: targetSchool, name: '2026/2027', start_date: seasonStart, end_date: seasonEnd, is_current: true });
+  add('categories', { id: category, school_id: targetSchool, season_id: season, name: 'U11', age_group: 'U11' });
+  add('season_semesters', { school_id: targetSchool, season_id: season, kind: 'autumn', start_date: seasonStart, end_date: autumnEnd });
   add('category_evaluation_frequency', { ...scope, frequency: 'monthly' });
-  for (const account of accounts.slice(1, 3)) {
-    add('coach_category_assignments', { id: id(`assignment/${account.id}`), school_id: schoolId, category_id: category,
+  for (const account of targetAccounts.slice(1, 3)) {
+    add('coach_category_assignments', { id: id(`assignment/${account.id}`), school_id: targetSchool, category_id: category,
       user_id: account.id, assignment_role: account.role });
   }
   const players = names.map((name, index) => {
     const player = id(`player/${index}`);
     const [first, last] = name.split(' ');
     const position = index % 10 === 0 ? 'GK' : ['DF', 'MF', 'FW'][index % 3];
-    add('players', { id: player, school_id: schoolId, category_id: category, first_name: first, last_name: last,
+    add('players', { id: player, school_id: targetSchool, category_id: category, first_name: first, last_name: last,
       date_of_birth: shift('2016-01-03', index * 17), gender: [1, 4, 8, 12, 19].includes(index) ? 'F' : 'M',
       position, dominant_foot: index % 4 === 0 ? 'left' : 'right', joined_date: seasonStart, status: 'active', is_demo: true });
     add('player_category_history', { ...scope, id: id(`history/${index}`), player_id: player, valid_from: seasonStart });
-    if (index < 2) add('parent_player_links', { id: id(`parent/${index}`), school_id: schoolId,
-      player_id: player, parent_user_id: accounts[index + 3].id });
+    if (index < 2) add('parent_player_links', { id: id(`parent/${index}`), school_id: targetSchool,
+      player_id: player, parent_user_id: targetAccounts[index + 3].id });
     const focus = ['technical', 'tactical', 'physical', 'mental'][index % 4];
     add('development_plans', { ...scope, id: id(`goal/${index}`), player_id: player, created_by_user_id: coach,
       title: ['Prvi dodir pod pritiskom', 'Otvaranje bez lopte', 'Ravnoteža pri promjeni smjera', 'Dogovor sa suigračima'][index % 4],
@@ -130,7 +137,7 @@ export function makeManifest(today: string, authIds: Readonly<Record<string, str
     if (!completed) return;
     add('training_roster_revisions', { ...scope, training_id: trainingId, version: 1, confirmed_by: coach, confirmed_at: `${date}T13:00:00Z` });
     for (const { player, index: playerIndex } of players) {
-      add('training_roster_members', { school_id: schoolId, training_id: trainingId, version: 1, player_id: player });
+      add('training_roster_members', { school_id: targetSchool, training_id: trainingId, version: 1, player_id: player });
       if (index === 47 && playerIndex >= 17) continue;
       const injured = playerIndex === 18 && index >= 16 && index <= 25;
       const roll = random();

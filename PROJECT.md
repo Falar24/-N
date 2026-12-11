@@ -28,4 +28,4 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 
 ## Demonstracijska škola
 
-NK Demo ima zaseban identitet i ručne administrativne skripte za generiranje i uklanjanje. Postupak koristi postojeću Supabase shemu i podržani Auth Admin API. [Upute](docs/demo-school.md)
+Škola i računi za NK Demo kreiraju se kroz postojeće sučelje. Izvanmrežni generator veže sportske podatke uz taj identitet i priprema transakcijske pakete za SQL Editor. [Upute](docs/demo-school.md)

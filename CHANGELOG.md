@@ -4,8 +4,8 @@ Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na G
 
 ## 2026-12-11 — Demonstracijska škola NK Demo
 
-- Dodane ručne skripte za determinističko generiranje i kontrolirano uklanjanje demonstracijske škole U11. Skripte provjeravaju projekt, manifest, Auth identitete i ulazne strane ključeve. Poslovni upisi idu u jednu transakciju po postupku.
-- Dodane upute za pregled bez upisa, prijavu, ponovno pokretanje i oporavak nakon odvojenih Auth i PostgreSQL koraka. [Upute](docs/demo-school.md)
+- Škola i pet računa otvaraju se kroz postojeće sučelje. SQL manifest potvrđuje njihove stvarne UUID-ove, početnu sezonu i operativni datum.
+- Izvanmrežni generator izvozi deterministički skup U11 i dva transakcijska SQL paketa za popunjavanje i uklanjanje sportskih podataka. Uklanjanje čuva identitete i vraća početnu oznaku škole i tekuću sezonu. [Upute](docs/demo-school.md)
 
 ## 2026-12-11 — Potvrđeni sastavi treninga
 
