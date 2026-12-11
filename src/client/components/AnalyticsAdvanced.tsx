@@ -39,7 +39,7 @@ function DataTable({ headings, rows, empty, openPlayer }: {
 
 export function AnalyticsExportButtons({ hr, rows }: { hr: boolean; rows: AnalyticsCsvRow[] }) {
   return <div className="flex flex-wrap gap-2 print:hidden">
-    <button className={button} disabled={!rows.length} onClick={() => downloadAnalytics(rows)}>{txt(hr, 'Izvezi CSV', 'Export CSV')}</button>
+    <button className={button} disabled={!rows.length} onClick={() => downloadAnalytics(rows, hr ? 'hr' : 'en')}>{txt(hr, 'Izvezi CSV', 'Export CSV')}</button>
     <button className={button} onClick={() => printAnalytics(false)}>{txt(hr, 'Ispis stranice / PDF', 'Print page / PDF')}</button>
     <button className={button} onClick={() => printAnalytics(true)}>{txt(hr, 'Ispis svih rezultata / PDF', 'Print all results / PDF')}</button>
   </div>;

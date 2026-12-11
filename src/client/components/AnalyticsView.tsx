@@ -1,3 +1,4 @@
+import { formatMeasure } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { AnalyticsStatisticsView } from './AnalyticsStatisticsView.tsx';
@@ -30,15 +31,11 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   return <section className={panelClass}><h3 className="mb-3 font-bold text-slate-900">{title}</h3>{children}</section>;
 }
 
-function format(value: number | null, unit = '') {
-  return value === null ? '—' : `${Number(value.toFixed(2))}${unit}`;
-}
-
-function Metrics({ items, go }: { items: Metric[]; go?: (view: View) => void }) {
+function Metrics({ items, go, language }: { items: Metric[]; language: 'hr' | 'en'; go?: (view: View) => void }) {
   return <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
     {items.map(({ label, value, unit, note, target }) => {
       const content = <><span className="block text-xs font-medium text-slate-600">{label}</span>
-        <strong className="my-1 block text-xl tabular-nums text-slate-900 sm:text-2xl">{format(value, unit)}</strong>
+        <strong className="my-1 block text-xl tabular-nums text-slate-900 sm:text-2xl">{formatMeasure(value, language, unit)}</strong>
         {note && <span className="block text-xs text-slate-500">{note}</span>}</>;
       return target && go
         ? <button className={`${panelClass} text-left hover:border-green-600 focus-visible:outline-green-700`} key={label} onClick={() => go(target)}>{content}</button>
@@ -72,7 +69,7 @@ function PlayerTable({ rows, columns, hr, openPlayer }: { rows: Row[]; columns: 
           {(allForPrint ? result.allRows : result.rows).map((row) => <tr key={JSON.stringify([row.id, row.category_id])}>
             {[...identity, ...columns].map(({ key, unit, coverage }) => <td key={key} className="whitespace-nowrap px-3 py-2 tabular-nums">
               {key === 'name' ? <button className="min-h-11 text-left underline" onClick={() => openPlayer(row.id)}>{row.name}</button>
-                : typeof row[key] === 'string' ? row[key] : format(row[key] as number | null, unit)}
+                : typeof row[key] === 'string' ? row[key] : formatMeasure(row[key] as number | null, hr ? 'hr' : 'en', unit)}
               {key === 'category' && <span className="block text-xs text-slate-500">{row.season}</span>}
               {coverage && row[key] !== null && <span className="block text-xs text-slate-500">{row[coverage]}/{(row.regular ?? 0) + (row.tournament ?? 0)}</span>}
             </td>)}
@@ -117,6 +114,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   const excused = l('Opravdani izostanci', 'Excused absences');
   const absent = l('Neopravdani izostanci', 'Unexcused absences');
   const unknown = l('Nepoznati statusi', 'Unknown statuses');
+  const format = (value: number | null) => formatMeasure(value, language);
   const coverage = l('Pokrivenost evidencije', 'Record coverage');
   const goals = l('Golovi', 'Goals');
   const assists = l('Asistencije', 'Assists');
@@ -317,7 +315,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       { label: l('Napredak prema početnoj evaluaciji', 'Progress from baseline'), value: data.progression.average,
         note: `${l('Igrača', 'Players')} ${data.progression.players} · ${samples} ${data.progression.evaluations}`, target: 'abilities' },
     ];
-    if (view === 'overview') return <><Metrics items={kpis} go={tab} /><div className="grid gap-3 lg:grid-cols-2">
+    if (view === 'overview') return <><Metrics language={language} items={kpis} go={tab} /><div className="grid gap-3 lg:grid-cols-2">
       {scoreTrend}{trend(l('Disciplina kroz vrijeme (%)', 'Discipline over time (%)'), [series(discipline, 'discipline', 'disciplineCount')], 100, '%')}{attendanceTrend}
     </div></>;
     if (view === 'training') {
@@ -328,7 +326,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       ]);
       const months = new Map<string, number>();
       for (const point of data.trend) if (point.held) months.set(point.date.slice(0, 7), (months.get(point.date.slice(0, 7)) ?? 0) + point.held);
-      return <><Metrics items={[
+      return <><Metrics language={language} items={[
         { label: l('Planirani treninzi', 'Scheduled sessions'), value: training.scheduled }, { label: heldLabel, value: training.completed },
         { label: l('Otkazani treninzi', 'Cancelled sessions'), value: training.cancelled }, ...durations,
         { label: sport, value: scoring.training.sport, unit: ' / 10', note: `${samples} ${scoring.training.sport_count}` },
@@ -349,7 +347,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         { label: unknown, count: quality.unknown }];
       const reasons = { illness: l('Bolest', 'Illness'), injury: l('Ozljeda', 'Injury'), school_obligations: l('Škola', 'School'),
         family: l('Obitelj', 'Family'), approved: l('Odobreni izostanak', 'Approved absence'), other: l('Ostalo', 'Other') };
-      return <><Metrics items={[rateMetric, coverageMetric, ...distribution.map(({ label, count }) => ({ label, value: count }))]} />
+      return <><Metrics language={language} items={[rateMetric, coverageMetric, ...distribution.map(({ label, count }) => ({ label, value: count }))]} />
         <div className="grid gap-3 lg:grid-cols-2">
           <Panel title={l('Raspodjela prisutnosti', 'Attendance breakdown')}><AnalyticsBars values={distribution} empty={empty} segmented /></Panel>
           <Panel title={l('Evidentirani razlozi izostanka', 'Recorded absence reasons')}><AnalyticsBars values={Object.entries(data.absence_reasons).map(([key, count]) => ({ label: reasons[key as keyof typeof reasons] ?? key, count }))} empty={empty} /></Panel>
@@ -365,7 +363,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       return <><label className="block max-w-xs px-1 text-sm">{l('Vrsta događaja', 'Event type')}
         <select className={filterClass} value={event} onChange={(e) => setEvent(e.target.value as typeof event)}>
           <option value="training">{labels.training}</option><option value="match">{regularLabel}</option><option value="tournament">{tournamentsLabel}</option>
-        </select></label><Metrics items={[
+        </select></label><Metrics language={language} items={[
           { label: l('Dolasci na vrijeme', 'On-time arrivals'), value: d.on_time },
           { label: l('Opravdana kašnjenja', 'Excused lateness'), value: d.late_excused },
           { label: l('Neopravdana kašnjenja', 'Unexcused lateness'), value: d.late_unexcused },
@@ -397,7 +395,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         </dl></Panel>;
       };
       return <><div className="grid gap-3 lg:grid-cols-2">{matchPanel('regular', regularLabel)}{matchPanel('tournament', fixturesLabel)}</div>
-        <Metrics items={[
+        <Metrics language={language} items={[
           { label: tournamentsLabel, value: details.tournaments.length },
           ...(['match', 'tournament'] as const).flatMap((key) => (['sport', 'final'] as const).map((metric) => ({
             label: `${metric === 'sport' ? sport : final} · ${key === 'match' ? regularLabel : tournamentsLabel}`,

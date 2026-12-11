@@ -1,3 +1,4 @@
+import { formatMeasure } from '../shared/analytics-format.ts';
 import { createHash } from 'node:crypto';
 import type { AnalyticsScope } from '../shared/analytics.ts';
 import { sanitizeCsvCell } from '../shared/csv.ts';
@@ -24,7 +25,7 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
   const l = (hr: string, en: string) => language === 'hr' ? hr : en;
   const identity = [l('Igrač', 'Player'), l('Kategorija', 'Category'), l('Sezona', 'Season')];
   const cells = (values: (string | number | null)[]) => values.map((value) => value ?? '—');
-  const percent = (value: number | null) => value === null ? '—' : `${value}%`;
+  const percent = (value: number | null) => formatMeasure(value, language, '%').replace(/\s+%$/, '%');
   const name = (player: typeof players[number]) => [player.name, player.category, player.season];
   const section = (id: string, title: string, columns: string[], rows: ReportPreview['rows'], recordCount = rows.length): ReportSection =>
     ({ id, title, columns, rows, recordCount });

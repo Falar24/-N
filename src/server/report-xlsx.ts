@@ -1,3 +1,4 @@
+import { isReportPercentage } from '../shared/analytics-format.ts';
 import writeXlsxFile, { type CellObject, type Sheet } from 'write-excel-file/node';
 import { findElement, getCellAddress, getOrderOfSiblings, insertElementMarkupAccordingToOrderOfSiblings } from 'write-excel-file/utility';
 import type { GeneratedReport, ReportConfiguration } from '../shared/reports.ts';
@@ -49,10 +50,7 @@ export async function generatedReportXlsx(
     });
     const data = rows.map((row, rowIndex) => headings.map((heading, columnIndex) => {
       const value = row[columnIndex];
-      const byMetric = columnIndex > 0 && metricColumns.has(headings[0]) && typeof row[0] === 'string' ? row[0] : '';
-      const percent = heading.endsWith('%') || (byMetric.endsWith('%') && (
-        columnIndex === 1 || (columnIndex === 2 && heading === 'B')
-      ));
+      const percent = isReportPercentage(headings, row, columnIndex);
       const date = typeof value === 'string' && dateColumns.has(heading) ? calendarDate(value) : undefined;
       const style = { backgroundColor: rowIndex % 2 ? '#f1f5f9' : '#ffffff', wrap: true, alignVertical: 'top' } as const;
       if (value == null || value === '—' || value === '') return style;
@@ -62,7 +60,7 @@ export async function generatedReportXlsx(
         return { ...style, value: dateValue, type: Date, format: value === timestampCell ? format + ' hh:mm' : format };
       }
       if (typeof value === 'number') return { ...style, value: percent ? value / 100 : value, type: Number,
-        align: 'right', format: percent ? '0.00%' : Number.isInteger(value) ? '#,##0' : '#,##0.00' };
+        align: 'right', format: percent ? (value < 100 && value >= 99.995 ? '"99.99%"' : value === 100 ? '0%' : '0.00%') : Number.isInteger(value) ? '#,##0' : '#,##0.00' };
       return { ...style, ...textCell(String(value)) };
     }) as CellObject[]);
     const headers: CellObject[] = headings.map((heading) => ({

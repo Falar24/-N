@@ -1,3 +1,4 @@
+import { displayPercentage, formatExportNumber, isReportPercentage } from '../shared/analytics-format.ts';
 import { createHash } from 'node:crypto';
 import { analyticsMetrics, averageAbilities, compareValues, pairedAbilities, summarizePaired } from '../shared/analytics-comparison.ts';
 import { abilityFields } from '../shared/scoring.ts';
@@ -91,7 +92,6 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   if (playerId && !profile) return forbidden('Player is outside the authorized scope');
   const l = (hr: string, en: string) => language === 'hr' ? hr : en;
   const localized = (labels: [string, string]) => l(...labels);
-  const number = (value: number | null) => value === null ? null : Number(value.toFixed(2));
   const sources: Record<typeof evaluationSources[number], string> = {
     general: l('Opća', 'General'), baseline: l('Početna', 'Baseline'), training: l('Trening', 'Training'),
     match: l('Utakmica', 'Match'), tournament: l('Turnir', 'Tournament'), periodic: l('Periodična', 'Periodic'),
@@ -173,8 +173,8 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   add('topics', [l('Tema ili vrsta', 'Topic or focus'), record],
     [...dashboard.focus.map((item) => [display(item.key), item.count]), ...dashboard.topics.map((item) => [item.key, item.count])]);
   const trainingScore = details.scoring.training;
-  add('trainingScores', [metric, value, record], [[scored[0], number(trainingScore.sport), trainingScore.sport_count],
-    [scored[1], number(trainingScore.final), trainingScore.final_count]], {
+  add('trainingScores', [metric, value, record], [[scored[0], trainingScore.sport, trainingScore.sport_count],
+    [scored[1], trainingScore.final, trainingScore.final_count]], {
     chart: { kind: 'trend', labels, limit: 10, unit: '', series: [
       { label: scored[0], values: dashboard.trend.map((item) => item.trainingSport), counts: dashboard.trend.map((item) => item.trainingSportCount) },
       { label: scored[1], values: dashboard.trend.map((item) => item.trainingFinal), counts: dashboard.trend.map((item) => item.trainingFinalCount) },
@@ -196,8 +196,8 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   (['training', 'match', 'tournament'] as const).map((key, index) => {
     const d = dashboard.disciplines[key];
     const s = details.scoring[key];
-    return [disciplineNames[index], number(s.sport), number(s.final), number(s.discipline), d.late_excused, d.late_unexcused,
-      d.lateMinutes, d.absent_excused, d.absent_unexcused, number(d.deduction), d.paired];
+    return [disciplineNames[index], s.sport, s.final, s.discipline, d.late_excused, d.late_unexcused,
+      d.lateMinutes, d.absent_excused, d.absent_unexcused, d.deduction, d.paired];
   }));
   const assessmentRows = (selected?: typeof evaluationSources[number]) => {
     const points = selected === 'baseline' ? details.evaluations.filter((item) => item.source === 'baseline')
@@ -298,7 +298,7 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
     add('comparison', [metric, 'A', 'B', l('B − A (postotni bodovi za %)', 'B − A (percentage points for %)'),
       l('Relativna promjena %', 'Relative change %')], comparisons.map(([label, key, unit]) => {
       const delta = compareValues(A[key], B[key], unit);
-      return [label, number(A[key]), number(B[key]), number(delta.difference), number(delta.relative)];
+      return [label, A[key], B[key], delta.difference, delta.relative];
     }), { methodology: l(`Izvor: ${sources[source]}. Zajednički skup sposobnosti: ${common.size}; zajednički skup napretka: ${paired.size}.`,
       `Source: ${sources[source]}. Matched ability cohort: ${common.size}; matched progress cohort: ${paired.size}.`),
       chart: bars([[l('A · Održani treninzi', 'A · Completed training'), A.trainings], [l('B · Održani treninzi', 'B · Completed training'), B.trainings]]) });
@@ -346,8 +346,9 @@ export function generatedReportCsv(document: GeneratedReport, sectionId?: string
     rows.push([], [local('Odjeljak', 'Section'), section.id, section.title]);
     if (section.methodology) rows.push([local('Metodologija', 'Methodology'), section.methodology]);
     rows.push([local('Zapisi / nazivnik / pokrivenost (%)', 'Records / denominator / coverage (%)'),
-      section.recordCount, section.denominator ?? null, section.coverage ?? null]);
-    if (section.showTable) rows.push([local('Tablica', 'Table')], section.columns, ...section.rows);
+      section.recordCount, section.denominator ?? null, section.coverage == null ? null : displayPercentage(section.coverage)]);
+    if (section.showTable) rows.push([local('Tablica', 'Table')], section.columns, ...section.rows.map(row => row.map((cell, index) =>
+      typeof cell === 'number' && isReportPercentage(section.columns, row, index) ? displayPercentage(cell) : cell)));
     if (!sectionId && section.chart) {
       rows.push([local('Podaci grafikona', 'Chart data')]);
       const chart = section.chart;
@@ -363,5 +364,5 @@ export function generatedReportCsv(document: GeneratedReport, sectionId?: string
   }
   if (!sectionId) rows.push([], [local('Zaključak', 'Conclusion'), document.conclusion], [local('Preporuke', 'Recommendations'), document.recommendations]);
   return '\uFEFF' + rows.map((row) => row.map((cell) =>
-    sanitizeCsvCell(cell, ';', document.language === 'hr')).join(';')).join('\r\n');
+    sanitizeCsvCell(typeof cell === 'number' ? formatExportNumber(cell) : cell, ';', document.language === 'hr')).join(';')).join('\r\n');
 }

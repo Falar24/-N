@@ -1,3 +1,4 @@
+import { displayPercentage } from '../../shared/analytics-format.ts';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, ArrowRight, CalendarDays, ClipboardCheck, RefreshCw, Users } from 'lucide-react';
 import { dashboardPeriods, obligationStatuses, obligationTypes, type AdvancedDashboard, type AdvancedDashboardQuery,
@@ -77,7 +78,7 @@ function Metric({ label, value, unit, detail, icon, n, l }: { label: string; val
   detail?: string; icon?: ReactNode; n: Intl.NumberFormat; l: Translation }) {
   return <div className="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
     <div className="flex items-start gap-2 text-sm font-medium text-slate-600 dark:text-slate-300">{icon}{label}</div>
-    <div className="mt-1 break-words text-xl font-bold tabular-nums">{value === null ? l('Nedostupno', 'Unavailable') : n.format(value)}
+    <div className="mt-1 break-words text-xl font-bold tabular-nums">{value === null ? l('Nedostupno', 'Unavailable') : n.format(unit === '%' ? displayPercentage(value) : value)}
       {value !== null && unit && <span className="ml-1 text-xs font-medium">{unit}</span>}</div>
     {detail && <div className="mt-1 text-xs text-slate-600 dark:text-slate-300">{detail}</div>}
   </div>;
@@ -258,7 +259,7 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
       {metric(l('Turniri', 'Tournaments'), history.tournaments)}
       {metric(l('Aktivni razvojni ciljevi', 'Active development goals'), history.activeGoals)}
       {metric(l('Napredak prema početnoj evaluaciji', 'Progress from baseline'), history.progress.average, undefined,
-        n.format(history.progress.players) + ' ' + l('usporedivih igrača', 'comparable players'))}
+        n.format(history.progress.players) + ' ' + l('usporedivih igrača · posljednja evaluacija po igraču, svi izvori', 'comparable players · latest assessment per player, all sources'))}
     </div>
     {history.categories.length > 0 && <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">

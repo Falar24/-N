@@ -1,3 +1,4 @@
+import { formatMeasure } from '../src/shared/analytics-format.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -98,6 +99,38 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
 
   const filters = { assignedCatIds: null, seasonId: String(manifest.seasons[0].id), dateFrom: '2026-08-01', dateTo: '2026-11-30' };
   const analytics = await repo.getAnalyticsOverview(schoolId, filters);
+  const quality = analytics.details.attendance_quality;
+  assert.equal(quality.explicitly_expected, 1020);
+  assert.equal(quality.explicitly_expected_recorded, 1017);
+  assert.equal(quality.explicit_coverage, 1017 / 1020 * 100);
+  assert.equal(formatMeasure(quality.explicit_coverage, 'hr', '%'), '99,71 %');
+  assert.equal(formatMeasure(99.999, 'en', '%'), '99.99%');
+  assert.equal(formatMeasure(100, 'hr', '%'), '100 %');
+  assert.equal(formatMeasure(null, 'hr', '%'), '—');
+  const statistical = await repo.getAnalyticsOverview(schoolId, {
+    ...filters, statistics: { semester: 'autumn', source: 'periodic' },
+  });
+  const outcomes = statistical.details.statistics!.players;
+  assert.equal(outcomes.length, 20);
+  assert.ok(outcomes.every(row => row.expectedTrainings === 50));
+  assert.equal(outcomes.filter(row => row.knownTrainings === 49 && row.coverage === 98).length, 3);
+  assert.equal(outcomes.filter(row => row.knownTrainings === 50 && row.coverage === 100).length, 17);
+  const fields = ['technical_rating', 'tactical_rating', 'physical_rating', 'mental_rating'];
+  const referenceProgress = (rows: DemoRow[]) => {
+    const latest = new Map(rows.toSorted((a, b) => String(a.evaluation_date).localeCompare(String(b.evaluation_date))
+      || String(a.id).localeCompare(String(b.id))).map(row => [row.player_id, row]));
+    return [...latest.values()].flatMap(row => fields.map(field => Number(row[field]) - 6))
+      .reduce((sum, value) => sum + value, 0) / (4 * latest.size);
+  };
+  for (const [source, rows] of [
+    ['periodic', manifest.periodic_player_evaluations.filter(row => row.kind === 'periodic')],
+    ['final', manifest.periodic_player_evaluations.filter(row => row.kind === 'final')],
+    ['match', manifest.player_evaluations.filter(row => row.match_id)],
+    ['tournament', manifest.player_evaluations.filter(row => row.tournament_id)],
+  ] as const) {
+    const progress = analytics.details.progress.find(row => row.source === source)!;
+    assert.ok(Math.abs(progress.average_ability_change - referenceProgress(rows)) < 1e-12, source);
+  }
   assert.equal(analytics.details.matches.regular.known_results, 17);
   assert.equal(analytics.details.matches.tournament.known_results, 7);
   const other = await repo.getAnalyticsData('other-school', { assignedCatIds: null });

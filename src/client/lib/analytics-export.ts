@@ -1,13 +1,14 @@
+import { formatExportNumber } from '../../shared/analytics-format.ts';
 import { sanitizeCsvCell } from '../../shared/csv.ts';
 import type { AnalyticsOverview } from '../../shared/types.ts';
 
 export type AnalyticsCsvRow = (string | number | null)[];
-export function analyticsCsv(rows: AnalyticsCsvRow[]) {
-  return '\uFEFF' + rows.map((row) => row.map((cell) => sanitizeCsvCell(cell, ';')).join(';')).join('\r\n') + '\r\n';
+export function analyticsCsv(rows: AnalyticsCsvRow[], language: 'hr' | 'en' = 'hr') {
+  return '\uFEFF' + rows.map((row) => row.map((cell) => sanitizeCsvCell(typeof cell === 'number' ? formatExportNumber(cell) : cell, ';', language === 'hr')).join(';')).join('\r\n') + '\r\n';
 }
 
-export function downloadAnalytics(rows: AnalyticsCsvRow[]) {
-  const url = URL.createObjectURL(new Blob([analyticsCsv(rows)], { type: 'text/csv;charset=utf-8' }));
+export function downloadAnalytics(rows: AnalyticsCsvRow[], language: 'hr' | 'en' = 'hr') {
+  const url = URL.createObjectURL(new Blob([analyticsCsv(rows, language)], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = 'analitika.csv';

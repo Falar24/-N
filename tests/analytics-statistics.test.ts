@@ -93,7 +93,8 @@ test('statistical cohort applies season, semester, source, authorization and bas
   const result = observations.players.find((item) => item.id === record.player_id)!;
   assert.equal(result.knownTrainings, 7); // 6–12 September; days 5 and 14 are outside the assessment window
   assert.equal(result.followUp?.technical_rating, 7);
-  assert.equal(result.coverage, null);
+  assert.equal(result.expectedTrainings, 8);
+  assert.equal(result.coverage, 87.5); // Historical membership explains the missing outcome.
   assert.equal(result.minutes, null);
   assert.equal(observations.players.filter((item) => item.id === record.player_id).length, 1);
   assert.equal((await repo.getAnalyticsOverview(school, { ...filters, assignedCatIds: new Set(['cat-demo-a-26-u13']) })).details.statistics?.players.length, 0);

@@ -1,3 +1,4 @@
+import { formatMeasure, isReportPercentage } from '../../shared/analytics-format.ts';
 import React from 'react';
 import demoCrest from '../../assets/images/demo_academy_crest_1796160791442.jpg';
 import type { GeneratedReport, ReportChart } from '../../shared/reports.ts';
@@ -35,7 +36,7 @@ function Chart({ chart, language, l }: { chart: ReportChart; language: 'hr' | 'e
   </>;
 }
 
-function Table({ columns, rows, display }: { columns: string[]; rows: (string | number)[][]; display: (cell: string | number) => string }) {
+function Table({ columns, rows, display }: { columns: string[]; rows: (string | number)[][]; display: (cell: string | number, percentage: boolean) => string }) {
   // Reserve more room for descriptive fields and let short numeric columns share the remaining width.
   const weights = columns.map((column, index) => rows.some((row) => typeof row[index] === 'string' && String(row[index]).length > 20)
     ? 2.8 : column.length > 14 ? 1.15 : 1);
@@ -43,7 +44,7 @@ function Table({ columns, rows, display }: { columns: string[]; rows: (string | 
   return <div className="report-table-scroll"><table className={columns.length > 9 ? 'report-wide-table' : undefined}>
     <colgroup>{weights.map((weight, index) => <col key={index} style={{ width: `${100 * weight / total}%` }} />)}</colgroup>
     <thead><tr>{columns.map((column, index) => <th key={index} scope="col">{column}</th>)}</tr></thead>
-    <tbody>{rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j} className={typeof cell === 'number' ? 'report-number' : undefined}>{display(cell)}</td>)}</tr>)}</tbody>
+    <tbody>{rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j} className={typeof cell === 'number' ? 'report-number' : undefined}>{display(cell, isReportPercentage(columns, row, j))}</td>)}</tr>)}</tbody>
   </table></div>;
 }
 
@@ -54,7 +55,8 @@ export function ReportDocumentView({ report }: { report: GeneratedReport }) {
   const generated = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Zagreb' }).format(new Date(report.generatedAt));
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
   const date = (value: string | null) => value ? dates.format(new Date(`${value}T12:00:00Z`)) : '—';
-  const display = (cell: string | number) => typeof cell === 'number' ? number.format(cell) :
+  const display = (cell: string | number, percent: boolean) => typeof cell === 'number' ?
+    percent ? formatMeasure(cell, language, '%').replace(/\s*%$/, '') : number.format(cell) :
     /^\d{4}-\d{2}-\d{2}$/.test(cell) && Number.isFinite(Date.parse(cell)) ? date(cell) : cell;
   return <article className="report-document" data-density={layout.density} data-orientation={layout.orientation}
     aria-label={l('Pretpregled dokumenta', 'Document preview')}>
@@ -82,7 +84,7 @@ export function ReportDocumentView({ report }: { report: GeneratedReport }) {
         <h3>{section.title}</h3>
         <p>{l('Zapisi', 'Records')} {section.recordCount}
           {section.denominator !== undefined && ` · ${l('Nazivnik', 'Denominator')} ${section.denominator ?? '—'}`}
-          {section.coverage !== undefined && ` · ${l('Pokrivenost', 'Coverage')} ${section.coverage === null ? '—' : `${number.format(section.coverage)} %`}`}</p>
+          {section.coverage !== undefined && ` · ${l('Pokrivenost', 'Coverage')} ${formatMeasure(section.coverage, language, '%')}`}</p>
         {section.methodology && <p>{section.methodology}</p>}
       </div>
       {section.showChart && section.chart && <figure className="report-chart"><Chart chart={section.chart} language={language} l={l} /></figure>}

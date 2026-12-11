@@ -1,3 +1,4 @@
+import { percentage } from '../../shared/analytics-format.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
@@ -3560,7 +3561,7 @@ export class PostgresRepository implements AcademyRepository {
     const attLate = attendanceHistory.filter((h) => h.status === AttendanceStatus.LATE).length;
     const attAbsent = attendanceHistory.filter((h) => h.status === AttendanceStatus.ABSENT).length;
     const attExcused = attendanceHistory.filter((h) => h.status === AttendanceStatus.EXCUSED).length;
-    const attRate = attTotal > 0 ? Math.round(((attPresent + attLate) / attTotal) * 100) : null;
+    const attRate = percentage(attPresent + attLate, attTotal);
     const ratedAttendance = attendanceHistory.filter((h) => h.training_rating !== null);
     const avgTrainingRating =
       ratedAttendance.length > 0
