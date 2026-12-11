@@ -163,3 +163,60 @@ test('transaction test audits trigger source and blocks unknown side effects bef
   assert.match(seedTransactionTest, /statement_timeout = '60s'/);
   assert.match(seedTransactionTest, /idle_in_transaction_session_timeout = '5s'/);
 });
+
+test('transaction guard allows only the two audited Supabase event trigger definitions', async () => {
+  const { seedTransactionTest, removeTransactionTest } = await makePackages(fixture);
+  const ddl = '342e927ea51f4d25b391b616a2fd6b469763eccdd6609d22b1c95fffbd9aca30';
+  const drop = '26c9c125ba24344f1b88fe0621887dd5b339531b980963f15c8f20e8a0143e3e';
+  for (const sql of [seedTransactionTest, removeTransactionTest]) {
+    const guard = /FROM pg_event_trigger e ([\s\S]*?)ORDER BY e\.evtname LIMIT 1;/.exec(sql)?.[1];
+    assert.ok(guard);
+    const entries = [...guard.matchAll(/\('([^']+)', '([^']+)', '([a-f0-9]{64})'\)/g)]
+      .map(([, name, event, hash]) => [name, event, hash]);
+    assert.deepEqual(entries, [
+      ['pgrst_ddl_watch', 'ddl_command_end', ddl],
+      ['pgrst_drop_watch', 'sql_drop', drop],
+    ]);
+    // The catalog query rejects every active trigger outside this entire matching tuple.
+    assert.match(guard, /WHERE e\.evtenabled IN \('O', 'A'\)\s+AND NOT EXISTS \(/);
+    assert.match(guard, /p\.oid = e\.evtfoid/);
+    const predicate = guard.split('AS audited(trigger_name, event_name, body_sha256)')[1];
+    assert.deepEqual(predicate.trim().split(/\s+AND\s+/).map(part => part.replace(/\s+/g, ' ')), [
+      'WHERE e.evtname = audited.trigger_name',
+      'e.evtevent = audited.event_name',
+      "e.evtenabled = 'O'",
+      'e.evttags IS NULL',
+      "n.nspname = 'extensions'",
+      'p.proname = audited.trigger_name',
+      "l.lanname = 'plpgsql'",
+      "p.prokind = 'f'",
+      'p.pronargs = 0',
+      "p.prorettype = 'pg_catalog.event_trigger'::regtype",
+      'NOT p.prosecdef',
+      `p.proconfig IN (ARRAY['search_path=""'], ARRAY['search_path='])`,
+      String.raw`encode(sha256(convert_to(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'), 'UTF8')), 'hex') = audited.body_sha256 )`,
+    ]);
+    after(sql, 'session_replication_role mora biti origin', 'FROM pg_event_trigger e');
+    after(sql, 'nedopušten globalni okidač % (događaj %, funkcija %)', 'nedopuštena funkcija % aplikacijskog okidača');
+    after(sql, 'nedopuštena funkcija % aplikacijskog okidača', 'CREATE TEMP TABLE demo_table_info');
+  }
+});
+
+test('each application trigger keeps the function binding defined in the migrations', async () => {
+  const dir = new URL('../supabase/migrations/', import.meta.url);
+  const filenames = (await readdir(dir)).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
+  const migrations = (await Promise.all(filenames.map(name => readFile(new URL(name, dir), 'utf8')))).join('\n');
+  const { seedTransactionTest } = await makePackages(fixture);
+  const binding = /p\.proname <> CASE\s+([\s\S]*?)END\s+OR l\.lanname/.exec(seedTransactionTest)?.[1];
+  assert.ok(binding);
+  assert.match(binding, /WHEN t\.tgname = 'trg_' \|\| c\.relname \|\| '_updated_at' THEN 'set_updated_at'/);
+  assert.match(binding, /ELSE t\.tgname/);
+  const aliases = new Map<string, string>();
+  for (const [, names, name, fn] of binding.matchAll(/WHEN t\.tgname (?:IN \(([^)]+)\)|= '(\w+)') THEN '(\w+)'/g)) {
+    const triggers = names ? [...names.matchAll(/'(\w+)'/g)].map(([, trigger]) => trigger) : [name];
+    for (const trigger of triggers) aliases.set(trigger, fn);
+  }
+  for (const [, trigger, fn] of migrations.matchAll(/CREATE TRIGGER (\w+)\s+[^;]+?EXECUTE FUNCTION public\.(\w+)\(\)/g)) {
+    assert.equal(aliases.get(trigger) ?? trigger, fn, trigger);
+  }
+});

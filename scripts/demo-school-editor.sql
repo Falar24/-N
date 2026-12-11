@@ -29,6 +29,7 @@ DECLARE
   tab_order text[];
   table_name text;
   relation record;
+  rejected_trigger record;
   field record;
   fk record;
   rows_json jsonb;
@@ -131,44 +132,93 @@ BEGIN
         SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid))
   ) OR EXISTS (
     SELECT 1 FROM pg_rules r WHERE r.schemaname = 'public' AND r.tablename = ANY(tab_order || ARRAY['schools'])
-  ) OR EXISTS (
-    SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
-    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools']) AND NOT t.tgisinternal
-      AND (
-        t.tgenabled NOT IN ('O', 'A') OR p.pronamespace <> 'public'::regnamespace
-        OR (t.tgtype & 8) <> 0 OR t.tgname NOT IN (
-          'trg_' || c.relname || '_updated_at', 'validate_confirmed_training_attendance',
-          'validate_periodic_assessment', 'zz_protect_assessed_semester_dates', 'validate_semester_dates',
-          'protect_semester_season_dates', 'capture_semester_baseline', 'protect_baseline_training_date',
-          'validate_training_evaluation', 'validate_discipline_scope', 'protect_evaluation_ratings',
-          'protect_training_ratings', 'validate_tournament_invitation', 'validate_event_evaluation',
-          'validate_tournament_match', 'validate_tournament_dates', 'validate_scoped_match_appearance')
-      )
   ) THEN
-    RAISE EXCEPTION 'Neočekivana struktura, pravilo ili okidač.';
+    RAISE EXCEPTION 'Neočekivana struktura ili pravilo tablice.';
   END IF;
 
-  IF transaction_test AND (
-    current_setting('session_replication_role') <> 'origin' OR EXISTS (
-      SELECT 1 FROM pg_event_trigger e WHERE e.evtenabled IN ('O', 'A')
-      AND e.evtevent IN ('ddl_command_start', 'ddl_command_end', 'sql_drop', 'table_rewrite')
-      AND (e.evttags IS NULL OR e.evttags && ARRAY['CREATE TABLE','CREATE TABLE AS','CREATE INDEX','DROP TABLE'])
-    ) OR EXISTS (
-      SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-      JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
-      JOIN pg_language l ON l.oid = p.prolang
-      WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools']) AND NOT t.tgisinternal
-        AND (l.lanname <> 'plpgsql' OR EXISTS (
+  SELECT c.relname AS table_name, t.tgname AS trigger_name, t.tgfoid::regprocedure AS function_name
+  INTO rejected_trigger
+  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
+  WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools']) AND NOT t.tgisinternal
+    AND (
+      t.tgenabled NOT IN ('O', 'A') OR p.pronamespace <> 'public'::regnamespace
+      OR (t.tgtype & 8) <> 0 OR t.tgname NOT IN (
+        'trg_' || c.relname || '_updated_at', 'validate_confirmed_training_attendance',
+        'validate_periodic_assessment', 'zz_protect_assessed_semester_dates', 'validate_semester_dates',
+        'protect_semester_season_dates', 'capture_semester_baseline', 'protect_baseline_training_date',
+        'validate_training_evaluation', 'validate_discipline_scope', 'protect_evaluation_ratings',
+        'protect_training_ratings', 'validate_tournament_invitation', 'validate_event_evaluation',
+        'validate_tournament_match', 'validate_tournament_dates', 'validate_scoped_match_appearance')
+    )
+  ORDER BY c.relname, t.tgname LIMIT 1;
+  IF FOUND THEN
+    RAISE EXCEPTION 'Nedopušten aplikacijski okidač public.%.% (funkcija %).',
+      rejected_trigger.table_name, rejected_trigger.trigger_name, rejected_trigger.function_name;
+  END IF;
+
+  IF transaction_test THEN
+    IF current_setting('session_replication_role') <> 'origin' THEN
+      RAISE EXCEPTION 'TRANSACTION_TEST: session_replication_role mora biti origin (trenutno %).',
+        current_setting('session_replication_role');
+    END IF;
+
+    -- Exact bodies from Supabase migration 20260923021047_update_pgrst_watch_triggers.sql,
+    -- revision bb85cc1da273b495b72a97d8f4e7f669b1fecfea of supabase/postgres.
+    -- They read event catalogs and only send transactional NOTIFY messages.
+    SELECT e.evtname AS trigger_name, e.evtevent AS event_name, e.evtfoid::regprocedure AS function_name
+    INTO rejected_trigger
+    FROM pg_event_trigger e JOIN pg_proc p ON p.oid = e.evtfoid
+    JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
+    WHERE e.evtenabled IN ('O', 'A')
+      AND NOT EXISTS (
+        SELECT 1 FROM (VALUES
+          ('pgrst_ddl_watch', 'ddl_command_end', '342e927ea51f4d25b391b616a2fd6b469763eccdd6609d22b1c95fffbd9aca30'),
+          ('pgrst_drop_watch', 'sql_drop', '26c9c125ba24344f1b88fe0621887dd5b339531b980963f15c8f20e8a0143e3e')
+        ) AS audited(trigger_name, event_name, body_sha256)
+        WHERE e.evtname = audited.trigger_name AND e.evtevent = audited.event_name
+          AND e.evtenabled = 'O' AND e.evttags IS NULL
+          AND n.nspname = 'extensions' AND p.proname = audited.trigger_name
+          AND l.lanname = 'plpgsql' AND p.prokind = 'f' AND p.pronargs = 0
+          AND p.prorettype = 'pg_catalog.event_trigger'::regtype AND NOT p.prosecdef
+          AND p.proconfig IN (ARRAY['search_path=""'], ARRAY['search_path='])
+          AND encode(sha256(convert_to(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'),
+            'UTF8')), 'hex') = audited.body_sha256
+      )
+    ORDER BY e.evtname LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'TRANSACTION_TEST: nedopušten globalni okidač % (događaj %, funkcija %).',
+        rejected_trigger.trigger_name, rejected_trigger.event_name, rejected_trigger.function_name;
+    END IF;
+
+    SELECT c.relname AS table_name, t.tgname AS trigger_name, t.tgfoid::regprocedure AS function_name
+    INTO rejected_trigger
+    FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
+    JOIN pg_language l ON l.oid = p.prolang
+    WHERE n.nspname = 'public' AND c.relname = ANY(tab_order || ARRAY['schools']) AND NOT t.tgisinternal
+      AND (
+        p.proname <> CASE
+          WHEN t.tgname = 'trg_' || c.relname || '_updated_at' THEN 'set_updated_at'
+          WHEN t.tgname IN ('validate_tournament_invitation', 'validate_event_evaluation') THEN 'validate_match_event_player'
+          WHEN t.tgname IN ('validate_training_evaluation', 'validate_discipline_scope') THEN 'validate_discipline_player'
+          WHEN t.tgname IN ('protect_evaluation_ratings', 'protect_training_ratings') THEN 'protect_server_sports_ratings'
+          WHEN t.tgname = 'zz_protect_assessed_semester_dates' THEN 'protect_assessed_semester_dates'
+          ELSE t.tgname
+        END
+        OR l.lanname <> 'plpgsql' OR EXISTS (
           SELECT 1 FROM unnest(p.proconfig) AS config(value)
           WHERE replace(config.value, '"', '') <> 'search_path='
-        ) OR
-          md5(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'))
-            IS DISTINCT FROM trigger_fingerprints->>p.proname
-          OR t.tgqual IS NOT NULL OR t.tgnargs <> 0)
-    )
-  ) THEN
-    RAISE EXCEPTION 'TRANSACTION_TEST zaustavljen: sesija ili okidač izvan provjerenog skupa može imati nuspojave.';
+        )
+        OR md5(btrim(replace(p.prosrc, chr(13) || chr(10), chr(10)), E' \t\n\r'))
+          IS DISTINCT FROM trigger_fingerprints->>p.proname
+        OR t.tgqual IS NOT NULL OR t.tgnargs <> 0
+      )
+    ORDER BY c.relname, t.tgname LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'TRANSACTION_TEST: nedopuštena funkcija % aplikacijskog okidača public.%.%.',
+        rejected_trigger.function_name, rejected_trigger.table_name, rejected_trigger.trigger_name;
+    END IF;
   END IF;
 
   -- Staging copies and evaluates defaults, generated expressions, checks and indexes.
