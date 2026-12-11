@@ -48,16 +48,25 @@
   .report-print-host .report-document h2 { font-size: 17pt; }
   .report-print-host .report-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .report-print-host .report-document-section { padding-top: 0.6em; margin-top: 0.6em; }
-  .report-print-host :is(header, .report-section-heading, h2, h3) { break-after: avoid; }
+  .report-print-host :is(header, .report-section-start, .report-section-heading, h2, h3, h4, thead) { break-after: avoid; }
+  .report-print-host .report-section-start { break-inside: avoid; }
+  .report-print-host .report-section-start[data-chart] { break-after: auto; }
+  .report-print-host .report-section-start:not([data-chart]) + :is(.report-table-scroll, .report-portrait-tables, p),
+  .report-print-host .report-column-group:first-child,
+  .report-print-host .report-table-scroll > table,
+  .report-print-host tbody > tr:first-child { break-before: avoid; }
   .report-print-host :is(.report-chart, tr) { break-inside: avoid; }
   .report-print-host .report-chart { max-width: 120mm; margin-inline: auto; }
   .report-print-host .report-table-scroll { overflow: visible; }
   .report-print-host table { table-layout: fixed; font-size: 0.88em; }
   .report-print-host table.report-wide-table { font-size: 0.88em; }
-  .report-print-host thead { display: table-header-group; }
+  .report-print-host thead { display: table-header-group; break-inside: avoid; }
   .report-print-host tbody { display: table-row-group; }
-  .report-print-host :is(th, td) { overflow-wrap: anywhere; }
+  .report-print-host th { overflow-wrap: normal; word-break: normal; hyphens: none; }
+  .report-print-host td { overflow-wrap: anywhere; }
   .report-print-host p { orphans: 3; widows: 3; }
+  .report-print-host [data-chart='radar'] [data-analytics-radar] { max-width: 90mm; margin-inline: auto; }
+  .report-print-host .report-document[data-orientation='landscape'] :is(th, td) { padding-block: 0.26em; }
 }
 .report-print-host .report-chart { max-width: 120mm; margin-inline: auto; }
 @media screen {
@@ -72,7 +81,7 @@
   .report-print-host .report-screen-table { display: none; }
   .report-print-host .report-portrait-tables { display: block; }
   .report-print-host .report-column-group + .report-column-group { margin-top: 1em; }
-  .report-print-host .report-wide-table th { hyphens: auto; overflow-wrap: anywhere; }
+
 }
 
 @media print {

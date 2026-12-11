@@ -2,6 +2,13 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-11 — Završna dorada Analitike i PDF-a
+
+- Podijeljene tablice ponavljaju identifikacijske stupce prema strukturi odjeljka. Napredak ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije. U ispisu se zaglavlja i opisi drže uz početak sadržaja, uz prijelome unutar duljih tablica.
+- Pregled igrača u izvješću kategorije sortira se po prezimenu i imenu. Zaglavlja tablica prilagođena su širini stupaca. Boje razvojne matrice ostaju vidljive u namjenskom PDF-u, uz predznake, nulu i oznaku nedostupnosti.
+- Dashboard i osnovni pregled Analitike prikazuju isti lokalizirani oblik predznaka i decimala uz opis izvora i agregacije. Matematičke formule i poslovna pravila ostaju prema prethodnoj verziji.
+- Lokalni Chromium s memorijskim podacima provjeren je za oba jezika prikaza napretka, dvije orijentacije izvješća i namjenski PDF Analitike. Ispis u drugim preglednicima ostaje izvan provjere.
+
 ## 2026-12-11 — Analitička točnost i kvaliteta izvješća
 
 - Prikaz 1.017 od 1.020 očekivanih ishoda daje 99,71 %. Zbirni izračuni zadržavaju preciznost, a tri neevidentirana ishoda ostaju nepoznata uz potvrđene sastave.

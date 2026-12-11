@@ -36,3 +36,6 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 - Dashboard uspoređuje početnu evaluaciju s posljednjom usporedivom evaluacijom po igraču među svim izvorima. Napredna analitika i izvješća navode izvor i skup igrača.
 - Analitika i generator izvješća dijele zaglavlje i pravila A4 ispisa. Pejzažni ispis široku tablicu prikazuje u cijelosti, a portretni dijeli stupce u cjeline s ponovljenim identitetom. Numeriranje ovisi o podršci preglednika za CSS rubne okvire. Ako preglednik ipak dodaje URL, datum ili vlastito zaglavlje, u njegovu dijalogu ispisa isključuje se opcija zaglavlja i podnožja.
 - CSV zadržava lokalizaciju i postojeći razdjelnik pojedinog izvoza. Excel zadržava numeričke tipove, uz zaseban prikaz postotaka.
+
+- Portretni ispis napretka ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije u svakoj skupini stupaca. Ako se identifikacijske vrijednosti ponavljaju, ispis dodaje redni broj retka u svakoj skupini. Zaglavlja sekcija ostaju s opisom i početkom sadržaja, a dugačke tablice nastavljaju se preko stranica.
+- Dashboard i osnovni pregled Analitike prikazuju predznak i najviše dvije decimale napretka. Oznaka opisuje prosjek promjena od početne do posljednje usporedive evaluacije po igraču među svim izvorima.

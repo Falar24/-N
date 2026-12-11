@@ -261,8 +261,8 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
         {scatter.included >= 10 && scatter.coefficient === null && <p className="text-sm">{l('Koeficijent je nedefiniran kad pokazatelj nema varijabilnosti.', 'The coefficient is undefined for a constant indicator.')}</p>}
       </section>
       <section className={box}>
-        <h3 className="font-bold">{titles.matrix}</h3>
-        <p className="my-2 text-sm text-slate-600">{l('Svaka ćelija koristi svoje potpune parove. Zeleno označava pozitivnu, crveno negativnu povezanost. Nula je bijela, a crtica na sivoj podlozi označava nedostupnu vrijednost.', 'Each cell uses its own complete pairs. Green denotes positive and red negative association. Zero has a white background; a dash on gray indicates unavailable data.')}</p>
+        <div data-analytics-matrix-lead><h3 className="font-bold">{titles.matrix}</h3>
+        <p className="my-2 text-sm text-slate-600">{l('Svaka ćelija koristi svoje potpune parove. Zeleno označava pozitivnu, crveno negativnu povezanost. Nula je bijela, a crtica na sivoj podlozi označava nedostupnu vrijednost.', 'Each cell uses its own complete pairs. Green denotes positive and red negative association. Zero has a white background; a dash on gray indicates unavailable data.')}</p></div>
         <div className="overflow-x-auto print:overflow-visible"><table data-analytics-correlation className="w-full text-center text-xs print:table-fixed">
           <thead><tr><th scope="col">ρ / n</th>{statisticalAxes.map((axis) => <th scope="col" className="min-w-20 p-2 [overflow-wrap:anywhere] print:min-w-0 print:p-1" key={axis}>{axes[axis]}</th>)}</tr></thead>
           <tbody>{statisticalAxes.map((row, i) => <tr key={row}>
@@ -299,14 +299,16 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
         <AnalyticsBars neutral language={hr ? 'hr' : 'en'} values={bins} empty={noData} />
       </section>
       <section className={box}>
-        <h3 className="mb-3 font-bold">{titles.development}</h3>
+        <h3 className="mb-3 font-bold print:hidden">{titles.development}</h3>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 print:hidden">
           <label>{l('Pretraži igrače', 'Search players')}<input className={field} type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
           <label>{l('Prikaz matrice', 'Matrix view')}<select className={field} value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
             {Object.entries(modeNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
         </div>
-        <p className="my-3 text-sm text-slate-600">{modeNames[mode]} · {mode === 'difference' ? l('Zeleno +, crveno −, neutralno 0, crtica —.', 'Green +, red −, neutral 0, dash —.') : l('Ljestvica 1–10. Crtica označava nedostupnu ocjenu.', 'Scale 1–10. A dash indicates a missing rating.')}</p>
+        <div data-analytics-matrix-lead>
+        <h3 className="hidden font-bold print:block">{titles.development}</h3>
+        <p className="my-3 text-sm text-slate-600">{modeNames[mode]} · {mode === 'difference' ? l('Zeleno +, crveno −, neutralno 0, siva crtica —.', 'Green +, red −, neutral 0, gray dash —.') : l('Ljestvica 1–10. Crtica označava nedostupnu ocjenu.', 'Scale 1–10. A dash indicates a missing rating.')}</p></div>
         {heat.length ? <div className="overflow-x-auto print:overflow-visible"><table data-analytics-development className="w-full text-left text-sm print:table-fixed">
           <thead><tr>{(['name', ...abilityFields] as const).map((key, index) => <th key={key} scope="col"
             aria-sort={sort.key !== key ? undefined : sort.ascending ? 'ascending' : 'descending'}>
@@ -317,9 +319,12 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
             <th scope="row"><button onClick={() => openPlayer(player.id)} className="min-h-11 px-2 text-left underline [overflow-wrap:anywhere]">{player.name}</button></th>
             {abilityFields.map((key) => {
               const value = getScore(player, key, mode);
-              const color = value === null ? 'bg-slate-100 text-slate-500' : mode !== 'difference' ? 'bg-blue-50 text-blue-900'
-                : value > 0 ? 'bg-green-100 text-green-900' : value < 0 ? 'bg-red-100 text-red-900' : 'bg-white text-slate-900';
-              return <td key={key} className={`border border-white px-2 py-2 tabular-nums ${color}`}>{value !== null && value > 0 && mode === 'difference' ? '+' : ''}{short(value)}</td>;
+              const palette = value === null ? ['#e2e8f0', '#334155'] : mode !== 'difference' ? ['#dbeafe', '#1e3a8a']
+                : value > 0 ? ['#bbf7d0', '#14532d'] : value < 0 ? ['#fecaca', '#7f1d1d'] : ['#f8fafc', '#0f172a'];
+              return <td key={key} className="border border-slate-300 px-2 py-2 font-semibold tabular-nums print:py-1"
+                style={{ backgroundColor: palette[0], color: palette[1] }}>
+                {value !== null && value > 0 && mode === 'difference' ? '+' : ''}{short(value)}
+              </td>;
             })}
           </tr>)}</tbody>
         </table></div> : <p className="text-sm text-slate-600">{noData}</p>}
