@@ -1,4 +1,4 @@
-import { formatMeasure } from '../../shared/analytics-format.ts';
+import { displayPercentage, formatExportNumber, formatMeasure } from '../../shared/analytics-format.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import { abilityFields } from '../../shared/scoring.ts';
 import { analyticsInsights, correlation, describe, histogram, metricValue, statisticalAxes,
@@ -16,6 +16,7 @@ const emptyPlayers: StatisticalPlayer[] = [];
 const formatter = (hr: boolean) => (value: number | null, digits = 2) =>
   value === null ? '—' : new Intl.NumberFormat(hr ? 'hr' : 'en', { maximumFractionDigits: digits }).format(value);
 const numeric = (value: number | null) => value === null ? null : Number(value.toFixed(5));
+const percentCell = (value: number | null) => value === null ? null : formatExportNumber(displayPercentage(value));
 
 function Scatter({ points, x, y, xAxis, yAxis, hr, open, focus, active }: {
   points: ReturnType<typeof correlation>['points']; x: string; y: string; xAxis: StatisticalAxis; yAxis: StatisticalAxis; hr: boolean;
@@ -178,7 +179,9 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       `Lowest mean change: ${attributes[v[0]]} (${f(v[1])}). Highest: ${attributes[v[2]]} (${f(v[3])}). Both values use the same players.`);
     return `${axes[key as StatisticalAxis]}: ${f(v[0])} · ${l('prosječna razlika između potvrđene početne i naknadne ocjene', 'mean difference between confirmed baseline and follow-up')}`;
   };
-  const period = (window: { from?: string; to?: string }) => `${window.from ?? '—'} → ${window.to ?? '—'}`;
+  const dates = new Intl.DateTimeFormat(hr ? 'hr' : 'en', { dateStyle: 'medium', timeZone: 'Europe/Zagreb' });
+  const calendarDate = (date?: string) => date ? dates.format(new Date(`${date}T12:00:00Z`)) : '—';
+  const period = (window: { from?: string; to?: string }) => `${calendarDate(window.from)} → ${calendarDate(window.to)}`;
   const smallNote = l('Mali uzorak', 'Small sample');
   const unavailable = l('Nedostupno', 'Unavailable');
   const noData = l('Nema dovoljnih usporedivih podataka.', 'Insufficient comparable data.');
@@ -188,10 +191,11 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
     [titles.scatter, axes[x], axes[y]], ['Spearman ρ', numeric(scatter.coefficient)],
     ['95 % CI', numeric(scatter.confidence?.[0] ?? null), numeric(scatter.confidence?.[1] ?? null)],
     [l('Dostupni / uključeni / isključeni', 'Available / included / excluded'), scatter.available, scatter.included, scatter.excluded],
-    [l('Pokrivenost uzorka (%)', 'Sample coverage (%)'), numeric(scatter.coverage)],
+    [l('Pokrivenost uzorka (%)', 'Sample coverage (%)'), percentCell(scatter.coverage)],
     [l('Samo zapisana prisutnost', 'Recorded attendance only'), scatter.recordedOnly],
     ...Object.entries(scatter.exclusions).map(([key, count]): AnalyticsCsvRow => [exclusions[key as Exclusion], count]),
-    ...(scatter.included >= 5 ? scatter.points.map((point): AnalyticsCsvRow => [point.name, numeric(point.x), numeric(point.y)]) : []),
+    ...(scatter.included >= 5 ? scatter.points.map((point): AnalyticsCsvRow => [point.name, x === 'attendance' || x === 'discipline' ? percentCell(point.x) : numeric(point.x),
+      y === 'attendance' || y === 'discipline' ? percentCell(point.y) : numeric(point.y)]) : []),
     [titles.matrix, 'X', 'Y', 'ρ', 'n', l('Napomena', 'Note')],
     ...statisticalAxes.flatMap((column, j) => statisticalAxes.map((row, i): AnalyticsCsvRow =>
       [titles.matrix, axes[row], axes[column], numeric(cell(i, j).coefficient), cell(i, j).included, cell(i, j).small ? smallNote : null])),
@@ -203,7 +207,7 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
       l('Disciplinski zapisi', 'Discipline records'), l('Poznata minutaža', 'Known minutes records'), l('Nastupi', 'Appearances')],
     ...heat.map((player): AnalyticsCsvRow => [player.name, period({ from: player.baselineDate ?? undefined, to: player.followUpDate ?? undefined }),
       ...abilityFields.map((key) => numeric(getScore(player, key, mode))), player.knownTrainings, player.expectedTrainings,
-      numeric(player.coverage), player.disciplineCount, player.minutesCount, player.appearances]),
+      percentCell(player.coverage), player.disciplineCount, player.minutesCount, player.appearances]),
     [titles.insights],
     ...observations.map((item): AnalyticsCsvRow => [formatInsight(item), item.from ?? null, item.to ?? null, item.count]),
   ];

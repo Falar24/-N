@@ -1,3 +1,5 @@
+import { pairedAbilities, summarizePaired } from '../src/shared/analytics-comparison.ts';
+import { buildGeneratedReport } from '../src/server/report-generator.ts';
 import { formatMeasure } from '../src/shared/analytics-format.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -13,7 +15,7 @@ import { AcademyDataStore } from '../src/server/db/store.ts';
 import { buildReportDocument } from '../src/server/reports.ts';
 import { scoreEvent, type EventDiscipline } from '../src/shared/scoring.ts';
 import type { Tournament } from '../src/shared/match-events.ts';
-import { ReportType } from '../src/shared/types.ts';
+import { ReportType, UserRole } from '../src/shared/types.ts';
 
 const today = '2026-12-11';
 const manifest = makeManifest(today);
@@ -132,6 +134,23 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
     const progress = analytics.details.progress.find(row => row.source === source)!;
     assert.ok(Math.abs(progress.average_ability_change - referenceProgress(rows)) < 1e-12, source);
   }
+  const period = { kind: 'custom' as const, from: filters.dateFrom, to: filters.dateTo };
+  const author = { id: accounts[0].id, first_name: 'Tena', last_name: 'Ogledna', school_id: schoolId,
+    email: accounts[0].email, role: UserRole.SCHOOL_ADMIN, active: true, is_demo: true, created_at: today, updated_at: today };
+  const generated = await buildGeneratedReport(repo, schoolId, author, {
+    template: 'category', categoryId: String(manifest.categories[0].id), seasonId: filters.seasonId,
+    language: 'hr', periods: [period], sections: ['progress'], tables: true, charts: true,
+    title: '', conclusion: '', recommendations: '',
+  });
+  const periodicReport = generated.sections[0].rows.find(row => row[3] === 'Periodična');
+  const periodicAnalysis = summarizePaired(pairedAbilities(analytics.details, 'latest'));
+  assert.ok(Math.abs(Number(periodicReport?.[8]) - periodicAnalysis.progress!) < 1e-12);
+  assert.equal(periodicReport?.[9], periodicAnalysis.count);
+  const latestAll = referenceProgress([
+    ...manifest.periodic_player_evaluations, ...manifest.player_evaluations.filter(row => !row.training_id),
+  ]);
+  assert.equal(latestAll, 1.475);
+  assert.ok(Math.abs(analytics.details.dashboard.progression.average! - latestAll) < 1e-12);
   assert.equal(analytics.details.matches.regular.known_results, 17);
   assert.equal(analytics.details.matches.tournament.known_results, 7);
   const other = await repo.getAnalyticsData('other-school', { assignedCatIds: null });

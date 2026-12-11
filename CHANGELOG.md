@@ -2,6 +2,14 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-11 — Analitička točnost i kvaliteta izvješća
+
+- Prikaz 1.017 od 1.020 očekivanih ishoda daje 99,71 %. Zbirni izračuni zadržavaju preciznost, a tri neevidentirana ishoda ostaju nepoznata uz potvrđene sastave.
+- Dashboard označava posljednju usporedivu evaluaciju iz svih izvora. Napredna analitika i izvješća zadržavaju odvojene vrste evaluacija. Periodični napredak istog skupa u oba prikaza iznosi 1,4375 prije prikaza.
+- Histogrami koriste neutralne boje i jasne granice. Matrice vizualno odvajaju nulu od nedostupne vrijednosti. Izvješća odvajaju grafikone redovnih i turnirskih rezultata i navode nazivnik poznatih rezultata.
+- Analitika i generator dijele zaglavlje PDF-a. Portretni ispis široke tablice dijeli stupce uz ponovljeni identitet. Pejzažni ispis zadržava jednu tablicu. CSV i Excel zadržavaju sve stupce, a Excel sprema postotke kao brojeve.
+- Provjere koriste determinističku memorijsku školu. Lokalni Chromium pokrio je mobilne i desktop dimenzije, hrvatsko i englesko sučelje, obje postavke teme te portretni i pejzažni ispis. Produkcijska baza nije korištena.
+
 ## 2026-12-11 — Demonstracijska škola NK Demo
 
 - Škola i pet računa otvaraju se kroz postojeće sučelje. SQL manifest potvrđuje njihove stvarne UUID-ove, početnu sezonu i operativni datum.

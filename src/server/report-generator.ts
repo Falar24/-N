@@ -384,7 +384,9 @@ export function generatedReportCsv(document: GeneratedReport, sectionId?: string
       }
       if (chart.kind === 'trend') {
         rows.push([local('Datum', 'Date'), local('Pokazatelj', 'Indicator'), local('Vrijednost', 'Value'), local('Jedinica', 'Unit'), local('Zapisi', 'Records')]);
-        for (const series of chart.series) rows.push(...chart.labels.map((label, index) => [label, series.label, series.values[index], chart.unit || '/10', series.counts[index]]));
+        for (const series of chart.series) rows.push(...chart.labels.map((label, index) => [label, series.label,
+          chart.unit === '%' && series.values[index] !== null ? displayPercentage(series.values[index]) : series.values[index],
+          chart.unit || '/10', series.counts[index]]));
       }
       if (chart.kind === 'radar') rows.push([local('Serija', 'Series'), ...chart.labels],
         ...chart.ratings.map((item) => [item.label, ...abilityFields.map((field) => item.values?.[field] ?? null)]));

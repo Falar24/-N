@@ -50,6 +50,9 @@ test('paired bootstrap is reproducible and omits unavailable or degenerate inter
   const interval = bootstrapSpearman(values);
   assert.ok(interval && interval[0] < spearman(values)! && interval[1] > spearman(values)!);
   assert.deepEqual(bootstrapSpearman(values), interval);
+  // Independently computed using Python statistics.correlation on average ranks.
+  assert.ok(Math.abs(interval[0] - 0.6726533014818706) < 1e-12);
+  assert.ok(Math.abs(interval[1] - 0.9037122801655378) < 1e-12);
   assert.equal(bootstrapSpearman(values.slice(0, 29)), null);
   assert.equal(bootstrapSpearman(values.map(([x]) => [x, x] as const)), null);
 });

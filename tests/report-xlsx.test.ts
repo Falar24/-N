@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { generatedReportCsv } from '../src/server/report-generator.ts';
 import { generatedReportXlsx } from '../src/server/report-xlsx.ts';
 import { defaultReportLayout, type GeneratedReport } from '../src/shared/reports.ts';
 import { readWorkbook } from './report-xlsx-archive.ts';
@@ -60,4 +61,23 @@ test('XLSX writes all 5000 rows and rejects large workbooks before allocating wo
   assert.match(book.get('xl/worksheets/sheet2.xml')!, /r="C5001" s="\d+"><v>4999<\/v>/);
   await assert.rejects(() => generatedReportXlsx({ ...report, sections: [{ ...original, rows: Array(25001).fill(rows[0]) }] }),
     { status: 413, code: 'REPORT_XLSX_TOO_LARGE' });
+});
+
+test('incomplete coverage stays below 100 in CSV and retains full numeric precision in XLSX', async () => {
+  const values = [1017 / 1020 * 100, 99.999, 100, '—'];
+  const document = { ...report, sections: [{ ...original, rows: values.map(value => ['2026-03-29', value, 0, '']) }] };
+  for (const language of ['hr', 'en'] as const) {
+    const localized = { ...document, language };
+    const separator = language === 'hr' ? ',' : '.';
+    const csv = generatedReportCsv(localized, 'attendance');
+    assert.ok(csv.includes(`2026-03-29;99${separator}71;0`));
+    assert.ok(csv.includes(`2026-03-29;99${separator}99;0`));
+    assert.match(csv, /2026-03-29;100;0/);
+    const book = readWorkbook(await generatedReportXlsx(localized));
+    const table = book.get('xl/worksheets/sheet2.xml')!;
+    const numeric = [...table.matchAll(/r="B[234]" s="\d+"><v>([\d.]+)<\/v>/g)].map(([, value]) => Number(value));
+    assert.deepEqual(numeric, values.slice(0, 3).map(value => Number(value) / 100));
+    assert.match(table, /r="B5" s="\d+"\/>/);
+    assert.match(book.get('xl/styles.xml')!, /99\.99%/);
+  }
 });

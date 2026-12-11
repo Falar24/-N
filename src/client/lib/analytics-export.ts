@@ -1,10 +1,10 @@
-import { formatExportNumber } from '../../shared/analytics-format.ts';
+import { displayPercentage, formatExportNumber } from '../../shared/analytics-format.ts';
 import { sanitizeCsvCell } from '../../shared/csv.ts';
 import type { AnalyticsOverview } from '../../shared/types.ts';
 
 export type AnalyticsCsvRow = (string | number | null)[];
 export function analyticsCsv(rows: AnalyticsCsvRow[], language: 'hr' | 'en' = 'hr') {
-  return '\uFEFF' + rows.map((row) => row.map((cell) => sanitizeCsvCell(typeof cell === 'number' ? formatExportNumber(cell) : cell, ';', language === 'hr')).join(';')).join('\r\n') + '\r\n';
+  return '\uFEFF' + rows.map((row) => row.map((cell) => sanitizeCsvCell(cell, ';', language === 'hr')).join(';')).join('\r\n') + '\r\n';
 }
 
 export function downloadAnalytics(rows: AnalyticsCsvRow[], language: 'hr' | 'en' = 'hr') {
@@ -21,7 +21,9 @@ function collectRows(data: PublicData, path: string, rows: AnalyticsCsvRow[]) {
   if (data !== null && typeof data === 'object') {
     for (const [key, value] of Object.entries(data)) collectRows(value, `${path} / ${key}`, rows);
   } else {
-    rows.push([path, data ?? null]);
+    const key = path.split(' / ').at(-1) ?? '';
+    const rate = /^(attendance_rate|attendance|explicit_coverage|coverage|plan_completion_rate|progress_percent|rate)$/.test(key);
+    rows.push([path, typeof data === 'number' && rate ? formatExportNumber(displayPercentage(data)) : data ?? null]);
   }
 }
 
