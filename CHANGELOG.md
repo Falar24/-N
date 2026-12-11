@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-11 — Demonstracijska škola NK Demo
+
+- Dodane ručne skripte za determinističko generiranje i kontrolirano uklanjanje demonstracijske škole U11. Skripte provjeravaju projekt, manifest, Auth identitete i ulazne strane ključeve. Poslovni upisi idu u jednu transakciju po postupku.
+- Dodane upute za pregled bez upisa, prijavu, ponovno pokretanje i oporavak nakon odvojenih Auth i PostgreSQL koraka. [Upute](docs/demo-school.md)
+
 ## 2026-12-11 — Potvrđeni sastavi treninga
 
 - Treninzi i Prisutnost prikazuju prijedlog očekivanog sastava, nepodudarnosti s poviješću kategorije, pokrivenost i povijest potvrda. Izrada treninga otvara prijedlog. Dashboardova obveza za nepoznat sastav vodi izravno u pregled sastava.
