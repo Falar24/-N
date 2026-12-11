@@ -100,6 +100,7 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   const filters = { assignedCatIds: null, seasonId: String(manifest.seasons[0].id), dateFrom: '2026-08-01', dateTo: '2026-11-30' };
   const analytics = await repo.getAnalyticsOverview(schoolId, filters);
   const quality = analytics.details.attendance_quality;
+  assert.equal(quality.unknown, 3);
   assert.equal(quality.explicitly_expected, 1020);
   assert.equal(quality.explicitly_expected_recorded, 1017);
   assert.equal(quality.explicit_coverage, 1017 / 1020 * 100);
@@ -144,6 +145,9 @@ test('generated rows feed existing analytics, reports and Dashboard projections 
   assert.equal(dashboardCalendar(data, result.evaluationEvents).filter(item => item.date > today && ['TRAINING', 'MATCH'].includes(item.type)).length, 3);
   const report = await buildReportDocument(repo, schoolId, { ...filters, type: ReportType.ATTENDANCE, language: 'hr' });
   assert.ok(report.sections.some(section => section.rows.length >= 20));
+  const names = [...manifest.players].sort((a, b) => String(a.last_name).localeCompare(String(b.last_name), 'hr') ||
+    String(a.first_name).localeCompare(String(b.first_name), 'hr')).map(row => `${row.first_name} ${row.last_name}`);
+  assert.deepEqual(report.rows.map(row => row[0]), names);
 });
 
 test('offline dry-run has no connection and apply requires exact project and school confirmation', () => {

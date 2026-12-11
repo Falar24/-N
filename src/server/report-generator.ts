@@ -183,7 +183,7 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   add('attendanceSummary', summaryCols, [...outcomes, [attendance, summary.attendance_rate], [coverage, quality.explicit_coverage],
     [l('Očekivani zapisi', 'Expected records'), quality.explicitly_expected]], {
     chart: bars(outcomes), denominator: quality.explicitly_expected, coverage: quality.explicit_coverage, recordCount: quality.known,
-    methodology: l('Nazivnik prisutnosti čine poznati ishodi. Pokrivenost koristi evidentirana očekivanja.', 'Attendance uses known outcomes. Coverage uses recorded expectations.'),
+    methodology: l('Nazivnik prisutnosti čine poznati ishodi. Pokrivenost koristi potvrđeni ili pouzdano rekonstruirani sastav.', 'Attendance uses known outcomes. Coverage uses confirmed or reliably reconstructed rosters.'),
   });
   const disciplineNames = [l('Trening', 'Training'), l('Utakmica', 'Match'), l('Turnir', 'Tournament')];
   add('discipline', [l('Događaj', 'Event'), ...scored, l('Opravdano kašnjenje', 'Excused late'), l('Neopravdano kašnjenje', 'Unexcused late'),

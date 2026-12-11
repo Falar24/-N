@@ -13,6 +13,7 @@ export interface StatisticsSelection {
 export interface StatisticalPlayer {
   id: string;
   name: string;
+  sortName?: string;
   baseline: AbilityRatings | null;
   followUp: AbilityRatings | null;
   baselineDate: string | null;

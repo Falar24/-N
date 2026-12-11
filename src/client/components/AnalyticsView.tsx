@@ -1,3 +1,6 @@
+import { ReportHeading } from './ReportDocumentView.tsx';
+import { reportPageStyle } from '../lib/report-output.ts';
+import { defaultReportLayout } from '../../shared/reports.ts';
 import { formatMeasure } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
@@ -89,7 +92,7 @@ function PlayerTable({ rows, columns, hr, openPlayer }: { rows: Row[]; columns: 
 }
 
 export function AnalyticsView({ context }: { context?: NavigationContext } = {}) {
-  const { token, clearSession, language, t } = useAuth();
+  const { token, clearSession, language, t, school, user } = useAuth();
   const hr = language === 'hr';
   const l = (croatian: string, english: string) => hr ? croatian : english;
   const labels = {
@@ -444,13 +447,16 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   }
 
   return <div className="min-w-0 space-y-4 pb-8" data-analytics>
-    <style>{`@media print {
+    <style>{`${reportPageStyle(defaultReportLayout, 'analytics')} @media print {
+      [data-analytics] { page: analytics; color: #0b1d39; }
+      [data-analytics] :is(header, h2, h3) { break-after: avoid; }
+      [data-analytics] svg { max-width: 100%; }
       [data-analytics] thead { display: table-header-group; }
       [data-analytics] tr, [data-analytics] figure { break-inside: avoid; }
       [data-analytics] table { width: 100%; }
       [data-analytics] th, [data-analytics] td { white-space: normal; overflow-wrap: anywhere; }
     }`}</style>
-    <h2 className="flex items-center gap-2 text-xl font-bold text-slate-900 sm:text-2xl"><BarChart3 className="text-green-700" size={23} />{l('Analitika', 'Analytics')}</h2>
+    <h2 className="print:hidden flex items-center gap-2 text-xl font-bold text-slate-900 sm:text-2xl"><BarChart3 className="text-green-700" size={23} />{l('Analitika', 'Analytics')}</h2>
     {filters}
     {unavailable && <DashboardContextNotice onClear={() => {
       setCategory(''); setSeason(meta?.seasons.find((item) => item.is_current)?.id ?? ''); setPeriod('all'); setResult(undefined);
@@ -463,7 +469,19 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-800">{error}</p>}
       {loading && !invalid && <p className="text-sm text-slate-500" role="status">{t.common.loading}</p>}
       {!invalid && !loading && result && <>
-        <p className="hidden text-sm print:block">{filterRows.map((row) => row.filter((item) => item != null).join(' · ')).join(' / ')}</p>
+        <div className="report-document hidden print:block" data-analytics-print-heading>
+          <ReportHeading school={school?.name ?? ''} title={l('Analitika', 'Analytics')}
+            subtitle={view === 'statistics' ? undefined : labels[view]} logo={school?.logo} metadata={[
+              ...filterRows.map(([label, ...values]): [string, string] => [String(label), values.map(value => {
+                if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return value ?? '—';
+                return new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeZone: 'Europe/Zagreb' }).format(new Date(`${value}T12:00:00Z`));
+              }).join(' · ')]),
+              [l('Autor', 'Author'), user ? `${user.first_name} ${user.last_name}` : '—'],
+              [l('Datum izrade', 'Prepared on'), new Intl.DateTimeFormat(language, {
+                dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Zagreb',
+              }).format(new Date())],
+            ]} />
+        </div>
         {profile ? <PlayerAnalyticsProfile result={result} hr={hr} close={closeProfile} openPlayer={openPlayer} filters={filterRows} />
           : <>{view !== 'comparisons' && view !== 'statistics' && <AnalyticsExportButtons hr={hr} rows={[...filterRows, ...overviewExport(result, view)]} />}
             {content(result)}</>}

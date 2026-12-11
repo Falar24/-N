@@ -130,10 +130,10 @@ export function AnalyticsStatisticsView({ overview, hr, season, load, openPlayer
     currentMode === 'baseline' ? player.baseline?.[key] ?? null : currentMode === 'followUp' ? player.followUp?.[key] ?? null : metricValue(player, key);
   const heat = players.filter((player) => player.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => {
-      if (sort.key === 'name') return (sort.ascending ? 1 : -1) * a.name.localeCompare(b.name, hr ? 'hr' : 'en');
+      if (sort.key === 'name') return (sort.ascending ? 1 : -1) * (a.sortName ?? a.name).localeCompare(b.sortName ?? b.name, 'hr');
       const av = getScore(a, sort.key, mode);
       const bv = getScore(b, sort.key, mode);
-      return (av === null ? bv === null ? 0 : 1 : bv === null ? -1 : (sort.ascending ? 1 : -1) * (av - bv)) || a.name.localeCompare(b.name);
+      return (av === null ? bv === null ? 0 : 1 : bv === null ? -1 : (sort.ascending ? 1 : -1) * (av - bv)) || (a.sortName ?? a.name).localeCompare(b.sortName ?? b.name, 'hr');
     });
   const descriptiveAbility = abilityFields.find((item) => item === description);
   const canShowGrades = abilityFields.some((item) => item === description);

@@ -255,6 +255,10 @@ export function ReportsView({ context }: { context?: NavigationContext } = {}) {
           { id: 'standard', name: l('Standardna', 'Standard') }, { id: 'compact', name: l('Kompaktna', 'Compact') },
         ]} onChange={(id) => update({ layout: { ...layout, density: id as typeof layout.density } })} />
       </div>
+      {config.tables && layout.orientation === 'portrait' && config.sections.some(id =>
+        ['attendance', 'regular', 'tournamentMatches', 'discipline', 'scoring'].includes(id)) &&
+        <p className="text-sm">{l('Za široke tablice preporučuje se pejzažna orijentacija. U portretnom ispisu stupci se dijele u cjeline.',
+          'Landscape is recommended for wide tables. Portrait printing splits columns into groups.')}</p>}
       <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={layout.showLogo}
         onChange={(event) => update({ layout: { ...layout, showLogo: event.target.checked } })} />
         {l('Prikaži grb ako je dostupan', 'Show school crest if available')}</label>

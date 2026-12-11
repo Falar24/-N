@@ -54,8 +54,8 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
         }), quality.known),
         denominator: quality.explicitly_expected,
         coverage: quality.explicit_coverage,
-        methodology: l('Prisutnost se računa iz poznatih ishoda održanih treninga. Pokrivenost koristi izričito evidentirana očekivanja.',
-          'Attendance uses known outcomes from completed sessions. Coverage uses explicitly recorded expectations.'),
+        methodology: l('Prisutnost se računa iz poznatih ishoda održanih treninga. Pokrivenost koristi potvrđeni ili pouzdano rekonstruirani očekivani sastav.',
+          'Attendance uses known outcomes from completed sessions. Coverage uses the confirmed or reliably reconstructed expected roster.'),
       }];
       break;
     case ReportType.PERFORMANCE:
