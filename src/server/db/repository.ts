@@ -443,6 +443,7 @@ export interface AcademyRepository {
       status?: string;
     }
   ): Promise<PlayerWithDetails[]>;
+  getPlayerForParentReport?(schoolId: string, playerId: string, categories: string[]): Promise<Player | null>;
   getPlayerCategoryIdsForReport(schoolId: string, playerId: string): Promise<Set<string>>;
   getPlayerById(playerId: string): Promise<Player | null>;
   getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null>;

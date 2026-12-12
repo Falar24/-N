@@ -1,4 +1,5 @@
 import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
+import { parentContext, registerParentRoutes } from './business-parent.ts';
 import { EventResponse, registerMatchBusinessRoutes } from './business-events.ts';
 import { Router, type Request, type Response } from 'express';
 import type { QueryResultRow } from 'pg';
@@ -161,7 +162,12 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   }, 'school_profile'));
 
   router.get('/seasons', endpoint(async (db, scope) => {
-    if (!scope.school_id || scope.effective_role === 'PARENT') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+    if (!scope.school_id) throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+    if (scope.effective_role === 'PARENT') {
+      const { repo, school } = await parentContext(db, scope);
+      return { seasons: (await repo.listSeasons(school)).map(({ id, school_id, name, start_date, end_date, is_current, active }) =>
+        ({ id, school_id, name, start_date, end_date, is_current, active })) };
+    }
     return { seasons: await new PostgresRepository({ transactionClient: db }).listSeasons(scope.school_id) };
   }));
 
@@ -189,6 +195,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   registerMasterDataRoutes(router, endpoint);
   registerMatchBusinessRoutes(router, endpoint);
   registerReportingBusinessRoutes(router, endpoint);
+  registerParentRoutes(router, endpoint);
   registerTrainingBusinessRoutes(router, endpoint);
   registerEvaluationBusinessRoutes(router, endpoint);
   return router;

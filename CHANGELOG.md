@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalni roditeljski portal 0B.4.7
+
+- Migracija `0021_parent_business_scope.sql` uvodi roditeljske projekcije vezane uz aktivni kontekst i novu poveznicu te ispravlja zbirno brojanje korisnika, trenera i školskih uloga.
+- Portal, povezane zajedničke rute i roditeljski izvozi koriste dopuštena polja i ponovno provjeravaju ovlasti. Interna izvješća ostaju zaseban ugovor.
+
 ## 2026-12-12 — Lokalni Dashboard, analitika i izvješća 0B.4.6
 
 - Postojeći izračuni, pregledi i izvozi koriste autorizirane retke poslovnog konteksta. Migracija `0020_reporting_business_scope.sql` dodaje uske povijesne projekcije i zbirne brojače bez novih izravnih ovlasti na tablicama.

@@ -63,3 +63,5 @@ Lokalna podfaza 0B.4.4 obuhvaća performanse, početne i periodične evaluacije 
 Lokalna podfaza 0B.4.5 uključuje utakmice, turnire, evaluacije događaja i zbirnu evidenciju ocjena. [Aktualni inventar](docs/multi-school-business-inventory.md)
 
 Podfaza 0B.4.6 lokalno primjenjuje poslovni kontekst na Dashboard, analitiku i izvješća. Svaki izvoz ponovno provjerava ovlasti. SUPERADMIN vidi zbirni Dashboard. [Inventar ruta](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.7 veže roditeljski portal i izvoze uz aktivnu roditeljsku ulogu i poveznice u odabranoj školi. Zbirni brojači koriste globalne uloge i školska članstva. [Inventar ruta](docs/multi-school-business-inventory.md)

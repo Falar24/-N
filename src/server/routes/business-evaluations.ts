@@ -1,3 +1,4 @@
+import { parentSharedResponse } from './business-parent.ts';
 import { randomUUID } from 'node:crypto';
 import type { Request, Router } from 'express';
 import { getScoringEvent } from '../scoring.ts';
@@ -113,6 +114,7 @@ async function requireTrainingPresence(db: QueryableDb, event: string, player: s
 
 export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpoint) {
   router.get('/players/:id/evaluations', endpoint(async (db, scope, req) => {
+    if (scope.effective_role === UserRole.PARENT) return parentSharedResponse(db, scope, req, 'evaluations');
     const school = schoolFor(scope, staff);
     const id = uuid(req.params.id);
     const repo = repository(db);
@@ -122,6 +124,7 @@ export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpo
   }));
 
   router.get('/players/:id/development-plans', endpoint(async (db, scope, req) => {
+    if (scope.effective_role === UserRole.PARENT) return parentSharedResponse(db, scope, req, 'plans');
     const school = schoolFor(scope, staff);
     const id = uuid(req.params.id);
     const repo = repository(db);

@@ -415,3 +415,10 @@ Migracija 0019 ograničava poslovni runtime na aktivnu školu, ulogu i kategorij
 ### 0B.4.6 – Dashboard, analitika i izvješća
 
 Dashboard, napredni Dashboard, kalendar, obveze, analitika i oba ugovora izvješća koriste isti transakcijski kontekst i postojeće restriktivne RLS politike nad činjenicama. Migracija 0020 pruža ograničen prikaz povijesnih sudionika i zbirne brojače. GLOBAL SUPERADMIN ima globalne brojače, a administrativni kontekst ograničen je na aktivnu školu. Oba konteksta imaju samo zbirni pristup. Generiranje, potvrda ispisa, CSV i Excel ponovno vežu sesiju i ovlasti. Izvozi s revizijom ponovno grade dokument i uspoređuju reviziju. Roditeljski izvještaji ostaju blokirani. Produkcijska aktivacija i verifikacija efektivnog runtimea ostaju zasebne.
+
+
+### 0B.4.7 – roditeljski portal i izvješća
+
+Migracija 0021 koristi `school_parent_links` uz aktivni poslovni kontekst PARENT. Veze se zaključavaju za vrijeme čitanja i izvoza. Roditeljski SQL prikazi i API izlazi izlažu samo dopuštena polja vlastite povezane djece, bez izravne ovlasti roditelja nad izvornim sportskim retcima. Roditeljski izvještaj dostupan je i ovlaštenom osoblju u njegovu školskom i kategorijskom opsegu. Interna izvješća ostaju u postojećem opsegu osoblja. Revizijski izvoz ponovno autorizira kontekst i poveznicu.
+
+Globalni brojači dedupliciraju identitete i trenere. Broj po ulozi deduplicira unutar svake uloge, pa se jedna osoba može pojaviti u više uloga. Školski brojači obuhvaćaju članstva aktivne škole, a aktivne uloge traže aktivan identitet, članstvo i ulogu. Globalna uloga računa se u globalnom kontekstu. Broj registriranih zadržava datum kreiranja identiteta. Brojač trenera iz 0020 već koristi `COUNT(DISTINCT r.user_id)`; broj članova u popisu škola računa jedinstvene školske članstvene retke, uključujući neaktivna članstva.

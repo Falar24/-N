@@ -1,3 +1,6 @@
+import {
+  publicChild as publicChildProfile, publicChildPlayer, publicParentAttendance, publicParentEvaluation, publicParentMatch, publicParentPlan,
+} from './business-parent.ts';
 import { isValidProgress, parseRemarkTags } from '../evaluation-input.ts';
 import { percentage } from '../../shared/analytics-format.ts';
 import { confirmTrainingRoster, trainingRosterDetails } from '../training-roster.ts';
@@ -27,7 +30,6 @@ import {
   EvaluationRemarkCode,
   MatchStatus,
   PlayerGender,
-  type ParentChildProfile,
   PlayerPosition,
   PlayerStatus,
   ReportType,
@@ -66,18 +68,6 @@ const VALID_DEV_FOCUSES = new Set<string>(Object.values(DevelopmentFocus));
 const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus));
 const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
 const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
-
-function publicChildProfile(child: ParentChildProfile) {
-  return {
-    ...child,
-    attendance: {
-      ...child.attendance,
-      history: child.attendance.history.map(({ notes, absence_reason, ...record }) => record),
-    },
-    evaluations: child.evaluations.map(({ notes, original_scores, ...evaluation }) => evaluation),
-    matches: { ...child.matches, history: child.matches.history.map(({ notes, ...match }) => match) },
-  };
-}
 
 function scoringToday() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Zagreb', dateStyle: 'short' }).format(new Date());
@@ -1004,7 +994,7 @@ export function createApiRouter(
       if (req.auth!.user.role === UserRole.PARENT) {
         if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
         const detailed = (await repo.getPlayerDetailsById(player.id))!;
-        return res.json({ player: { ...detailed, notes: '' } });
+        return res.json({ player: { ...publicChildPlayer(detailed), notes: '' } });
       }
       if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
 
@@ -1204,7 +1194,7 @@ export function createApiRouter(
 
       return res.json({
         history: req.auth!.user.role === UserRole.PARENT
-          ? history.map(({ notes, absence_reason, ...record }) => record) : history,
+          ? history.map(publicParentAttendance) : history,
         summary: { total, present, late, absent, excused, rate, avg_training_rating },
       });
     })
@@ -1693,7 +1683,7 @@ export function createApiRouter(
       const scoped = categories ? evaluations.filter((evaluation) =>
         (!evaluation.match_id && !evaluation.tournament_id && !evaluation.training_id) || categories.has(evaluation.category_id)) : evaluations;
       return res.json({ evaluations: caller.role === UserRole.PARENT
-        ? scoped.map(({ notes, original_scores, ...evaluation }) => evaluation) : scoped });
+        ? scoped.map(publicParentEvaluation) : scoped });
 
     })
   );
@@ -1717,7 +1707,7 @@ export function createApiRouter(
       const plans = dashboardCoach(caller.role) ? await repo.listDevelopmentPlans(player.school_id, {
         assignedCatIds: await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id), playerId: player.id,
       }) : await repo.listPlayerDevelopmentPlans(player.id, player.school_id);
-      return res.json({ plans });
+      return res.json({ plans: caller.role === UserRole.PARENT ? plans.map(publicParentPlan) : plans });
     })
   );
 
@@ -2419,7 +2409,7 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
       const totalAssists = playedItems.reduce((acc, item) => acc + item.assists, 0);
 
       return res.json({
-        history: caller.role === UserRole.PARENT ? history.map(({ notes, ...match }) => match) : history,
+        history: caller.role === UserRole.PARENT ? history.map(publicParentMatch) : history,
         summary: {
           appearances: playedItems.length,
           minutes_played: totalMinutes,
@@ -2873,15 +2863,14 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
 type ReportingHandler = (req: AuthenticatedRequest, res: Response, repo: AcademyRepository, scoped?: boolean) => Promise<unknown>;
 export type ReportingRegistrar = (method: 'get' | 'post', path: string | string[], handler: ReportingHandler) => void;
 
-async function submitReportingRequest(req: AuthenticatedRequest, res: Response, repo: AcademyRepository, scoped?: boolean) {
+export async function submitReportingRequest(req: AuthenticatedRequest, res: Response, repo: AcademyRepository) {
     res.setHeader('Cache-Control', 'no-store');
     const caller = req.auth!.user;
     if (caller.role === UserRole.PARENT && req.body?.configuration?.template !== 'parent') {
       return res.status(403).json({ error: 'Parent reports are restricted to linked children' });
     }
     const config = parseReportConfiguration(req.body?.configuration);
-    if (scoped && config.template === 'parent') return res.status(403).json({ error: 'Parent reports are unavailable' });
-    if (caller.role === UserRole.SUPERADMIN && !config.schoolId?.trim()) {
+      if (caller.role === UserRole.SUPERADMIN && !config.schoolId?.trim()) {
       return res.status(400).json({ error: 'Select a school for the report' });
     }
     const target = await resolveScopedSchoolId(req, res, repo, config.schoolId);

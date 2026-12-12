@@ -2,7 +2,7 @@
 
 Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
-## Potpuno prilagođene poslovne rute (72)
+## Potpuno prilagođene poslovne rute (79)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -82,6 +82,14 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /reports/preview`
 - `GET /reports/csv`
 
+- `POST /parent/reports/generate`
+- `POST /parent/reports/generated-csv`
+- `POST /parent/reports/generated-xlsx`
+- `POST /parent/reports/validate-print`
+- `GET /parent/reports/options`
+- `GET /parent/children`
+- `GET /parent/children/:playerId`
+
 ## Djelomično prilagođene poslovne rute (0)
 
 ## Radna sesija (5)
@@ -92,22 +100,15 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (11)
+## Blokirano (4)
 
 - `POST /schools`
 - `GET /users`
 - `POST /users`
 - `PATCH /users/:id`
-- `POST /parent/reports/generate`
-- `POST /parent/reports/generated-csv`
-- `POST /parent/reports/generated-xlsx`
-- `POST /parent/reports/validate-print`
-- `GET /parent/reports/options`
-- `GET /parent/children`
-- `GET /parent/children/:playerId`
 
 
-## Inventar ugovora repozitorija (94)
+## Inventar ugovora repozitorija (95)
 
 Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Novi model koristi ograničene upite i odabrane metode repozitorija na istom transakcijskom klijentu. Ponovna uporaba ovih metoda u novom modelu traži izričitu provjeru svakog upita, pomoćnih poziva i izvoza.
 
@@ -156,6 +157,7 @@ Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Nov
 - `createCategory`
 - `updateCategory`
 - `listPlayers`
+- `getPlayerForParentReport` (namjenska SQL projekcija)
 - `getPlayerCategoryIdsForReport`
 - `getPlayerById`
 - `getPlayerDetailsById`

@@ -1,3 +1,5 @@
+import { UserRole } from '../../shared/types.ts';
+import { parentSharedResponse } from './business-parent.ts';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
 import type { QueryableDb } from '../db/postgres.ts';
@@ -203,6 +205,7 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
   }));
 
   router.get('/players/:id', endpoint(async (db, scope, req) => {
+    if (scope.effective_role === UserRole.PARENT) return parentSharedResponse(db, scope, req, 'player');
     schoolFor(scope, playerReaders);
     const player = await repository(db).getPlayerDetailsById(uuid(req.params.id));
     if (!player) throw new WorkSessionError(404, 'PLAYER_NOT_FOUND');

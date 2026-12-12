@@ -1,3 +1,4 @@
+import { parentSharedResponse } from './business-parent.ts';
 import { randomUUID } from 'node:crypto';
 import type { Request, Router } from 'express';
 import { percentage } from '../../shared/analytics-format.ts';
@@ -233,6 +234,7 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
   }, 'training_attendance'));
 
   router.get('/players/:id/attendance', endpoint(async (db, scope, req) => {
+    if (scope.effective_role === UserRole.PARENT) return parentSharedResponse(db, scope, req, 'attendance');
     const schoolId = schoolFor(scope, staff);
     const id = uuid(req.params.id);
     const season = optional(req.query.seasonId, uuid, 'INVALID_SEASON_ID');

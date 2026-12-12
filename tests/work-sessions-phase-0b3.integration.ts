@@ -256,7 +256,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -319,7 +319,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   error(await coachGet('/categories/' + categoryAssistant), 404, 'CATEGORY_NOT_FOUND');
   error(await coachGet('/categories/' + categoryOther), 404, 'CATEGORY_NOT_FOUND');
   error(await coachGet('/seasons?schoolId=' + schoolB), 403, 'CONTEXT_NOT_AVAILABLE');
-  error(await coachGet('/parent/reports/options'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await coachGet('/parent/reports/options'), 403, 'CONTEXT_NOT_AVAILABLE');
   assert.equal((await coachGet('/players')).status, 200);
   error(await inContext('/schools/current', global.token, global.sessionId, coachContext.contextVersion,
     'GET', undefined, unsafeBusiness), 503, 'BUSINESS_RUNTIME_UNSAFE');
@@ -1020,7 +1020,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal(deniedReport.status, 403);
   const parentTemplate = await historicalApi('/reports/generate', 'POST',
     { configuration: { ...configuration, template: 'parent', playerId, sections: ['profile'] } });
-  assert.equal(parentTemplate.status, 403);
+  assert.equal(parentTemplate.status, 200);
   const generated = await historicalApi('/reports/generate', 'POST', { configuration });
   assert.equal(generated.status, 200, JSON.stringify(generated.body));
   const reportRevision = generated.body.document.revision;
@@ -1110,6 +1110,124 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   `);
   assert.equal(evaluationAudit.rows.filter((row) => row.outcome === 'success').length, 7);
   assert.ok(evaluationAudit.rows.some((row) => row.action === 'periodic_evaluation_create' && row.outcome === 'denied'));
+
+  const globalDashboard = () => inContext('/dashboard/advanced', platformLogin.token, platformLogin.sessionId, platformContext.contextVersion);
+  const countsBefore = (await globalDashboard()).body.global;
+  const secondChild = referencePlayer;
+  const otherChild = id(241);
+  await pool.query(`INSERT INTO public.players(id,school_id,category_id,first_name,last_name,date_of_birth,gender,position,dominant_foot,joined_date,status)
+    VALUES($1,$2,$3,'Second school','Child','2015-04-04','M','MF','both','2026-09-10','active')`, [otherChild, schoolB, categoryOther]);
+  await pool.query("INSERT INTO public.school_memberships(school_id,user_id,status) VALUES($1,$2,'active')", [schoolB, userId('single')]);
+  await pool.query(`INSERT INTO public.school_membership_roles(school_id,user_id,role)
+    VALUES($1,$3,'HEAD_COACH'),($1,$3,'ASSISTANT_COACH'),($2,$3,'PARENT'),($2,$3,'HEAD_COACH')`, [schoolA, schoolB, userId('single')]);
+  await pool.query(`INSERT INTO public.school_coach_assignments(school_id,category_id,user_id,assignment_role)
+    VALUES($1,$2,$3,'HEAD_COACH')`, [schoolA, categoryId, userId('single')]);
+  await pool.query(`INSERT INTO public.school_parent_links(school_id,parent_user_id,player_id)
+    VALUES($1,$3,$4),($1,$3,$5),($2,$3,$6)`, [schoolA, schoolB, userId('single'), playerId, secondChild, otherChild]);
+  await pool.query('INSERT INTO public.parent_player_links(school_id,parent_user_id,player_id) VALUES($1,$2,$3),($1,$2,$4)',
+    [schoolA, userId('single'), playerId, alternateId]);
+  const countsAfter = (await globalDashboard()).body.global;
+  assert.equal(Number(countsAfter.users.active), Number(countsBefore.users.active));
+  assert.equal(countsAfter.activeCoaches, countsBefore.activeCoaches + 1);
+  assert.equal(Number(countsAfter.users.byRole.HEAD_COACH), Number(countsBefore.users.byRole.HEAD_COACH) + 1);
+  assert.equal(Number(countsAfter.users.byRole.ASSISTANT_COACH), Number(countsBefore.users.byRole.ASSISTANT_COACH) + 1);
+  const schoolBSystemLogin = (await login('global')).body;
+  const schoolBSystem = (await select(schoolBSystemLogin.token, schoolBSystemLogin.contextVersion,
+    { kind: 'school_administration', schoolId: schoolB, reason: 'SCHOOL_SETTINGS' })).body;
+  const schoolBCounts = await inContext('/dashboard/advanced', schoolBSystemLogin.token, schoolBSystemLogin.sessionId, schoolBSystem.contextVersion);
+  assert.equal(schoolBCounts.status, 200);
+  assert.equal(Number(schoolBCounts.body.global.users.active), 2);
+  assert.equal(Number(schoolBCounts.body.global.users.byRole.PARENT), 1);
+
+  await pool.query("UPDATE public.players SET notes='PRIVATE_PLAYER_NOTE' WHERE id=$1", [playerId]);
+  await pool.query("UPDATE public.player_category_history SET notes='PRIVATE_HISTORY_NOTE' WHERE player_id=$1", [playerId]);
+  await pool.query("UPDATE public.attendance_records SET notes='PRIVATE_ATTENDANCE_NOTE' WHERE player_id=$1", [playerId]);
+  await pool.query("UPDATE public.player_evaluations SET notes='PRIVATE_EVALUATION_NOTE' WHERE player_id=$1", [playerId]);
+  await pool.query("UPDATE public.event_discipline SET reason='PRIVATE_REASON' WHERE player_id=$1", [playerId]);
+  await pool.query('SELECT public.advance_work_session_credentials($1,false)', [userId('single')]);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const family = (await login('single')).body;
+  const familyA = await switchTo(family.token, family.contextVersion, schoolA, 'PARENT');
+  assert.equal(familyA.status, 200, JSON.stringify(familyA.body));
+  const familyApi = (route: string, method = 'GET', body?: object, version = familyA.body.contextVersion) =>
+    inContext(route, family.token, family.sessionId, version, method, body);
+  const childrenA = await familyApi('/parent/children');
+  assert.equal(childrenA.status, 200, JSON.stringify(childrenA.body));
+  assert.deepEqual(childrenA.body.children.map((child: { player: { id: string } }) => child.player.id).sort(), [playerId, secondChild].sort());
+  assert.doesNotMatch(JSON.stringify(childrenA.body), /PRIVATE_|absence_reason|original_scores|evaluator_user_id/);
+  const directParent = await runtime.connect();
+  try {
+    await directParent.query('BEGIN');
+    const familyProof = proofs.get(family.token)!;
+    await directParent.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,false)',
+      [authId('single'), familyProof.session, family.sessionId, familyA.body.contextVersion, familyProof.authenticatedAt, now() + 120]);
+    assert.deepEqual((await directParent.query('SELECT id FROM public.players WHERE id=$1', [playerId])).rows, []);
+    assert.deepEqual((await directParent.query('SELECT id FROM academy_parent.players ORDER BY id')).rows
+      .map((row) => row.id), [playerId, secondChild].sort());
+    assert.deepEqual((await directParent.query('SELECT DISTINCT reason FROM academy_parent.event_discipline')).rows, [{ reason: '' }]);
+    await assert.rejects(directParent.query('SELECT * FROM public.school_parent_links'), { code: '42501' });
+  } finally {
+    await directParent.query('ROLLBACK');
+    directParent.release();
+  }
+  const parentDashboard = await familyApi('/dashboard');
+  assert.equal(parentDashboard.body.linked_children_count, 2);
+  const child = await familyApi('/parent/children/' + playerId);
+  assert.equal(child.status, 200, JSON.stringify(child.body));
+  error(await familyApi('/parent/children/' + alternateId), 403, 'CHILD_NOT_AVAILABLE');
+  error(await familyApi('/parent/children/' + otherChild), 403, 'CHILD_NOT_AVAILABLE');
+  for (const suffix of ['', '/attendance', '/evaluations', '/development-plans', '/matches', '/scoring']) {
+    const shared = await familyApi('/players/' + playerId + suffix);
+    assert.equal(shared.status, 200, JSON.stringify({ suffix, body: shared.body }));
+    assert.doesNotMatch(JSON.stringify(shared.body), /PRIVATE_|absence_reason|original_scores|evaluator_user_id|late_minutes/);
+    error(await familyApi('/players/' + alternateId + suffix), 403, 'CHILD_NOT_AVAILABLE');
+  }
+  error(await familyApi('/analytics'), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await familyApi('/dashboard/advanced'), 403, 'CONTEXT_NOT_AVAILABLE');
+  const options = await familyApi('/parent/reports/options?playerId=' + playerId);
+  assert.equal(options.status, 200, JSON.stringify(options.body));
+  assert.equal(options.body.selected, playerId);
+  const parentConfig = { template: 'parent', playerId, language: 'hr', periods: [{ kind: 'all' }],
+    tables: true, charts: true, title: '', conclusion: '', recommendations: '',
+    sections: ['profile', 'attendanceSummary', 'scoring', 'parentDiscipline', 'abilities', 'progress', 'parentMatches'] };
+  const familyReport = await familyApi('/parent/reports/generate', 'POST', { configuration: parentConfig });
+  assert.equal(familyReport.status, 200, JSON.stringify(familyReport.body));
+  assert.doesNotMatch(JSON.stringify(familyReport.body), /PRIVATE_|Second school|absence_reason|late_minutes/);
+  const exportFamily = (suffix: string, version = familyA.body.contextVersion) => fetch(business + '/api/parent/reports/' + suffix, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + family.token, 'Content-Type': 'application/json',
+      'X-Work-Session-Protocol': '1', 'X-Work-Session-Id': family.sessionId, 'X-Context-Version': version },
+    body: JSON.stringify({ configuration: parentConfig, revision: familyReport.body.document.revision }),
+  });
+  assert.equal((await exportFamily('validate-print')).status, 204);
+  const parentCsv = await exportFamily('generated-csv');
+  assert.equal(parentCsv.status, 200);
+  assert.doesNotMatch(await parentCsv.text(), /PRIVATE_|Second school/);
+  const parentExcel = await exportFamily('generated-xlsx');
+  assert.equal(parentExcel.status, 200);
+  assert.equal(Buffer.from(await parentExcel.arrayBuffer()).subarray(0, 2).toString(), 'PK');
+  const staffParentReport = await semesterApi('/reports/generate', 'POST',
+    { configuration: { ...parentConfig, title: 'Family summary' } });
+  assert.equal(staffParentReport.status, 200, JSON.stringify(staffParentReport.body));
+  assert.equal(staffParentReport.body.document.title, 'Family summary');
+  assert.doesNotMatch(JSON.stringify(staffParentReport.body), /PRIVATE_/);
+  error(await familyApi('/reports/generate', 'POST', { configuration: parentConfig }), 403, 'CONTEXT_NOT_AVAILABLE');
+
+  const familyB = await switchTo(family.token, familyA.body.contextVersion, schoolB, 'PARENT');
+  assert.equal(familyB.status, 200);
+  const childrenB = await familyApi('/parent/children', 'GET', undefined, familyB.body.contextVersion);
+  assert.deepEqual(childrenB.body.children.map((item: { player: { id: string } }) => item.player.id), [otherChild]);
+  assert.equal((await exportFamily('validate-print')).status, 409);
+  assert.equal((await exportFamily('generated-xlsx', familyB.body.contextVersion)).status, 403);
+  const familyCoach = await switchTo(family.token, familyB.body.contextVersion, schoolA, 'HEAD_COACH');
+  assert.equal(familyCoach.status, 200);
+  error(await familyApi('/parent/children', 'GET', undefined, familyCoach.body.contextVersion), 403, 'CONTEXT_NOT_AVAILABLE');
+  const parentAgain = await switchTo(family.token, familyCoach.body.contextVersion, schoolA, 'PARENT');
+  assert.equal(parentAgain.status, 200);
+  await pool.query('DELETE FROM public.school_parent_links WHERE school_id=$1 AND parent_user_id=$2 AND player_id=$3',
+    [schoolA, userId('single'), playerId]);
+  assert.equal((await exportFamily('generated-csv', parentAgain.body.contextVersion)).status, 403);
+  error(await familyApi('/parent/children/' + playerId, 'GET', undefined, parentAgain.body.contextVersion), 403, 'CHILD_NOT_AVAILABLE');
+
 
   // Ensure the same physical connection cannot reuse a committed scope.
   const reused = await runtime.connect();

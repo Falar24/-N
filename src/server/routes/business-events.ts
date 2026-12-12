@@ -1,3 +1,4 @@
+import { parentSharedResponse } from './business-parent.ts';
 import type { Response, Router } from 'express';
 import { UserRole } from '../../shared/types.ts';
 import { eventStaffWrite, registerEventHandlers, type EventRegistrar } from './api.ts';
@@ -17,6 +18,10 @@ export function registerMatchBusinessRoutes(router: Router, endpoint: Endpoint) 
   const register: EventRegistrar = (method, path, handler) => {
     const scoring = path.startsWith('/scoring/events');
     const run = endpoint(async (db, scope, req) => {
+      if (scope.effective_role === UserRole.PARENT && method === 'get') {
+        if (path === '/players/:id/matches') return parentSharedResponse(db, scope, req, 'matches');
+        if (path === '/players/:id/scoring') return parentSharedResponse(db, scope, req, 'scoring');
+      }
       schoolFor(scope, method === 'get' || eventStaffWrite(path) ? staff : managers);
       const operator = await actor(db, scope);
       if (scoring && req.params.type !== 'match' && req.params.type !== 'tournament') {
