@@ -103,4 +103,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] Prije produkcijske migracije razriješiti preostale razlike sheme, uspostaviti pouzdanu početnu evidenciju i provjeriti očuvanje NK Demo.
 - [ ] U 0B.4 potvrditi efektivnu aplikacijsku ulogu i autentificirani Data API te otkloniti preširoke zadane privilegije. Prije aktivacije potvrditi i održivu vanjsku Auth dostavu.
 - [x] Lokalno izvesti odobrenu fazu 0B.2. Aditivna struktura, transakcijski prijenos i sintetičke PostgreSQL 17 provjere.
-- [ ] Nakon zasebnog odobrenja započeti 0B.3. Prije aktivacije dovršiti završno usklađivanje, transakcijsku zaštitu administratora i provjeru kompatibilnosti NK Demo.
+- [x] Lokalno izvesti 0B.3. Globalni Auth identitet, verzionirani kontekst, opoziv i audit. Zadržati isključenu produkcijsku aktivaciju.
+- [ ] Nakon zasebnog odobrenja započeti lokalnu 0B.4. Prije aktivacije dovršiti usklađivanje, autorizaciju poslovnih modula, zaštitu administratora i provjeru kompatibilnosti NK Demo.

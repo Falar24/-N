@@ -1,19 +1,39 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { createDefaultRepository } from './db/index.ts';
+import { createDefaultRepository, isProductionEnvironment } from './db/index.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
 import { createApiRouter } from './routes/api.ts';
+import { getPgPool, type PgConnectionLike } from './db/postgres.ts';
+import { createWorkSessionRouter } from './routes/work-session-api.ts';
+import { WorkSessions } from './security/work-sessions.ts';
 import { createSupabaseAuthProviderFromEnv, type SupabaseAuthProvider } from './security/supabase-auth.ts';
 
 export interface CreateAppOptions {
   supabaseAuth?: SupabaseAuthProvider;
+  workSessionPool?: PgConnectionLike;
+}
+
+function isLocalService(value?: string) {
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value ?? '').hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function createApp(
   customRepo?: AcademyRepository,
   options?: CreateAppOptions
 ) {
+  const workSessionsEnabled = process.env.ENABLE_LOCAL_WORK_SESSIONS === 'true';
+  if (workSessionsEnabled && (
+    isProductionEnvironment() ||
+    (!options?.workSessionPool && !isLocalService(process.env.DATABASE_URL)) ||
+    (!options?.supabaseAuth && !isLocalService(process.env.SUPABASE_URL))
+  )) {
+    throw new Error('0B.3 work sessions require local services outside production');
+  }
   const repo: AcademyRepository = customRepo ?? createDefaultRepository();
   const supabaseAuth = options?.supabaseAuth ?? createSupabaseAuthProviderFromEnv();
 
@@ -21,6 +41,10 @@ export function createApp(
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(['/api/auth', '/api/me'], (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   app.use(
     helmet({
       frameguard: false,
@@ -52,7 +76,7 @@ export function createApp(
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Work-Session-Protocol');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
       }
       if (req.method === 'OPTIONS') {
@@ -94,7 +118,16 @@ export function createApp(
     }
   });
 
-  app.use('/api', createApiRouter(repo, supabaseAuth));
+  if (workSessionsEnabled) {
+    if (!supabaseAuth.isEnabled()) throw new Error('0B.3 work sessions require a Supabase Auth provider');
+    app.use('/api', (_req, res, next) => {
+      res.set('Cache-Control', 'no-store');
+      next();
+    });
+    app.use('/api', createWorkSessionRouter(new WorkSessions(options?.workSessionPool ?? getPgPool()), supabaseAuth));
+  } else {
+    app.use('/api', createApiRouter(repo, supabaseAuth));
+  }
 
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (err instanceof RepositoryError) {

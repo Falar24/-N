@@ -131,6 +131,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0010_training_roster_confirmation.sql',
     '0011_multi_school_structure.sql',
     '0012_multi_school_backfill.sql',
+    '0013_work_session_security.sql',
   ]);
 
   const secondRun = await runMigrations(pool);

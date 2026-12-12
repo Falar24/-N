@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalna autentifikacija i radni kontekst
+
+- Dodani su 0013 i lokalni, zadano isključeni model radnih sesija s provjerenim Auth identitetom, verzioniranim kontekstom, opozivom i auditom.
+- Dodane su PostgreSQL 17 integracijske provjere uz simulirani Supabase Auth. Poslovne rute ostaju nedostupne u 0B.3 modelu.
+
 ## 2026-12-12 — Lokalna struktura višestrukih škola i uloga
 
 - Dodane su migracije 0011 i 0012 s pripremnim tablicama, restriktivnim ovlastima i transakcijskim prijenosom. Naslijeđeni model ostaje aktivan.

@@ -1,0 +1,94 @@
+import { Router, type Request, type Response } from 'express';
+import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
+import {
+  administrationReasons, schoolRoles, uuidPattern, WorkSessionError, WorkSessions,
+  type ContextSelection, type WorkSessionAction,
+} from '../security/work-sessions.ts';
+
+function version(value: unknown): string {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,18})$/.test(value) || BigInt(value) > 9223372036854775807n) {
+    throw new WorkSessionError(400, 'INVALID_CONTEXT_VERSION');
+  }
+  return value;
+}
+
+function readSelection(body: Record<string, unknown> | undefined): ContextSelection {
+  if (body?.kind === 'system') return { kind: 'system' };
+  const schoolId = body?.schoolId;
+  if (typeof schoolId === 'string' && uuidPattern.test(schoolId)) {
+    if (body?.kind === 'school' && schoolRoles.some((role) => role === body.role)) {
+      return { kind: 'school', schoolId: schoolId.toLowerCase(), role: body.role as typeof schoolRoles[number] };
+    }
+    const reason = administrationReasons.find((allowed) => allowed === body?.reason);
+    if (body?.kind === 'school_administration' && reason) {
+      return { kind: 'school_administration', schoolId: schoolId.toLowerCase(), reason };
+    }
+  }
+  throw new WorkSessionError(400, 'INVALID_CONTEXT_SELECTION');
+}
+
+export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider) {
+  const router = Router();
+  const endpoint = (action: WorkSessionAction) => async (req: Request, res: Response) => {
+    let handedToService = false;
+    let verifiedAuthUserId: string | undefined;
+    try {
+      if (req.get('X-Work-Session-Protocol') !== '1') {
+        throw new WorkSessionError(426, 'WORK_SESSION_PROTOCOL_REQUIRED');
+      }
+
+      if (action === 'login') {
+        const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!email || !password) throw new WorkSessionError(400, 'CREDENTIALS_REQUIRED');
+        const signIn = await auth.signInWithPassword(email, password);
+        const verified = signIn ? await auth.verifyAccessToken(signIn.accessToken) : null;
+        if (!signIn || !verified || signIn.authUserId !== verified.authUserId) {
+          throw new WorkSessionError(401, 'INVALID_CREDENTIALS');
+        }
+        handedToService = true;
+        const result = await sessions.operate(verified, { action });
+        return res.json({ ...result, token: signIn.accessToken, refreshToken: signIn.refreshToken });
+      }
+
+      const token = req.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+      const verified = token ? await auth.verifyAccessToken(token) : null;
+      if (!verified) throw new WorkSessionError(401, 'INVALID_ACCESS_TOKEN');
+      verifiedAuthUserId = verified.authUserId;
+
+      if (action === 'select_context') {
+        const operation = { action, expectedVersion: version(req.body?.expectedVersion), selection: readSelection(req.body) };
+        handedToService = true;
+        return res.json(await sessions.operate(verified, operation));
+      }
+      if (action === 'logout') {
+        const expectedVersion = version(req.body?.expectedVersion);
+        handedToService = true;
+        return res.json(await sessions.operate(verified, { action, expectedVersion }));
+      }
+      handedToService = true;
+      return res.json(await sessions.operate(verified, { action }));
+    } catch (error) {
+      if (error instanceof WorkSessionError) {
+        if (!handedToService) {
+          try {
+            await sessions.auditDenied(action, error.code, verifiedAuthUserId);
+          } catch {
+            return res.status(500).json({ error: 'SECURITY_AUDIT_UNAVAILABLE' });
+          }
+        }
+        return res.status(error.status).json({ error: error.code });
+      }
+      return res.status(500).json({ error: 'WORK_SESSION_UNAVAILABLE' });
+    }
+  };
+
+  router.post('/auth/login', endpoint('login'));
+  router.get('/auth/me', endpoint('inspect'));
+  router.post('/auth/logout', endpoint('logout'));
+  router.get('/me/contexts', endpoint('contexts'));
+  router.put('/me/context', endpoint('select_context'));
+  // No legacy authorization path is reachable while the new model is selected.
+  router.use((_req, res) => res.status(403).json({ error: 'WORK_CONTEXT_MODULE_UNAVAILABLE' }));
+  return router;
+}

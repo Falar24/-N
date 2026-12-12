@@ -6,6 +6,7 @@ export interface VerifiedSupabaseToken {
   authUserId: string;
   email: string | null;
   tokenJti: string;
+  workSession?: { id: string; passwordAuthenticatedAt: number; expiresAt: number };
 }
 
 export interface CreateSupabaseUserParams {
@@ -28,6 +29,13 @@ export interface UpdateSupabaseUserParams {
   active?: boolean;
 }
 
+interface SupabasePasswordSignIn {
+  accessToken: string;
+  refreshToken?: string;
+  authUserId: string;
+  email: string | null;
+}
+
 export interface SupabaseAuthProvider {
   isEnabled(): boolean;
   canProvisionUsers(): boolean;
@@ -35,7 +43,7 @@ export interface SupabaseAuthProvider {
   signInWithPassword(
     email: string,
     password: string
-  ): Promise<{ accessToken: string; authUserId: string; email: string | null } | null>;
+  ): Promise<SupabasePasswordSignIn | null>;
   createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }>;
   updateAuthUser(authUserId: string, params: UpdateSupabaseUserParams): Promise<void>;
   deleteAuthUser(authUserId: string): Promise<void>;
@@ -60,6 +68,34 @@ function extractJwtRevocationId(token: string): string {
     // Fall back to deterministic token digest
   }
   return `sb-tok:${crypto.createHash('sha256').update(token).digest('hex')}`;
+}
+
+// Called only after Supabase has verified this exact token and returned its user.
+function verifiedWorkSession(token: string, authUserId: string): VerifiedSupabaseToken['workSession'] {
+  const segments = token.split('.');
+  if (segments.length !== 3 || !segments[1]) return;
+  try {
+    const claims = JSON.parse(Buffer.from(segments[1], 'base64url').toString('utf8'));
+    if (claims.sub !== authUserId || claims.role !== 'authenticated' ||
+      typeof claims.session_id !== 'string' ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(claims.session_id) ||
+      !Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+      claims.exp <= Math.floor(Date.now() / 1000) || !Array.isArray(claims.amr)) return;
+
+    const passwordTimes = claims.amr
+      .filter((entry: { method?: string; timestamp?: number } | null) =>
+        entry?.method === 'password' && typeof entry.timestamp === 'number' &&
+        Number.isSafeInteger(entry.timestamp) && entry.timestamp > 0 && entry.timestamp <= claims.iat)
+      .map((entry: { timestamp: number }) => entry.timestamp);
+    if (!passwordTimes.length) return;
+    return {
+      id: claims.session_id,
+      passwordAuthenticatedAt: Math.min(...passwordTimes),
+      expiresAt: claims.exp,
+    };
+  } catch {
+    return;
+  }
 }
 
 export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
@@ -124,6 +160,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
         authUserId: data.user.id,
         email: data.user.email ? data.user.email.trim().toLowerCase() : null,
         tokenJti: extractJwtRevocationId(token),
+        workSession: verifiedWorkSession(token, data.user.id),
       };
     } catch {
       return null;
@@ -133,7 +170,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   public async signInWithPassword(
     email: string,
     password: string
-  ): Promise<{ accessToken: string; authUserId: string; email: string | null } | null> {
+  ): Promise<SupabasePasswordSignIn | null> {
     if (!this.isEnabled()) return null;
     // Create a short-lived stateless client per password sign-in so auth state never leaks across requests
     const key = this.anonKey || this.serviceRoleKey;
@@ -153,6 +190,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     }
     return {
       accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token,
       authUserId: data.user.id,
       email: data.user.email ? data.user.email.trim().toLowerCase() : null,
     };

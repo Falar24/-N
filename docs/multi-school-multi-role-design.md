@@ -278,3 +278,35 @@ Za odobreni kompatibilni postupak koristiti **dodatak uz postojeći manifest s o
 ### Lokalna provjera
 
 `bash tests/multi-school-phase-0b2.sh` pokreće izolirani PostgreSQL 17.12 bez mreže i trajnog volumena. Isti se test provodi nad aktivnim i povijesnim nizom s arhiviranom 0005. Sintetički NK Demo generira se samo za jednokratnu bazu testa. Provjere uspoređuju snimke svih postojećih javnih tablica prije i nakon prijenosa, uključujući korisničke identifikatore, sportske podatke i sintetički objekt NK MARSA. Dodatno se provjeravaju ponavljanje i konkurentni prijenos, rollback pri namjernom odstupanju i odbijanje veza preko škole, izravne privilegije, RLS i utrka za isti otvoreni poziv.
+
+## Implementirana lokalna faza 0B.3
+
+Novi model odabire se serverski kroz `ENABLE_LOCAL_WORK_SESSIONS=true`. Zadana vrijednost je isključeno. App startup odbija uključivanje u produkciji i na Vercelu te zahtijeva lokalni PostgreSQL i lokalni Supabase Auth, odnosno izolirane testne adaptere. Stari router ostaje jedini put kada je postavka isključena. Kada je uključena, montira se samo router radnih sesija. Naslijeđeni poslovni endpointi tada vraćaju `403 WORK_CONTEXT_MODULE_UNAVAILABLE`. Time se odgađaju sportske i administrativne poslovne operacije te sprječava dodjela legacy ovlasti.
+
+### Identitet, protokol i radna sesija
+
+`POST /api/auth/login` provodi prijavu kroz Supabase Auth i provjerava dobiveni token kroz `auth.getUser(token)`. Za radnu sesiju zahtijeva valjani `sub`, ulogu Auth tokena `authenticated`, stabilni UUID `session_id`, istek i dokaz autentifikacije lozinkom iz provjerenog `amr`. Aplikacijski račun traži se isključivo preko `auth_user_id` i mora biti globalno aktivan. Pristupni i refresh token vraćaju se autentificiranom klijentu samo kao dio prijave uz `Cache-Control: no-store`. Tokeni se ne spremaju u radnu ili auditnu tablicu. Klijentska pohrana i UX pripadaju kasnijoj fazi. Postojeći login izvan novog modela ostaje kompatibilan.
+
+Server otvara radnu sesiju samo nakon prijave lozinkom na novom endpointu. Stari bearer i token obnovljen iz nepoznate Auth sesije dobivaju `LOGIN_REQUIRED`. Različite Auth sesije daju neovisne radne sesije, a obnovljeni token iste Auth sesije dijeli radni kontekst. Sesija ima lokalni tvrdi rok od 12 sati od otvaranja. Kod isteka ili opoziva prethodni `session_id` ostaje zapreka ponovnom otvaranju. Prije uvođenja čišćenja tih redaka treba dokazati da stari Auth tokeni i sesije više ne mogu biti prihvaćeni.
+
+Stanje odgovora veže globalnog korisnika, radnu sesiju, verziju i tip autoriziranog konteksta. Verzije se prenose kao decimalni stringovi. Poslužitelj automatski odabire jedini dostupni kontekst pri otvaranju. Više opcija zahtijeva izbor, a korisnik bez konteksta ima samo identitetske rute. Pozivnice i oporavak još nisu dostupne operacije. Svaku školsku opciju određuju aktivna škola, članstvo i točno jedna uloga. Odvojene ovlasti ostaju odvojene čak i kad isti račun ima sistemsku ovlast. Ulazak u administrativni kontekst zahtijeva kontrolirani razlog `MEMBERSHIP_ADMINISTRATION`, `SCHOOL_SETTINGS` ili `ADMINISTRATIVE_REVIEW`. Administrativni kontekst ne otvara pojedinačne sportske podatke.
+
+| Ruta | Ugovor u novom modelu |
+| --- | --- |
+| `POST /api/auth/login` | E-mail i lozinka kroz Supabase Auth. Otvara jednu radnu sesiju za potvrđeni Auth session ID. |
+| `GET /api/auth/me` | Vlastiti profil, sesija, kontekst i verzija. Provjerava opoziv i ponovno procjenjuje odabranu ulogu. |
+| `GET /api/me/contexts` | Vraća trenutno dostupne školske opcije, zasebnu sistemsku opciju i dopuštene škole za administrativni kontekst. Vraća i novu verziju ako je prije odabrani kontekst ukinut. |
+| `PUT /api/me/context` | `expectedVersion` i `kind` te, prema vrsti, `schoolId`, `role` ili `reason`. Cilj se provjerava u zaključanoj transakciji. Zastarjela verzija dobiva 409. |
+| `POST /api/auth/logout` | `expectedVersion`. Opoziva samo radnu sesiju koja pripada potvrđenom Auth session ID-u. |
+
+Sve nove rute traže `X-Work-Session-Protocol: 1` i vraćaju `no-store`. Klijent koristi `GET /api/auth/me` za ponovnu sinkronizaciju nakon 409. Promjena konteksta zaključava korisnika, sesiju i relevantne retke škole, članstva i uloge, pa dvije konkurentne promjene iste verzije mogu imati samo jedan uspjeh. Ukidanje članstva, škole ili uloge najkasnije pri sljedećem čitanju uklanja postojeći kontekst i povećava verziju. Za odjavu je dovoljan aktualni identitet radne sesije i verzija. Nema globalne odjave kroz Supabase u ovoj ruti.
+
+### Vjerodajnice, audit i uvjeti daljnjeg rada
+
+[0013](../supabase/migrations/0013_work_session_security.sql) dodaje `user_auth_security`, `work_session_security_events` i ograničene mehanizme opoziva uz postojeće `work_sessions`. Privatna funkcija `advance_work_session_credentials` povećava `credential_version`, postavlja vremensku granicu svježe autentifikacije i opoziva radne sesije pod istim zaključavanjem korisnika. Pri globalnoj deaktivaciji, promjeni Auth veze ili promjeni legacy sažetka lozinke uski okidač provodi isti postupak. Novi korisnik pod obvezom promjene lozinke ima identitetski kontekst, bez izbora škole. Za budući vanjski reset treba prvo postaviti obvezu i opozvati aplikacijske sesije. Nakon potvrđene promjene kroz Auth treba dovršiti postupak i zahtijevati svježu prijavu. Budući tijek mora definirati siguran oporavak nakon prekida između baze i Autha.
+
+Opoziv vrijedi za aplikaciju. Ponašanje stvarnog Supabase refresh/odjave, dostupnost stabilnog `session_id` i kontinuitet `amr` kod obnove još treba dokazati u odobrenom okruženju. Supabase token može ostati kriptografski valjan. Akcije uspjeha i promjene konteksta upisuju se unutar njihove transakcije. Relevantna odbijanja upisuju se izvan transakcije koja se povukla, uz stabilan kod i dostupne provjerene identifikatore. Razlozi ulaska u školsku administraciju biraju se iz fiksnog skupa radi zaštite od slučajnog zapisa tajni ili osobnih podataka.
+
+Prije produkcijske primjene ostaju završna sinkronizacija članstava, migracijska evidencija i kompatibilnost manifesta NK Demo. Faza 0B.4 zasebno treba prebaciti autorizaciju poslovnih modula na provjerenu sesiju i kontekst, provjeriti verziju unutar mutacije i dovršiti zaštitu posljednjeg administratora. Produkcijski PostgreSQL runtime, TLS, grantovi, Data API, dostava e-pošte i stvarni Auth ostaju van lokalne potvrde.
+
+Lokalni integracijski test `bash tests/work-sessions-phase-0b3.sh` koristi stvarni izolirani PostgreSQL 17.12 te HTTP simulaciju Supabase Autha koja provjerava potpis i istek sintetičkih tokena. Provjerava obje verzije routera, identitete i globalnu deaktivaciju, jedno ili više članstava i uloga, prazni kontekst, zasebne uređaje, dijeljenje iste sesije, konkurentni odabir, audit, obveznu promjenu lozinke i opoziv. Nema stvarnih Auth računa ili produkcijskih podataka.
