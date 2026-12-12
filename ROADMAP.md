@@ -104,4 +104,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] U 0B.4 potvrditi efektivnu aplikacijsku ulogu i autentificirani Data API te otkloniti preširoke zadane privilegije. Prije aktivacije potvrditi i održivu vanjsku Auth dostavu.
 - [x] Lokalno izvesti odobrenu fazu 0B.2. Aditivna struktura, transakcijski prijenos i sintetičke PostgreSQL 17 provjere.
 - [x] Lokalno izvesti 0B.3. Globalni Auth identitet, verzionirani kontekst, opoziv i audit. Zadržati isključenu produkcijsku aktivaciju.
-- [ ] Nakon zasebnog odobrenja započeti lokalnu 0B.4. Prije aktivacije dovršiti usklađivanje, autorizaciju poslovnih modula, zaštitu administratora i provjeru kompatibilnosti NK Demo.
+- [x] Lokalni pilot 0B.4 za profil škole, sezone i kategorije te provjere PostgreSQL runtimea i zaštite administratora.
+- [ ] Dovršiti 0B.4 za sve ostale poslovne module, povijesne podatke, skupne mutacije i izvoze. Razriješiti legacy RLS, Data API, završno usklađivanje i NK Demo prije aktivacije.

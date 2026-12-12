@@ -55,7 +55,7 @@ function authUser(person: Person) {
   return { id: authId(person), aud: 'authenticated', role: 'authenticated', email: email(person) };
 }
 
-test('0B.3 HTTP and transactional security on PostgreSQL 17 with simulated Supabase Auth', async (t) => {
+test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_HISTORY ?? '0B.3'}; simulated Auth)`, async (t) => {
   const database = process.env.LOCAL_WORK_SESSION_TEST_URL ?? '';
   assert.match(database, /^postgresql:\/\/postgres@127\.0\.0\.1:\d+\/postgres$/);
   const pool = createPgPool(database);
@@ -128,9 +128,9 @@ test('0B.3 HTTP and transactional security on PostgreSQL 17 with simulated Supab
     SUPABASE_URL: `http://127.0.0.1:${(supabase.address() as AddressInfo).port}`, SUPABASE_ANON_KEY: 'synthetic',
   });
 
-  async function serve(active: boolean) {
+  async function serve(active: boolean, businessPool?: ReturnType<typeof createPgPool>) {
     process.env.ENABLE_LOCAL_WORK_SESSIONS = String(active);
-    const { app } = createApp(new PostgresRepository(pool), { supabaseAuth: provider, workSessionPool: pool });
+    const { app } = createApp(new PostgresRepository(pool), { supabaseAuth: provider, workSessionPool: pool, businessPool });
     const server = app.listen(0, '127.0.0.1');
     t.after(() => { server.close(); });
     await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -254,4 +254,183 @@ test('0B.3 HTTP and transactional security on PostgreSQL 17 with simulated Supab
   assert.ok(events.some((event) => event.action === 'context_invalidated'));
   assert.ok(events.some((event) => event.action === 'revoke_sessions'));
   assert.ok(!JSON.stringify(events).includes(testPassword));
+  if (!process.env.PHASE_0B4_HISTORY) return;
+
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql']) {
+    await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
+  }
+  await pool.query('ALTER ROLE academy_business_runtime LOGIN');
+  const runtimeUrl = new URL(database);
+  runtimeUrl.username = 'academy_business_runtime';
+  const runtime = createPgPool(runtimeUrl.toString(), true);
+  t.after(() => runtime.end());
+  const business = await serve(true, runtime);
+  const unsafeBusiness = await serve(true, pool);
+  const categoryHead = id(101), categoryAssistant = id(102), categoryOther = id(103);
+  const seasonA = id(111), seasonB = id(112);
+  for (const [season, school] of [[seasonA, schoolA], [seasonB, schoolB]]) {
+    await pool.query(
+      `INSERT INTO public.seasons (id, school_id, name, start_date, end_date) VALUES ($1,$2,'2026/27','2026-08-01','2027-07-01')`,
+      [season, school],
+    );
+  }
+  for (const [category, school, season] of [[categoryHead, schoolA, seasonA], [categoryAssistant, schoolA, seasonA], [categoryOther, schoolB, seasonB]]) {
+    await pool.query(
+      `INSERT INTO public.categories(id,school_id,season_id,name,age_group) VALUES ($1::uuid,$2,$3,$1::uuid::text,'U11')`,
+      [category, school, season],
+    );
+  }
+  await pool.query("UPDATE public.school_membership_roles SET status='active' WHERE school_id=$1 AND user_id=$2 AND role='HEAD_COACH'",
+    [schoolA, userId('multi')]);
+  await pool.query(
+    `INSERT INTO public.school_coach_assignments (school_id,category_id,user_id,assignment_role)
+     VALUES($1,$2,$3,'HEAD_COACH'), ($1,$2,$4,'HEAD_COACH')`, [schoolA, categoryHead, userId('global'), userId('multi')],
+  );
+  for (const [school, person, role] of [[schoolA, 'global', 'ASSISTANT_COACH'], [schoolB, 'multi', 'SCHOOL_ADMIN']] as const) {
+    await pool.query('INSERT INTO public.school_membership_roles (school_id,user_id,role) VALUES($1,$2,$3)', [school, userId(person), role]);
+  }
+  await pool.query(
+    `INSERT INTO public.school_coach_assignments (school_id,category_id,user_id,assignment_role)
+     VALUES($1,$2,$3,'ASSISTANT_COACH')`, [schoolA, categoryAssistant, userId('global')],
+  );
+  await pool.query("UPDATE public.school_memberships SET status = 'active' WHERE school_id=$1 AND user_id=$2", [schoolB, userId('multi')]);
+
+  async function inContext(path: string, accessToken: string, workSessionId: string, contextVersion: string,
+    method = 'GET', body?: object, origin = business) {
+    const response = await fetch(origin + '/api' + path, {
+      method,
+      headers: {
+        Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json',
+        'X-Work-Session-Protocol': '1', 'X-Work-Session-Id': workSessionId, 'X-Context-Version': contextVersion,
+      },
+      body: body && JSON.stringify(body),
+    });
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return { status: response.status, body: await response.json() };
+  }
+  const coachContext = (await me(global.token)).body;
+  assert.equal(coachContext.context.role, 'HEAD_COACH');
+  const coachGet = (path: string, version = coachContext.contextVersion) =>
+    inContext(path, global.token, global.sessionId, version);
+  const categories = await coachGet('/categories');
+  assert.equal(categories.status, 200, JSON.stringify(categories.body));
+  assert.deepEqual(categories.body.categories.map((row: { id: string }) => row.id), [categoryHead]);
+  assert.equal(categories.body.categories[0].head_coaches.length, 2);
+  error(await coachGet('/categories/' + categoryAssistant), 404, 'CATEGORY_NOT_FOUND');
+  error(await coachGet('/categories/' + categoryOther), 404, 'CATEGORY_NOT_FOUND');
+  error(await coachGet('/seasons?schoolId=' + schoolB), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await coachGet('/reports/generated-xlsx'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await coachGet('/players'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await inContext('/schools/current', global.token, global.sessionId, coachContext.contextVersion,
+    'GET', undefined, unsafeBusiness), 503, 'BUSINESS_RUNTIME_UNSAFE');
+
+  const assistantContext = (await switchTo(global.token, coachContext.contextVersion, schoolA, 'ASSISTANT_COACH')).body;
+  error(await coachGet('/categories'), 409, 'STALE_CONTEXT');
+  assert.deepEqual((await coachGet('/categories', assistantContext.contextVersion)).body.categories.map(
+    (row: { id: string }) => row.id,
+  ), [categoryAssistant]);
+  error(await inContext('/schools/' + schoolA, global.token, global.sessionId, assistantContext.contextVersion,
+    'PATCH', { name: 'Denied' }), 403, 'CONTEXT_NOT_AVAILABLE');
+
+  const systemContext = (await select(global.token, assistantContext.contextVersion, {
+    kind: 'school_administration', schoolId: schoolA, reason: 'SCHOOL_SETTINGS',
+  })).body;
+  const edited = await inContext('/schools/' + schoolA, global.token, global.sessionId, systemContext.contextVersion,
+    'PATCH', { name: 'Updated school', active: false });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.school.name, 'Updated school');
+  assert.equal(edited.body.school.active, true);
+  error(await inContext('/schools/' + schoolB, global.token, global.sessionId, systemContext.contextVersion,
+    'PATCH', { name: 'Wrong school' }), 404, 'SCHOOL_NOT_FOUND');
+
+  // RLS cannot be established by caller-supplied JWT settings.
+  const unbound = await runtime.connect();
+  try {
+    await unbound.query('BEGIN');
+    await unbound.query("SELECT set_config('request.jwt.claims', $1, true)",
+      [JSON.stringify({ sub: authId('global'), role: 'authenticated' })]);
+    assert.deepEqual((await unbound.query('SELECT id FROM public.categories')).rows, []);
+    assert.deepEqual((await unbound.query('SELECT public.academy_business_category_details($1) AS details', [categoryOther])).rows,
+      [{ details: null }]);
+    await assert.rejects(unbound.query('SELECT id FROM public.players'), { code: '42501' });
+  } finally {
+    await unbound.query('ROLLBACK');
+    unbound.release();
+  }
+  for (const role of ['anon', 'authenticated', 'service_role', 'academy_runtime']) {
+    if (!(await pool.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role])).rowCount) continue;
+    const rights = (await pool.query(
+      `SELECT has_function_privilege($1, 'public.bind_academy_business_scope(uuid,uuid,uuid,bigint,bigint,bigint,boolean)', 'EXECUTE') AS bind,
+        has_function_privilege($1, 'public.academy_business_category_details(uuid)', 'EXECUTE') AS details`, [role],
+    )).rows[0];
+    assert.deepEqual(rights, { bind: false, details: false });
+  }
+
+  // Put the assistant context back and hold its authorized transaction open.
+  // Revoking its assignment must wait for that transaction to finish.
+  const restored = (await switchTo(global.token, systemContext.contextVersion, schoolA, 'ASSISTANT_COACH')).body;
+  const connection = await runtime.connect();
+  const proof = proofs.get(global.token)!;
+  await connection.query('BEGIN');
+  try {
+    await connection.query('SELECT * FROM public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,false)',
+      [authId('global'), proof.session, global.sessionId, restored.contextVersion, proof.authenticatedAt, now() + 120]);
+    let revoked = false;
+    const revocation = pool.query(
+      "DELETE FROM public.school_coach_assignments WHERE user_id=$1 AND assignment_role='ASSISTANT_COACH'",
+      [userId('global')],
+    ).then(() => { revoked = true; });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(revoked, false);
+    await connection.query('COMMIT');
+    await revocation;
+  } finally {
+    await connection.query('ROLLBACK');
+    connection.release();
+  }
+  assert.deepEqual((await coachGet('/categories', restored.contextVersion)).body.categories, []);
+
+  const administrative = (await select(global.token, restored.contextVersion, {
+    kind: 'school_administration', schoolId: schoolA, reason: 'SCHOOL_SETTINGS',
+  })).body;
+  const mutation = await runtime.connect();
+  let selected = false;
+  let nextContext: Promise<{ status: number; body: any }> | undefined;
+  try {
+    await mutation.query('BEGIN');
+    await mutation.query('SELECT * FROM public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,true)',
+      [authId('global'), proof.session, global.sessionId, administrative.contextVersion, proof.authenticatedAt, now() + 120]);
+    await mutation.query('UPDATE public.schools SET city = $1 WHERE id = $2', ['Scoped write', schoolA]);
+    nextContext = switchTo(global.token, administrative.contextVersion, schoolA, 'HEAD_COACH')
+      .then((response) => { selected = true; return response; });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(selected, false);
+    await mutation.query('COMMIT');
+  } finally {
+    await mutation.query('ROLLBACK');
+    mutation.release();
+  }
+  assert.equal((await nextContext)?.status, 200);
+  assert.equal((await pool.query('SELECT city FROM public.schools WHERE id=$1', [schoolA])).rows[0].city, 'Scoped write');
+  error(await inContext('/schools/' + schoolA, global.token, global.sessionId, administrative.contextVersion,
+    'PATCH', { city: 'Stale write' }), 409, 'STALE_CONTEXT');
+
+  await pool.query('UPDATE academy_business_private.administrator_invariants SET enabled=true');
+  await assert.rejects(pool.query('DELETE FROM public.global_user_roles WHERE user_id=$1', [userId('global')]),
+    { code: '23514', message: 'LAST_GLOBAL_ADMINISTRATOR' });
+  await assert.rejects(pool.query(
+    "UPDATE public.school_memberships SET status='inactive' WHERE school_id=$1 AND user_id=$2", [schoolB, userId('multi')],
+  ), { code: '23514', message: 'LAST_SCHOOL_ADMINISTRATOR' });
+  await assert.rejects(pool.query('UPDATE public.users SET active=false WHERE id=$1', [userId('multi')]),
+    { code: '23514', message: 'LAST_SCHOOL_ADMINISTRATOR' });
+  await pool.query("INSERT INTO public.school_membership_roles(school_id,user_id,role) VALUES($1,$2,'SCHOOL_ADMIN')",
+    [schoolA, userId('global')]);
+  const attempts = await Promise.allSettled([userId('global'), userId('multi')].map((actor) => pool.query(
+    "UPDATE public.school_membership_roles SET status='inactive' WHERE school_id=$1 AND user_id=$2 AND role='SCHOOL_ADMIN'",
+    [schoolA, actor],
+  )));
+  assert.equal(attempts.filter((attempt) => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.filter((attempt) => attempt.status === 'rejected' &&
+    attempt.reason.message === 'LAST_SCHOOL_ADMINISTRATOR').length, 1);
+
 });

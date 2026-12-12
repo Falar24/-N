@@ -310,3 +310,43 @@ Opoziv vrijedi za aplikaciju. Ponašanje stvarnog Supabase refresh/odjave, dostu
 Prije produkcijske primjene ostaju završna sinkronizacija članstava, migracijska evidencija i kompatibilnost manifesta NK Demo. Faza 0B.4 zasebno treba prebaciti autorizaciju poslovnih modula na provjerenu sesiju i kontekst, provjeriti verziju unutar mutacije i dovršiti zaštitu posljednjeg administratora. Produkcijski PostgreSQL runtime, TLS, grantovi, Data API, dostava e-pošte i stvarni Auth ostaju van lokalne potvrde.
 
 Lokalni integracijski test `bash tests/work-sessions-phase-0b3.sh` koristi stvarni izolirani PostgreSQL 17.12 te HTTP simulaciju Supabase Autha koja provjerava potpis i istek sintetičkih tokena. Provjerava obje verzije routera, identitete i globalnu deaktivaciju, jedno ili više članstava i uloga, prazni kontekst, zasebne uređaje, dijeljenje iste sesije, konkurentni odabir, audit, obveznu promjenu lozinke i opoziv. Nema stvarnih Auth računa ili produkcijskih podataka.
+
+## 0B.4 – lokalni autorizacijski pilot i blokade
+
+Ovo je djelomična implementacija faze 0B.4. [Inventar](multi-school-business-inventory.md) navodi rute i metode repozitorija. Poslovni pilot ima šest ruta. Ostali poslovni moduli ostaju zaštićeni postojećom blokadom novog routera. Spremnost za 0B.5 je NE.
+
+### Matrica lokalnog pilota
+
+| Aktivni kontekst | Profil škole | Uređivanje profila | Sezone | Kategorije | Sportski, roditeljski i izvozni moduli |
+| --- | --- | --- | --- | --- | --- |
+| SUPERADMIN, globalni | Odbijeno | Odbijeno | Odbijeno | Odbijeno | Blokirano |
+| SUPERADMIN, administracija škole | Aktivna škola | Aktivna škola | Aktivna škola | Aktivna škola, zbirni broj bez pojedinačnih igrača | Blokirano |
+| SCHOOL_ADMIN | Aktivna škola | Aktivna škola | Aktivna škola | Aktivna škola | Blokirano |
+| HEAD_COACH | Aktivna škola | Odbijeno | Aktivna škola | Kategorije s aktivnim HEAD_COACH zaduženjem | Blokirano |
+| ASSISTANT_COACH | Aktivna škola | Odbijeno | Aktivna škola | Kategorije s aktivnim ASSISTANT_COACH zaduženjem | Blokirano |
+| PARENT | Aktivna škola | Odbijeno | Odbijeno | Odbijeno | Blokirano, uključujući portal u novom modelu |
+| Bez aktivnog školskog konteksta | Odbijeno | Odbijeno | Odbijeno | Odbijeno | Dostupne samo rute 0B.3 za identitet i kontekst |
+
+Ova matrica opisuje implementirane putove. Poslovna prava preostalih modula ostaju prema prethodno odobrenoj matrici i naslijeđenom ponašanju. Za buduću prilagodbu roditelj mora koristiti konkretne veze s djecom, trener povijesnu kategoriju zapisa i aktualno zaduženje aktivne uloge, a sistemski kontekst administraciju bez individualnih sportskih podataka. Skup autoriziranih redaka mora biti određen prije svake analize i izvoza.
+
+### Transakcija, runtime i RLS
+
+- Lokalni `ENABLE_LOCAL_WORK_SESSIONS=true` i lokalni `DATABASE_RUNTIME_URL` otvaraju pilot. Radne sesije zadržavaju zasebnu servisnu vezu. Produkcijski/Vercel startup i dalje odbija novi model. Standardni `DATABASE_URL` ne služi kao fallback za poslovne upite pilota. Novi runtime provjerava TLS certifikat kada koristi TLS.
+- Poslovni zahtjev šalje `X-Work-Session-Protocol`, `X-Work-Session-Id` i `X-Context-Version`. Server provjerava Supabase token, a unutar iste PostgreSQL transakcije provjerava stvarni `session_user`, `current_user`, vlasništvo, atribute uloge i članstva. SQL zatim zaključava identitet, stanje vjerodajnica, sesiju, školu, članstvo/ulogu i, po potrebi, zaduženja. Profil škole uzima zaključavanje za zapis prije promjene. Zastarjela verzija vraća 409, a rezultat se vraća nakon uspješnog završetka transakcije.
+- [0014](../supabase/migrations/0014_business_context.sql) uvodi zasebnu ulogu `academy_business_runtime`, početno NOLOGIN. Lokalni operator omogućuje LOGIN i postavlja vjerodajnicu odvojeno od migracije. Uloga ima SELECT samo nad školama, sezonama i kategorijama te stupčani UPDATE dopuštenih kontakata i naziva škole. Izravni pristup djeci, sigurnosnim tablicama i auditnim sekvencama nije dodijeljen. Ni postojeći `academy_runtime` ni Data API uloge ne dobivaju EXECUTE nad novim funkcijama.
+- Funkcije s povišenim ovlastima imaju fiksni prazan `search_path` i kvalificirana imena. Usko ograničen bind smije pozvati namjenski serverski login i potvrđuje podatke u vlastitoj transakciji. Opseg je privatni red označen identitetom backend procesa i transakcije. Iz iste transakcije nema vezanja drugog konteksta. Red iz prethodne transakcije ne daje pristup i može se prepisati pri idućem korištenju procesa. Prije produkcije definirati životni ciklus privatnih zapisa iza ugašenih procesa. Sažetak kategorije provjerava kategoriju prije agregiranja i vraća samo postojeću projekciju trenera i broja igrača.
+- Restriktivne politike RLS-a pilota vežu svako čitanje ili pisanje uz potvrđeni opseg. Na tri tablice javne postojeće politike preusmjerene su samo na poznate legacy uloge, bez promjene uvjeta tih politika. Time runtime pilota ne koristi pomoćnike `is_coach_assigned_to_category` i `is_head_coach_assigned_to_category`. Njihove stare semantike i širi izravni Data API grantovi ostaju prepreka za dovršetak faze. Prije produkcije popisati stvarne legacy potrošače i sve metapodatke vlasništva, nasljeđivanja, zadanih ACL-ova, sekvenci i RPC-a.
+
+### Administratori, audit i NK Demo
+
+[0015](../supabase/migrations/0015_administrator_invariants.sql) priprema odgođene provjere posljednjeg aktivnog administratora. Serijski zaštitni red prisiljava konkurentne pokušaje da ponovno provjere završno stanje; pri višoj izolaciji konflikt može prekinuti transakciju. Zaštita obuhvaća stanje računa, vezani Auth UUID, obveznu promjenu lozinke, članstvo, dodijeljenu ulogu, status škole i globalnu ulogu. Platform Administration je izuzeta. Zaštita je zadano neaktivna radi postojeće projekcije. Prije uključivanja treba zaustaviti stare upise i uskladiti članstva. Vanjsko stanje Supabase Autha i postupak usklađivanja prekida vanjskog poziva ostaju zasebni preduvjeti.
+
+Privremeni rok radne sesije ostaje 12 sati samo u lokalnom načinu. Tvrdi rok ograničava trajanje zlouporabe sesije, ali može prekinuti duži legitimni rad. Konačno trajanje, neaktivnost, način nastavka rada i usklađivanje s Authom trebaju korisničko odobrenje. Fiksni kodovi razloga dovoljni su za klasifikaciju ulaska u administrativni kontekst bez bilježenja slobodnog teksta. Za potpun audit većih poslovnih modula još treba vezati konkretni zahvat i cilj uz provjereni kontekst. Lokalni ograničivači pokušaja pokrivaju prijavu i radne rute putem postojeće memorijske implementacije. Distribuirani brojač, pouzdana IP atribucija i politika zadržavanja auditnih zapisa još su otvoreni.
+
+NK Demo manifest i paket ostaju neizmijenjeni. Uz 0011–0013 dodatno pregledati 0014 politike i odgođeni 0015 okidač nad školom kao uvjet nove verzije kompatibilnosti. Izvorni paket ostaje izvan uporabe nakon novih migracija. Ne dopuštati novi okidač po imenu bez provjere dosega, definicije i rollbacka. NK Demo i NK MARSA ostaju očuvani; lokalni test pokreće sintetičke podatke.
+
+### Blokada nastavka
+
+Povijesne operacije, masovne mutacije, izračuni, agregati, izvješća i izvozi naslijeđenog repozitorija imaju neovisne upite i različita pravila po kategoriji zapisa. Uključivanje tih ruta samo zamjenom korisničke uloge u zahtjevu pustilo bi upite prije dokazivanja opsega, a preusmjeravanje na postojeći privilegirani pool zaobišlo bi novi RLS. Zato ostaju blokirani Dashboard, korisnici, igrači, polugodišta, treninzi i potvrđeni popisi, prisutnost, disciplina, evaluacije, razvoj, utakmice, turniri, analitika, izvješća, svi izvozi i roditeljski portal. Blokirane su i ostale školske, sezonske i kategorijske mutacije. Njihova lokalna prilagodba, izravni Data API i testovi poslovnih agregata, skupnih upisa i PDF/CSV/Excel izvoza ostaju uvjeti za zatvaranje 0B.4.
+
+Produkcijska uloga backenda ostaje WARNING. Anonimni REST je ranije odbijen, autentificirani test ostaje UNKNOWN zbog PGRST301, a pg_graphql nije omogućen prema dostavljenom nalazu. Produkcijska evidencija i završna sinkronizacija članstava ostaju obvezne.

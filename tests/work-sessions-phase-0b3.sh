@@ -19,6 +19,9 @@ sql -c 'CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BY
  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;'
 for migration in supabase/migrations/00{01,02,03,04,06,07,08,09}_*.sql supabase/migrations/00{10,11}_*.sql; do
+  if [[ "${PHASE_0B4_HISTORY:-}" == historical && "$migration" == *0006* ]]; then
+    sql --single-transaction -f - < docs/migration-archive/0005_rls_runtime_role.sql
+  fi
   sql --single-transaction -f - < "$migration"
 done
 port=$(docker port "$container" 5432/tcp)

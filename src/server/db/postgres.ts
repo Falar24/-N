@@ -42,7 +42,7 @@ function shouldUseSsl(connectionString: string): boolean {
   }
 }
 
-export function createPgPool(connectionString = process.env.DATABASE_URL): Pool {
+export function createPgPool(connectionString = process.env.DATABASE_URL, verifyTls = false): Pool {
   if (!connectionString || !connectionString.trim()) {
     throw new Error('DATABASE_URL environment variable is required to initialize PostgreSQL pool');
   }
@@ -55,7 +55,7 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
     max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: useSsl ? { rejectUnauthorized: false } : false,
+    ssl: useSsl ? { rejectUnauthorized: verifyTls } : false,
   });
   pool.on('error', (err) => {
     console.error('[PostgreSQL Pool Error]', err.message);

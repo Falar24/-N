@@ -1,0 +1,196 @@
+# Inventar poslovne autorizacije 0B.4
+
+Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runtime pool. Sve poslovne rute izvan pilota odbija novi router. Provjera zdravlja nije poslovna ruta.
+
+## Lokalni poslovni pilot (6)
+
+- `GET /schools/current`
+- `GET /schools/:id`
+- `PATCH /schools/:id`
+- `GET /seasons`
+- `GET /categories`
+- `GET /categories/:id`
+
+## Radna sesija (5)
+
+- `POST /auth/login`
+- `POST /auth/logout`
+- `GET /auth/me`
+- `GET /me/contexts`
+- `PUT /me/context`
+
+## Blokirano (75)
+
+- `GET /dashboard`
+- `GET /dashboard/advanced`
+- `GET /dashboard/advanced/calendar`
+- `GET /dashboard/advanced/obligations`
+- `GET /schools`
+- `POST /schools`
+- `PATCH /schools/:id/status`
+- `POST /schools/:id/logo`
+- `GET /users`
+- `POST /users`
+- `PATCH /users/:id`
+- `POST /seasons`
+- `PATCH /seasons/:id`
+- `POST /categories`
+- `PATCH /categories/:id`
+- `GET /players`
+- `GET /players/:id`
+- `POST /players`
+- `PATCH /players/:id`
+- `POST /players/:id/change-category`
+- `GET /players/:id/attendance`
+- `GET /trainings`
+- `GET /trainings/:id`
+- `POST /trainings`
+- `PATCH /trainings/:id`
+- `DELETE /trainings/:id`
+- `GET /trainings/:id/attendance`
+- `POST /trainings/:id/attendance`
+- `GET /players/:id/evaluations`
+- `GET /players/:id/development-plans`
+- `GET /players/:id/matches`
+- `GET /evaluations`
+- `POST /evaluations`
+- `PATCH /evaluations/:id`
+- `GET /development-plans`
+- `POST /development-plans`
+- `PATCH /development-plans/:id`
+- `GET /tournaments`
+- `POST /tournaments`
+- `PATCH /tournaments/:id`
+- `GET /matches`
+- `GET /matches/:id`
+- `POST /matches`
+- `PATCH /matches/:id`
+- `GET /matches/:id/appearances`
+- `POST /matches/:id/appearances`
+- `GET /analytics`
+- `GET /reports/metadata`
+- `POST /reports/generate`
+- `POST /reports/generated-csv`
+- `POST /reports/generated-xlsx`
+- `POST /reports/validate-print`
+- `POST /parent/reports/generate`
+- `POST /parent/reports/generated-csv`
+- `POST /parent/reports/generated-xlsx`
+- `POST /parent/reports/validate-print`
+- `GET /parent/reports/options`
+- `GET /reports/preview`
+- `GET /reports/csv`
+- `GET /parent/children`
+- `GET /parent/children/:playerId`
+- `GET /scoring/rules`
+- `POST /scoring/rules`
+- `GET /scoring/events/:type/:id`
+- `POST /scoring/events/:type/:id`
+- `GET /players/:id/scoring`
+- `GET /seasons/:id/semesters`
+- `PATCH /seasons/:id/semesters/:kind`
+- `GET /trainings/:id/evaluation-editor`
+- `PATCH /trainings/:id/evaluation-editor/:playerId/baseline`
+- `GET /players/:id/semester-progress`
+- `GET /categories/:id/evaluation-frequency`
+- `PATCH /categories/:id/evaluation-frequency`
+- `GET /categories/:id/periodic-evaluations`
+- `POST /categories/:id/periodic-evaluations`
+
+## Inventar ugovora repozitorija (93)
+
+Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Pilot koristi ograničene upite na istom transakcijskom klijentu. Ponovna uporaba ovih metoda u novom modelu traži izričitu provjeru svakog upita, pomoćnih poziva i izvoza.
+
+- `ping`
+- `isTokenRevoked`
+- `revokeToken`
+- `findUserById`
+- `findUserByEmail`
+- `findUserByAuthUserId`
+- `linkAuthUserId`
+- `toPublicUser`
+- `getAssignedCategoryIdsForCoach`
+- `getLinkedPlayerIdsForParent`
+- `getDashboardCategories`
+- `getDashboardGlobal`
+- `countDashboardCoaches`
+- `getAnalyticsData`
+- `getDashboardOperations`
+- `getDashboardSummary`
+- `hasSchool`
+- `getSchoolById`
+- `listSchoolsWithCounts`
+- `createSchoolWithDefaults`
+- `updateSchoolStatus`
+- `updateSchoolProfile`
+- `updateSchoolLogo`
+- `listUsers`
+- `createUser`
+- `updateUser`
+- `getEvaluationFrequency`
+- `saveEvaluationFrequency`
+- `listPeriodicAssessments`
+- `createPeriodicAssessment`
+- `listSemesters`
+- `saveSemester`
+- `listSemesterBaselines`
+- `correctSemesterBaseline`
+- `listSeasons`
+- `getSeasonById`
+- `findSeasonByName`
+- `createSeason`
+- `updateSeason`
+- `listCategories`
+- `getCategoryById`
+- `getCategoryDetailsById`
+- `createCategory`
+- `updateCategory`
+- `listPlayers`
+- `getPlayerCategoryIdsForReport`
+- `getPlayerById`
+- `getPlayerDetailsById`
+- `createPlayer`
+- `updatePlayer`
+- `changePlayerCategory`
+- `getPlayerAttendanceHistory`
+- `listTrainings`
+- `listTrainingCoachOptions`
+- `getTrainingById`
+- `getTrainingDetailsById`
+- `createTraining`
+- `updateTraining`
+- `deleteTraining`
+- `listTrainingRosterRevisions`
+- `saveTrainingRoster`
+- `trainingRosterEvidence`
+- `getTrainingAttendanceMembership`
+- `getTrainingAttendance`
+- `upsertTrainingAttendance`
+- `listScoringRules`
+- `createScoringRules`
+- `listEventDiscipline`
+- `saveEventDiscipline`
+- `listPlayerEvaluations`
+- `listEvaluations`
+- `getEvaluationById`
+- `createEvaluation`
+- `updateEvaluation`
+- `listPlayerDevelopmentPlans`
+- `listDevelopmentPlans`
+- `getDevelopmentPlanById`
+- `createDevelopmentPlan`
+- `updateDevelopmentPlan`
+- `getPlayerMatchHistory`
+- `listTournaments`
+- `getTournament`
+- `saveTournament`
+- `listMatches`
+- `getMatchById`
+- `getMatchDetailsById`
+- `createMatch`
+- `updateMatch`
+- `getMatchAppearances`
+- `upsertMatchAppearances`
+- `getAnalyticsOverview`
+- `getParentChildrenProfiles`
+- `getParentChildProfileByPlayerId`

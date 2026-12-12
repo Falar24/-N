@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalni autorizacijski pilot 0B.4
+
+- Dodani su 0014 i 0015 za zasebni PostgreSQL poslovni runtime, ograničeni RLS i odgođenu provjeru posljednjeg administratora.
+- Lokalni pilot obuhvaća profil škole, sezone i kategorije. Preostale poslovne rute ostaju blokirane u novom načinu rada.
+
 ## 2026-12-12 — Lokalna autentifikacija i radni kontekst
 
 - Dodani su 0013 i lokalni, zadano isključeni model radnih sesija s provjerenim Auth identitetom, verzioniranim kontekstom, opozivom i auditom.

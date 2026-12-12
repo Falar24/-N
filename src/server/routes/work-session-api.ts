@@ -5,7 +5,7 @@ import {
   type ContextSelection, type WorkSessionAction,
 } from '../security/work-sessions.ts';
 
-function version(value: unknown): string {
+export function contextVersion(value: unknown): string {
   if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,18})$/.test(value) || BigInt(value) > 9223372036854775807n) {
     throw new WorkSessionError(400, 'INVALID_CONTEXT_VERSION');
   }
@@ -27,7 +27,7 @@ function readSelection(body: Record<string, unknown> | undefined): ContextSelect
   throw new WorkSessionError(400, 'INVALID_CONTEXT_SELECTION');
 }
 
-export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider) {
+export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider, businessRouter?: Router) {
   const router = Router();
   const endpoint = (action: WorkSessionAction) => async (req: Request, res: Response) => {
     let handedToService = false;
@@ -57,12 +57,12 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
       verifiedAuthUserId = verified.authUserId;
 
       if (action === 'select_context') {
-        const operation = { action, expectedVersion: version(req.body?.expectedVersion), selection: readSelection(req.body) };
+        const operation = { action, expectedVersion: contextVersion(req.body?.expectedVersion), selection: readSelection(req.body) };
         handedToService = true;
         return res.json(await sessions.operate(verified, operation));
       }
       if (action === 'logout') {
-        const expectedVersion = version(req.body?.expectedVersion);
+        const expectedVersion = contextVersion(req.body?.expectedVersion);
         handedToService = true;
         return res.json(await sessions.operate(verified, { action, expectedVersion }));
       }
@@ -88,6 +88,7 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
   router.post('/auth/logout', endpoint('logout'));
   router.get('/me/contexts', endpoint('contexts'));
   router.put('/me/context', endpoint('select_context'));
+  if (businessRouter) router.use(businessRouter);
   // No legacy authorization path is reachable while the new model is selected.
   router.use((_req, res) => res.status(403).json({ error: 'WORK_CONTEXT_MODULE_UNAVAILABLE' }));
   return router;

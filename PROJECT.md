@@ -51,3 +51,5 @@ Završni migracijski presjek potvrđuje povijesno izvršenje 0005 prema potvrdi 
 Faza 0B.2 lokalno dodaje pripremne tablice i transakcijski prijenos u migracijama 0011 i 0012. Naslijeđena aplikacija i dalje određuje ovlasti. Aktivacija, konačno usklađivanje izvora, produkcijska migracijska evidencija i kompatibilnost paketa za uklanjanje NK Demo zahtijevaju zasebne provjere. [Implementacija 0B.2](docs/multi-school-multi-role-design.md#implementirana-lokalna-faza-0b2)
 
 Faza 0B.3 lokalno uvodi Supabase autentifikaciju povezanu preko Auth UUID-a i jedan verzionirani kontekst po radnoj sesiji. Ovaj način rada zahtijeva serversku lokalnu aktivaciju. Poslovni moduli ostaju na postojećem načinu rada do njihove zasebne prilagodbe. [Implementacija 0B.3](docs/multi-school-multi-role-design.md#implementirana-lokalna-faza-0b3)
+
+Faza 0B.4 djelomično je izvedena kao lokalni pilot za profil škole, sezone i kategorije, uz transakcijski kontekst i zasebnu PostgreSQL ulogu. Ostali poslovni putovi ostaju blokirani u novom načinu rada. [Inventar ruta i repozitorija](docs/multi-school-business-inventory.md)

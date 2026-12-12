@@ -4,7 +4,8 @@ import helmet from 'helmet';
 import { createDefaultRepository, isProductionEnvironment } from './db/index.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
 import { createApiRouter } from './routes/api.ts';
-import { getPgPool, type PgConnectionLike } from './db/postgres.ts';
+import { createPgPool, getPgPool, type PgConnectionLike } from './db/postgres.ts';
+import { createBusinessContextRouter } from './routes/business-context-api.ts';
 import { createWorkSessionRouter } from './routes/work-session-api.ts';
 import { WorkSessions } from './security/work-sessions.ts';
 import { createSupabaseAuthProviderFromEnv, type SupabaseAuthProvider } from './security/supabase-auth.ts';
@@ -12,6 +13,7 @@ import { createSupabaseAuthProviderFromEnv, type SupabaseAuthProvider } from './
 export interface CreateAppOptions {
   supabaseAuth?: SupabaseAuthProvider;
   workSessionPool?: PgConnectionLike;
+  businessPool?: PgConnectionLike;
 }
 
 function isLocalService(value?: string) {
@@ -33,6 +35,10 @@ export function createApp(
     (!options?.supabaseAuth && !isLocalService(process.env.SUPABASE_URL))
   )) {
     throw new Error('0B.3 work sessions require local services outside production');
+  }
+  const runtimeUrl = workSessionsEnabled ? process.env.DATABASE_RUNTIME_URL?.trim() : undefined;
+  if (runtimeUrl && !isLocalService(runtimeUrl)) {
+    throw new Error('0B.4 business runtime requires a local database');
   }
   const repo: AcademyRepository = customRepo ?? createDefaultRepository();
   const supabaseAuth = options?.supabaseAuth ?? createSupabaseAuthProviderFromEnv();
@@ -76,7 +82,7 @@ export function createApp(
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Work-Session-Protocol');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Work-Session-Protocol,X-Work-Session-Id,X-Context-Version');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
       }
       if (req.method === 'OPTIONS') {
@@ -89,7 +95,7 @@ export function createApp(
   app.use(express.json({ limit: '2mb' }));
 
   const shouldEnableRateLimit =
-    process.env.ENABLE_RATE_LIMIT === 'true' ||
+    workSessionsEnabled || process.env.ENABLE_RATE_LIMIT === 'true' ||
     (process.env.NODE_ENV === 'production' && !customRepo);
 
   if (shouldEnableRateLimit) {
@@ -101,6 +107,17 @@ export function createApp(
       message: { error: 'Too many login attempts, please try again later' },
     });
     app.use('/api/auth/login', loginLimiter);
+  }
+
+  if (workSessionsEnabled) {
+    // Local bound on verification and audit writes. Distributed production
+    // enforcement and trusted proxy attribution are separate prerequisites.
+    app.use(['/api/auth/me', '/api/auth/logout', '/api/me'], rateLimit({
+      windowMs: 60_000,
+      max: 120,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }));
   }
 
   app.get('/api/health', async (_req, res, next) => {
@@ -124,7 +141,9 @@ export function createApp(
       res.set('Cache-Control', 'no-store');
       next();
     });
-    app.use('/api', createWorkSessionRouter(new WorkSessions(options?.workSessionPool ?? getPgPool()), supabaseAuth));
+    const businessPool = options?.businessPool ?? (runtimeUrl ? createPgPool(runtimeUrl, true) : undefined);
+    const business = businessPool ? createBusinessContextRouter(businessPool, supabaseAuth) : undefined;
+    app.use('/api', createWorkSessionRouter(new WorkSessions(options?.workSessionPool ?? getPgPool()), supabaseAuth, business));
   } else {
     app.use('/api', createApiRouter(repo, supabaseAuth));
   }

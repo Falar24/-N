@@ -85,6 +85,12 @@ SQL
   wait "$first"
   wait "$second"
 
+  if [[ "${PHASE_0B4_PRESERVE:-}" == 1 ]]; then
+    for migration in supabase/migrations/00{13,14,15}_*.sql; do
+      apply "$database" "$migration"
+    done
+  fi
+
   sql -d "$database" <<'SQL'
 DO $$
 DECLARE
