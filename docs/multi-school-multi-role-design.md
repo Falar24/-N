@@ -241,3 +241,40 @@ Status se vodi na dvije neovisne osi. **CONFIRMED** u povijesti označava potvrd
 **Lokalna 0B.2.** Tehnički može početi nakon izričitog odobrenja, na sintetičkoj PostgreSQL 17 bazi i s isključenom produkcijskom aktivacijom. Nerazriješena produkcijska povijest ne blokira lokalni razvoj. Lokalno su potrebni ponovljiv prijenos podataka i testovi obaju zatečenih nizova, izolacije uloga, transakcijskog zaključavanja i rollbacka.
 
 **Produkcijska aktivacija.** Nakon sigurne migracije ostaju 0B.4 provjere stvarne uloge backenda i autentificiranog Data API-ja, ograničavanje suvišnih postojećih i zadanih privilegija, provjera djelovanja RLS-a i opoziva sesija te potvrda TLS-a, pouzdanosti IP-a i zajedničkog rate limita. Potrebni su testovi pozivnica, oporavka i vanjske dostave e-pošte bez troška, odobrene HTTPS putanje, očuvanje NK Demo i potvrđen plan povratka prije uključivanja višestrukih članstava.
+
+## Implementirana lokalna faza 0B.2
+
+Faza 0B.2 dodaje pripremnu strukturu i kontrolirani prijenos. Poslovne rute, Auth, postojeće RLS politike i sučelje ostaju na naslijeđenom modelu. Nove tablice nemaju klijentske politike ni grantove. Aplikacija im u ovoj fazi ne pristupa.
+
+| Migracija | Učinak |
+| --- | --- |
+| [0011](../supabase/migrations/0011_multi_school_structure.sql) | Dodaje složene ključeve škole i objekta na kategorijama i igračima. Kreira pripremne tablice te uključuje RLS i eksplicitno opoziva zadane grantove nad tablicama i auditnom sekvencom. |
+| [0012](../supabase/migrations/0012_multi_school_backfill.sql) | Pod zaključavanjem izvora i ciljeva provjerava ulaz, prenosi postojeće zapise i uspoređuje projekciju u oba smjera. Pozivatelj mora pokrenuti cijelu datoteku u jednoj transakciji. |
+
+### Tablice i prijenos
+
+- `global_user_roles` veže sistemsku ulogu uz postojeći `users.id`. Globalna aktivnost i dalje dolazi iz `users.active`. `platform_administration_schools` označava postojeći sistemski redak. Prijenos odbija dvostruko podudaranje naziva ili kandidat sa školskim korisnicima, kategorijama, igračima ili oznakom NK Demo. Stabilni UUID produkcijskog kandidata treba potvrditi pri odobrenoj produkcijskoj pripremi.
+- `school_memberships` veže korisnika i školu. `school_membership_roles` veže jednu ili više uloga uz točno članstvo. Naslijeđeni korisnik dobiva jedno članstvo, inicijalno stanje prema `users.active` i jednu dodijeljenu školsku ulogu. Neaktivni račun ostaje neaktivan globalno i lokalno. `SUPERADMIN` dobiva globalnu ulogu bez implicitnog školskog članstva.
+- `school_coach_assignments` veže korisnika uz ulogu i kategoriju iste škole. Jedinstvenost uključuje trenersku ulogu, pa dopušta oba zaduženja za istog korisnika u kategoriji i više glavnih trenera. `school_parent_links` zahtijeva roditeljsku ulogu i igrača iste škole. Obje tablice preuzimaju izvorne UUID-ove, vremenske oznake i postojeće vrijednosti. Naslijeđene tablice i povijesni FK-ovi ostaju na mjestu.
+- `school_invitations` ima po jedan otvoreni ključ po školi i normaliziranoj adresi, sedmodnevni rok i stanja razrješenja. `school_invitation_roles`, `school_invitation_coach_assignments` i `school_invitation_parent_links` složenim FK-ovima vežu prijedloge uz isti poziv, ulogu i školu. Atomska zamjena i prihvaćanje na temelju potvrđenog Auth identiteta pripadaju kasnijoj aplikacijskoj fazi.
+- `work_sessions` veže stabilni ID Auth sesije uz račun, verzije vjerodajnica i konteksta te jednu školsku ulogu ili zaseban sistemski kontekst. Sistemska školska radnja zahtijeva razlog i vezu prema globalnoj ulozi. `membership_audit_events` bilježi aktera, školu, efektivnu ulogu, razlog sistemske radnje, cilj i ishod. Izdavanje sesije, aktualna aktivnost, opoziv i bilježenje događaja još nisu povezani s aplikacijom.
+
+Ponovljeni prijenos istih izvora daje iste retke. Umetanje postojećeg ključa preskače se, a svaka preostala razlika u ciljnoj projekciji prekida transakciju. Migracija odbija nepodudarno zaduženje, neusklađenu roditeljsku vezu i nedostatak posljednjeg aktivnog administratora. Korisničke, Auth i sportske tablice služe kao izvor. Lozinke, Auth UUID-ovi, izvorni korisnički UUID-ovi i povijest ostaju očuvani jer prijenos te retke ne uređuje.
+
+### Prijelaz, sigurnost i zaštita administratora
+
+Do prebacivanja **naslijeđeni model jedini je mjerodavan za poslovne upise**. Sinkronizacija je odgođena i provodi se pod zaključavanjem pri prebacivanju. Prvi prijenos je početna snimka, a ponovni prijenos odbija izmijenjenu ili obrisanu projekciju. Stare operacije mogu nastaviti raditi tijekom prijelaza i njihove promjene zadržavaju se u izvornim tablicama.
+
+Prije prebacivanja treba odobriti i lokalno provjeriti završni postupak. Zaustaviti naslijeđene mutacije, pričekati postojeće transakcije, zaključati iste izvore i ciljeve i izlazom usporedbe dokumentirati razlike. Potvrditi da su novi pozivi, sesije i audit prazni te da nije bilo višestrukih dodjela. U jednoj transakciji očistiti samo šest početnih projekcija redom od veza prema ulogama i članstvima, pa ponovno prenijeti aktualne izvore datotekom 0012. Usporediti oba smjera, potvrditi zadnje administratore i prebaciti autorizaciju tek nakon sigurnosnih provjera. Prije prebacivanja prekid vraća rad na naslijeđeni izvor. Nakon višestrukih dodjela primjenjuje se postojeći plan oporavka za novu shemu.
+
+Provjera početnog stanja školskih administratora koristi aktivnost aplikacijskog računa. Konačna zaštita mora obuhvatiti i efektivnu mogućnost prijave. Prije aktivacije svaka operacija koja opoziva zadnjeg administratora, gasi račun ili školu, uklanja globalnu ulogu ili mijenja stanje u Authu mora proći kroz jedinstvenu kontrolu. U lokalnoj transakciji zaključati red škole za svaku zahvaćenu školu stabilnim redoslijedom i zaseban globalni zaštitni red za SUPERADMIN-a, revalidirati aktera te provjeriti završni efektivni skup. Za pozive vanjskom Authu predvidjeti trajni međustatus i postupak usklađivanja pri pogrešci. Naslijeđene operacije još nemaju tu trajnu zaštitu, pa je aktivacija blokirana. Pozivi, sesije, višestruke ovlasti, grantovi runtime ulozi te odobreni prijelaz pripadaju kasnijim fazama.
+
+### NK Demo – postupak kompatibilnosti manifesta 0B.2
+
+Stari manifest i paketi ostaju neizmijenjeni. Postojeći paket pretražuje dodatne školske tablice i ulazne FK-ove. Nakon početnog prijenosa pronašao bi redove u `school_memberships` i dodatne ulazne veze. To je očekivano odbijanje postojećih zaštita. Paket za uklanjanje ostaje izvan uporabe nakon 0011/0012, dok se posebno ne potvrdi kompatibilnost.
+
+Za odobreni kompatibilni postupak koristiti **dodatak uz postojeći manifest s oznakom 0B.2**. Vezati ga uz otisak izvorne datoteke manifesta, UUID škole, izvornu sezonu i izvorne korisničke/Auth UUID-ove. Pod istim zaključavanjima dokazati točan skup `school_memberships`, `school_membership_roles`, `school_coach_assignments` i `school_parent_links` usporedbom punih ključeva i pripadajućih vrijednosti u oba smjera s odgovarajućim izvornim retcima. Provjeriti obje strane svih novih FK-ova. Dodatni članovi, uloge, promijenjeni redovi, pozivi, radne sesije, audit ili veze tih demo računa s drugom školom zaustavljaju postupak dok se njihov učinak zasebno ne odobri. Zadržati provjere izvornog manifesta, zaštitu globalnih računa i ostalih škola, `DRY_RUN` i obvezni transakcijski rollback. U 0B.2 pripremljena je specifikacija dodatka. Stvarni manifest nije ponovno generiran i postupak uklanjanja nije izvršen.
+
+### Lokalna provjera
+
+`bash tests/multi-school-phase-0b2.sh` pokreće izolirani PostgreSQL 17.12 bez mreže i trajnog volumena. Isti se test provodi nad aktivnim i povijesnim nizom s arhiviranom 0005. Sintetički NK Demo generira se samo za jednokratnu bazu testa. Provjere uspoređuju snimke svih postojećih javnih tablica prije i nakon prijenosa, uključujući korisničke identifikatore, sportske podatke i sintetički objekt NK MARSA. Dodatno se provjeravaju ponavljanje i konkurentni prijenos, rollback pri namjernom odstupanju i odbijanje veza preko škole, izravne privilegije, RLS i utrka za isti otvoreni poziv.

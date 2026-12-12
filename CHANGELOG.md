@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalna struktura višestrukih škola i uloga
+
+- Dodane su migracije 0011 i 0012 s pripremnim tablicama, restriktivnim ovlastima i transakcijskim prijenosom. Naslijeđeni model ostaje aktivan.
+- Dodane su izolirane PostgreSQL 17 provjere obaju migracijskih nizova, očuvanja postojećih redaka, rollbacka i konkurentnosti. Dokumentiran je postupak kompatibilnosti NK Demo.
+
 ## 2026-12-12 — Priprema višestrukih škola i uloga
 
 - Zaključen je migracijski presjek 0B.1. Izvorna 0005 arhivirana je uz provjeru Git bloba. Razdvojeni su povijesno izvršenje, stanje produkcijske sheme, uvjeti migracije i uvjeti aktivacije.
