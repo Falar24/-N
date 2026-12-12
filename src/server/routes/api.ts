@@ -1,3 +1,4 @@
+import { changesExcuse } from '../discipline-authorization.ts';
 import {
   publicChild as publicChildProfile, publicChildPlayer, publicParentAttendance, publicParentEvaluation, publicParentMatch, publicParentPlan,
 } from './business-parent.ts';
@@ -2809,10 +2810,12 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
       return res.status(400).json({ error: 'Only an expected player can be marked unexcused absent' });
     }
     const caller = req.auth!.user;
+    const excuse = { status: classified ?? null, late_minutes: late_minutes ?? null,
+      reason: typeof reason === 'string' ? reason.trim() : '', reason_code: excusedReason ?? null };
     if (caller.role === UserRole.ASSISTANT_COACH &&
-      ((type === 'match' && actualExpected !== (existing?.expected ?? false)) ||
-      (existing?.status?.endsWith('_excused') !== classified?.endsWith('_excused') &&
-        Boolean(existing?.status?.endsWith('_excused') || classified?.endsWith('_excused'))))) return res.sendStatus(403);
+        ((type === 'match' && actualExpected !== (existing?.expected ?? false)) || changesExcuse(existing, excuse))) {
+      return res.status(403).json({ error: 'EXCUSED_CLASSIFICATION_FORBIDDEN' });
+    }
 
     if (classified && event.date > scoringToday()) return res.status(400).json({ error: 'Attendance cannot be classified before the event' });
     const rules = await repo.listScoringRules(event.school_id);
@@ -2820,8 +2823,7 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
     const record = await repo.saveEventDiscipline({
       event_id: event.id, event_type: type, event_date: event.date, school_id: event.school_id,
       category_id: event.category_id, season_id: event.season_id, player_id,
-      expected: actualExpected, status: classified ?? null, late_minutes: late_minutes ?? null,
-      reason: typeof reason === 'string' ? reason.trim() : '', reason_code: excusedReason ?? null, changed_by: caller.id, changed_at: new Date().toISOString(),
+      expected: actualExpected, ...excuse, changed_by: caller.id, changed_at: new Date().toISOString(),
       rules_pinned: Boolean(classified || existing?.rules_pinned),
       rule_id: 'effective_on' in activeRules ? (activeRules as ScoringRuleVersion).id : null,
     }, existing?.changed_at ?? null);

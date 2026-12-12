@@ -1,3 +1,4 @@
+import { changesExcuse } from '../discipline-authorization.ts';
 import { parentSharedResponse } from './business-parent.ts';
 import { randomUUID } from 'node:crypto';
 import type { Request, Router } from 'express';
@@ -171,7 +172,7 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
     const byPlayer = new Map(inputs?.baselines.map((row) => [row.player_id, row]));
     const suggestions = Object.fromEntries((data?.roster ?? []).map(({ player_id }) => [player_id,
       suggestTrainingRating(event.session_date, byPlayer.get(player_id), inputs?.evaluations.filter((row) => row.player_id === player_id) ?? [])]));
-    return { ...data, suggestions, classifiedAbsent: discipline.filter((row) => row.status?.startsWith('absent_'))
+    return { ...data, suggestions, classifiedAbsent: discipline.filter((row) => row.event_type === 'training' && row.status?.startsWith('absent_'))
       .map((row) => row.player_id), coverage: await coverage(db, event, data) };
   }));
   router.post('/trainings/:id/attendance', endpoint(async (db, scope, req) => {
@@ -197,20 +198,30 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
       if (entry.training_rating != null && !isSportsRating(entry.training_rating)) throw new WorkSessionError(400, 'INVALID_TRAINING_RATING');
 
       const absent = status === AttendanceStatus.ABSENT || status === AttendanceStatus.EXCUSED;
-      const absenceReason = absent ? reason ?? AbsenceReason.OTHER : AbsenceReason.NONE;
-      const excused = status === AttendanceStatus.EXCUSED || absenceReason === AbsenceReason.ILLNESS || absenceReason === AbsenceReason.INJURY;
       const previous = roster.get(playerId);
-      const classified = existing.find((row) => row.player_id === playerId);
-      if (operator.role === UserRole.ASSISTANT_COACH && classified?.status &&
-          previous?.status !== status && (excused || classified.status.endsWith('_excused'))) {
+      const absenceReason = absent
+        ? reason ?? (previous?.status === status ? previous.absence_reason : undefined) ?? AbsenceReason.OTHER
+        : AbsenceReason.NONE;
+      const excused = status === AttendanceStatus.EXCUSED || absenceReason === AbsenceReason.ILLNESS || absenceReason === AbsenceReason.INJURY;
+      const previouslyExcused = previous?.status === AttendanceStatus.EXCUSED ||
+        previous?.absence_reason === AbsenceReason.ILLNESS || previous?.absence_reason === AbsenceReason.INJURY;
+      const classified = existing.find((row) => row.event_type === 'training' && row.player_id === playerId);
+      const classification = status === AttendanceStatus.PRESENT ? 'on_time'
+        : excused ? 'absent_excused' : status === AttendanceStatus.ABSENT ? 'absent_unexcused' : null;
+      const classificationReason = absent ? absenceReason : '';
+      const reasonCode = classification === 'absent_excused'
+        ? absenceReason === 'illness' || absenceReason === 'injury' ? absenceReason : 'approved' : null;
+      const changed = previous?.status !== status || (absent && previous?.absence_reason !== absenceReason);
+      const update = classifiable && changed;
+      if (operator.role === UserRole.ASSISTANT_COACH && changed &&
+          (excused || previouslyExcused || (update && changesExcuse(classified, {
+            status: classification, reason: classificationReason, reason_code: reasonCode, late_minutes: null,
+          })))) {
         throw new WorkSessionError(403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
       }
       const rating = absent ? null : entry.training_rating as number | null | undefined;
-      const update = classifiable && (previous?.status !== status || (absent && previous?.absence_reason !== absenceReason));
       if (typeof rating === 'number' && (event.status === TrainingStatus.CANCELLED ||
         (classified?.status?.startsWith('absent_') && !update))) throw new WorkSessionError(400, 'PLAYER_CANNOT_BE_RATED');
-      const classification = status === AttendanceStatus.PRESENT ? 'on_time'
-        : excused ? 'absent_excused' : status === AttendanceStatus.ABSENT ? 'absent_unexcused' : null;
       const rule = update ? rulesForEvent(rules, event.session_date, classified) : null;
       return {
         player_id: playerId, status, absence_reason: absenceReason, training_rating: rating,
@@ -219,9 +230,7 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
         discipline: update ? {
           school_id: event.school_id, category_id: event.category_id, season_id: event.season_id,
           event_id: event.id, event_type: 'training', event_date: event.session_date, player_id: playerId,
-          expected: true, status: classification, late_minutes: null, reason: absent ? absenceReason : '',
-          reason_code: classification === 'absent_excused'
-            ? absenceReason === 'illness' || absenceReason === 'injury' ? absenceReason : 'approved' : null,
+          expected: true, status: classification, late_minutes: null, reason: classificationReason, reason_code: reasonCode,
           changed_by: operator.id, changed_at: new Date().toISOString(),
           rule_id: rule && 'effective_on' in rule ? (rule as ScoringRuleVersion).id : null,
           rules_pinned: Boolean(classification || classified?.rules_pinned),
@@ -313,13 +322,15 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
     if (!(await db.query('SELECT id FROM public.academy_training_player($1,$2)', [event.id, playerId])).rowCount) {
       throw new WorkSessionError(403, 'PLAYER_OUTSIDE_TRAINING');
     }
-    const [existing] = await repo.listEventDiscipline(event.school_id, { eventId: event.id, playerId });
+    const existing = (await repo.listEventDiscipline(event.school_id, { eventId: event.id, playerId }))
+      .find((record) => record.event_type === 'training');
     const data = await repo.getTrainingAttendance(event.id);
     const [confirmed] = await repo.listTrainingRosterRevisions(event);
     const actualExpected = confirmed ? confirmed.playerIds.includes(playerId) : data?.roster.some((p) => p.player_id === playerId) ?? false;
     if (classified === 'absent_unexcused' && !actualExpected) throw new WorkSessionError(400, 'PLAYER_NOT_EXPECTED');
-    if (operator.role === UserRole.ASSISTANT_COACH &&
-      Boolean(existing?.status?.endsWith('_excused')) !== Boolean(classified?.endsWith('_excused'))) {
+    const excuse = { status: classified ?? null, late_minutes: late_minutes ?? null,
+      reason: trimmed(reason) ?? '', reason_code: excusedReason ?? null };
+    if (operator.role === UserRole.ASSISTANT_COACH && changesExcuse(existing, excuse)) {
       throw new WorkSessionError(403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
     }
     if (classified && event.session_date > getTodayInZagreb()) throw new WorkSessionError(400, 'TRAINING_NOT_YET_HELD');
@@ -327,8 +338,7 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
     return { record: await repo.saveEventDiscipline({
       event_id: event.id, event_type: 'training', event_date: event.session_date, school_id: event.school_id,
       category_id: event.category_id, season_id: event.season_id, player_id: playerId, expected: actualExpected,
-      status: classified ?? null, late_minutes: late_minutes ?? null, reason: trimmed(reason) ?? '',
-      reason_code: excusedReason ?? null, changed_by: operator.id, changed_at: new Date().toISOString(),
+      ...excuse, changed_by: operator.id, changed_at: new Date().toISOString(),
       rules_pinned: Boolean(classified || existing?.rules_pinned), rule_id: 'effective_on' in rule ? (rule as ScoringRuleVersion).id : null,
     }, existing?.changed_at ?? null) };
   }, 'training_discipline'));

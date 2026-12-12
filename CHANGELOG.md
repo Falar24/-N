@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Konsolidacija poslovne autorizacije 0B.4.8
+
+- Migracija `0022_business_authorization_consolidation.sql` štiti razloge opravdanja, povijest discipline i roditeljske projekcije. Runtime provjerava RLS izvornih tablica autorizacije, privatne privilegije i sigurnosne barijere roditeljskih prikaza.
+- Integracijska provjera uspoređuje stvarne registracije s inventarom svih 79 ruta. Upravljanje školama i korisnicima ostaje blokirano do 0B.5.
+
 ## 2026-12-12 — Lokalni roditeljski portal 0B.4.7
 
 - Migracija `0021_parent_business_scope.sql` uvodi roditeljske projekcije vezane uz aktivni kontekst i novu poveznicu te ispravlja zbirno brojanje korisnika, trenera i školskih uloga.

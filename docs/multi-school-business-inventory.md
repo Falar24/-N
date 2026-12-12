@@ -2,6 +2,8 @@
 
 Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
+Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
+
 ## Potpuno prilagođene poslovne rute (79)
 
 - `GET /schools/current`

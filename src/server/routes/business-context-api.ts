@@ -15,13 +15,19 @@ import { contextVersion } from './work-session-api.ts';
 
 // Repository projections can request independent reads in parallel. Keep their
 // execution ordered on the single transaction connection.
-function sequentialBusinessClient(client: QueryableDb): QueryableDb {
+export function sequentialBusinessClient(client: QueryableDb) {
   let pending = Promise.resolve();
+  let closed = false;
   return {
     query<R extends QueryResultRow>(text: string, values?: unknown[]) {
+      if (closed) return Promise.reject(new Error('Business transaction client is closed'));
       const current = pending.then(() => client.query<R>(text, values));
       pending = current.then(() => undefined, () => undefined);
       return current;
+    },
+    close() {
+      closed = true;
+      return pending;
     },
   };
 }
@@ -45,35 +51,53 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       const write = operation !== undefined;
       const response = await withPgTransaction(pool, async (client) => {
         const db = sequentialBusinessClient(client);
+        await db.query('SET LOCAL row_security = on');
+        await db.query('SET LOCAL search_path = pg_catalog, public');
         const { rows: [role] } = await db.query(
-          `SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
+          `WITH facts(name) AS (VALUES
+               ('schools'),('seasons'),('categories'),('season_semesters'),('players'),('player_category_history'),
+               ('training_sessions'),('attendance_records'),('event_discipline'),('scoring_rule_versions'),
+               ('training_roster_revisions'),('training_roster_members'),('player_evaluations'),
+               ('development_plans'),('semester_baselines'),('periodic_player_evaluations'),
+               ('category_evaluation_frequency'),('matches'),('tournaments'),('tournament_players'),('match_appearances')
+             ), protected_relations(schema_name, name) AS (
+               SELECT 'public', name FROM facts UNION ALL VALUES
+               ('public','global_user_roles'),('public','school_memberships'),('public','school_membership_roles'),
+               ('public','school_coach_assignments'),('public','school_parent_links'),
+               ('academy_business_private','request_scope'),('academy_business_private','administration_events'),
+               ('academy_business_private','administrator_invariants')
+             )
+             SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
                   r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication,
-                  has_schema_privilege(current_user, 'public', 'CREATE') AS can_create,
-                  EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid) AS has_membership,
-                  EXISTS(SELECT 1 FROM pg_catalog.pg_class c
-                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                    WHERE c.relowner = r.oid AND n.nspname IN ('public', 'academy_business_private')) AS owns_tables,
-                  (SELECT count(*) = 21 FROM pg_catalog.pg_class c
-                    WHERE c.relnamespace = 'public'::regnamespace
-                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members',
-                        'player_evaluations','development_plans','semester_baselines','periodic_player_evaluations','category_evaluation_frequency','matches','tournaments','tournament_players','match_appearances')
-                      AND c.relrowsecurity) AS rls_enabled,
-                  EXISTS(SELECT 1 FROM pg_catalog.pg_class c
-                    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname IN ('public','academy_parent','academy_business_private')
+                    AND has_schema_privilege(r.oid, n.oid, 'CREATE')) AS can_create,
+                  EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid) AS has_membership,
+                  EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE c.relowner = r.oid AND n.nspname IN ('public','academy_parent','academy_business_private')) AS owns_tables,
+                  EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE p.proowner = r.oid AND n.nspname IN ('public','academy_parent','academy_business_private')) AS owns_functions,
+                  NOT EXISTS (SELECT 1 FROM protected_relations wanted
+                    WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                      WHERE n.nspname=wanted.schema_name AND c.relname=wanted.name AND c.relrowsecurity)) AS rls_enabled,
+                  EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname IN ('public','academy_parent','academy_business_private')
+                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                       AND (has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR
-                        (c.relname <> 'tournament_players' AND has_table_privilege(r.oid,c.oid,'DELETE')) OR
-                        EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid
+                        ((n.nspname,c.relname) <> ('public','tournament_players') AND has_table_privilege(r.oid,c.oid,'DELETE')) OR
+                        (n.nspname = 'academy_parent' AND (c.relkind <> 'v' OR
+                          NOT coalesce(c.reloptions @> ARRAY['security_barrier=true'],false) OR
+                          has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES'))) OR
+                        EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid
                           AND a.attnum > 0 AND NOT a.attisdropped
                           AND a.attname IN ('id','school_id','is_demo','created_at')
                           AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE')) OR
-                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members',
-                        'player_evaluations','development_plans','semester_baselines','periodic_player_evaluations','category_evaluation_frequency','matches','tournaments','tournament_players','match_appearances')
+                        (n.nspname <> 'academy_parent' AND NOT EXISTS (SELECT 1 FROM facts f WHERE n.nspname='public' AND f.name=c.relname)
                          AND has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))) AS excess_grants
-           FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`,
+           FROM pg_roles r WHERE r.rolname = current_user`,
         );
         if (!role || role.login !== 'academy_business_runtime' || role.effective !== role.login ||
             role.rolsuper || role.rolbypassrls || role.rolcreaterole || role.rolcreatedb || role.rolinherit ||
-            role.rolreplication || role.can_create || role.has_membership || role.owns_tables || !role.rls_enabled || role.excess_grants) {
+            role.rolreplication || role.can_create || role.has_membership || role.owns_tables || role.owns_functions || !role.rls_enabled || role.excess_grants) {
           throw new WorkSessionError(503, 'BUSINESS_RUNTIME_UNSAFE');
         }
         const proof = verified.workSession!;
@@ -89,20 +113,24 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         const target = typeof req.params.id === 'string' && uuidPattern.test(req.params.id) ? req.params.id : null;
         try {
           const result = await handler(db, scope, req);
+          await db.close();
           if (proof.expiresAt * 1000 <= Date.now() || Date.parse(scope.session_expires_at) <= Date.now()) {
             throw new WorkSessionError(401, 'SESSION_EXPIRED');
           }
           if (write) {
-            await db.query('SET CONSTRAINTS ALL IMMEDIATE');
-            await db.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'success', target]);
+            await client.query('SET CONSTRAINTS ALL IMMEDIATE');
+            await client.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'success', target]);
           }
-          await db.query('SELECT public.seal_academy_business_scope()');
+          await client.query('SELECT public.seal_academy_business_scope()');
           return { result };
         } catch (error) {
+          // A failed Promise.all can leave sibling reads queued. Finish them
+          // before rollback and refuse new work on the closed scoped client.
+          await db.close();
           if (!write) throw error;
-          await db.query('ROLLBACK TO SAVEPOINT business_mutation');
-          await db.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'denied', target]);
-          await db.query('SELECT public.seal_academy_business_scope()');
+          await client.query('ROLLBACK TO SAVEPOINT business_mutation');
+          await client.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'denied', target]);
+          await client.query('SELECT public.seal_academy_business_scope()');
           return { error };
         }
       });
@@ -122,7 +150,10 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         });
         if (error.code === '23505') return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
         if (error.code === '23503') return res.status(409).json({ error: 'INVALID_RESOURCE_LINK' });
-        if (error.code === '42501') return res.status(403).json({ error: 'CONTEXT_NOT_AVAILABLE' });
+        if (error.code === '42501') return res.status(403).json({
+          error: error instanceof Error && error.message === 'EXCUSED_CLASSIFICATION_FORBIDDEN'
+            ? error.message : 'CONTEXT_NOT_AVAILABLE',
+        });
         if (error.code === '40001' || error.code === '40P01') return res.status(409).json({
           error: error instanceof Error && ['STALE_CONTEXT', 'ROSTER_CHANGED'].includes(error.message) ? error.message : 'CONCURRENT_CHANGE',
         });

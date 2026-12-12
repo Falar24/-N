@@ -1,5 +1,5 @@
 import type { Request, Router } from 'express';
-import { AttendanceStatus, UserRole, type ParentChildProfile } from '../../shared/types.ts';
+import { AttendanceStatus, EvaluationRemarkCode, UserRole, type ParentChildProfile } from '../../shared/types.ts';
 import { percentage } from '../../shared/analytics-format.ts';
 import { PostgresRepository } from '../db/postgres-repository.ts';
 import type { QueryableDb } from '../db/postgres.ts';
@@ -45,7 +45,11 @@ const matchFields = ['id','match_id','opponent','competition','match_date','is_h
   'goals','assists','yellow_cards','red_cards'] as const;
 
 export const publicParentAttendance = (row: ParentChildProfile['attendance']['history'][number]) => pick(row, attendanceFields);
-export const publicParentEvaluation = (row: ParentChildProfile['evaluations'][number]) => pick(row, evaluationFields);
+const parentRemarkCodes = new Set<EvaluationRemarkCode>(Object.values(EvaluationRemarkCode));
+export const publicParentEvaluation = (row: ParentChildProfile['evaluations'][number]) => ({
+  ...pick(row, evaluationFields),
+  remark_tags: row.remark_tags.filter((code) => parentRemarkCodes.has(code)),
+});
 export const publicParentPlan = (row: ParentChildProfile['development_plans'][number]) => pick(row, planFields);
 export const publicParentMatch = (row: ParentChildProfile['matches']['history'][number]) => pick(row, matchFields);
 

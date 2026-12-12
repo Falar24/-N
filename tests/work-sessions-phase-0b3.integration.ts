@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
+import { createBusinessContextRouter, sequentialBusinessClient } from '../src/server/routes/business-context-api.ts';
 import { createApp } from '../src/server/app.ts';
 import { createPgPool } from '../src/server/db/postgres.ts';
 import { PostgresRepository } from '../src/server/db/postgres-repository.ts';
@@ -256,7 +257,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -1142,7 +1143,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   await pool.query("UPDATE public.players SET notes='PRIVATE_PLAYER_NOTE' WHERE id=$1", [playerId]);
   await pool.query("UPDATE public.player_category_history SET notes='PRIVATE_HISTORY_NOTE' WHERE player_id=$1", [playerId]);
   await pool.query("UPDATE public.attendance_records SET notes='PRIVATE_ATTENDANCE_NOTE' WHERE player_id=$1", [playerId]);
-  await pool.query("UPDATE public.player_evaluations SET notes='PRIVATE_EVALUATION_NOTE' WHERE player_id=$1", [playerId]);
+  await pool.query("UPDATE public.player_evaluations SET notes='PRIVATE_EVALUATION_NOTE',remark_tags=ARRAY['WORK_ETHIC','PRIVATE_IMPORTED_TAG'] WHERE player_id=$1", [playerId]);
   await pool.query("UPDATE public.event_discipline SET reason='PRIVATE_REASON' WHERE player_id=$1", [playerId]);
   await pool.query('SELECT public.advance_work_session_credentials($1,false)', [userId('single')]);
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -1155,6 +1156,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal(childrenA.status, 200, JSON.stringify(childrenA.body));
   assert.deepEqual(childrenA.body.children.map((child: { player: { id: string } }) => child.player.id).sort(), [playerId, secondChild].sort());
   assert.doesNotMatch(JSON.stringify(childrenA.body), /PRIVATE_|absence_reason|original_scores|evaluator_user_id/);
+  assert.match(JSON.stringify(childrenA.body), /WORK_ETHIC/);
   const directParent = await runtime.connect();
   try {
     await directParent.query('BEGIN');
@@ -1228,6 +1230,128 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal((await exportFamily('generated-csv', parentAgain.body.contextVersion)).status, 403);
   error(await familyApi('/parent/children/' + playerId, 'GET', undefined, parentAgain.body.contextVersion), 403, 'CHILD_NOT_AVAILABLE');
 
+
+  // Protect the complete excuse, including reason-only and duration-only edits.
+  const protectedTrainingId = assistantTraining.body.training.id;
+  const protectedAttendance = '/trainings/' + protectedTrainingId + '/attendance';
+  const trainingClassification = '/scoring/events/training/' + protectedTrainingId;
+  const matchClassification = '/scoring/events/match/' + createdMatch.body.match.id;
+  const lateness = { player_id: playerId, expected: true, status: 'late_excused', late_minutes: 5, reason: 'Approved delay' };
+  const authorizedTrainingClassification = await semesterApi(trainingClassification, 'POST', lateness);
+  assert.equal(authorizedTrainingClassification.status, 200);
+  assert.equal((await semesterApi(matchClassification, 'POST', lateness)).status, 200);
+  for (const route of [trainingClassification, matchClassification]) {
+    error(await assistantApi(route, 'POST', { ...lateness, reason: 'Replaced reason' }), 403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
+    error(await assistantApi(route, 'POST', { ...lateness, late_minutes: 10 }), 403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
+    assert.equal((await assistantApi(route, 'POST', lateness)).status, 200);
+  }
+  const illness = { player_id: playerId, status: 'absent', absence_reason: 'illness' };
+  assert.equal((await semesterApi(protectedAttendance, 'POST', { entries: [illness] })).status, 200);
+  error(await assistantApi(protectedAttendance, 'POST', { entries: [{ ...illness, absence_reason: 'injury' }] }),
+    403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
+  error(await assistantApi(protectedAttendance, 'POST', { entries: [{ ...illness, absence_reason: 'other' }] }),
+    403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
+  assert.equal((await assistantApi(protectedAttendance, 'POST', { entries: [{ player_id: playerId, status: 'absent' }] })).status, 200);
+  assert.equal((await pool.query('SELECT absence_reason FROM public.attendance_records WHERE training_session_id=$1 AND player_id=$2',
+    [protectedTrainingId, playerId])).rows[0].absence_reason, 'illness');
+
+  const assistantDirect = await runtime.connect();
+  try {
+    await assistantDirect.query('BEGIN');
+    const proof = proofs.get(global.token)!;
+    await assistantDirect.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,true)',
+      [authId('global'), proof.session, global.sessionId, assistantSession.contextVersion, proof.authenticatedAt, now() + 120]);
+    await assistantDirect.query('SAVEPOINT direct_discipline');
+    await assert.rejects(assistantDirect.query("UPDATE public.attendance_records SET absence_reason='injury' WHERE training_session_id=$1 AND player_id=$2",
+      [protectedTrainingId, playerId]), { code: '42501', message: 'EXCUSED_CLASSIFICATION_FORBIDDEN' });
+    await assistantDirect.query('ROLLBACK TO SAVEPOINT direct_discipline');
+    await assert.rejects(assistantDirect.query(`UPDATE public.event_discipline d SET reason='Unauthorized reason',
+      history=d.history || jsonb_build_array(jsonb_build_object('expected',d.expected,'status',d.status,'late_minutes',d.late_minutes,
+        'reason',d.reason,'reason_code',d.reason_code,'changed_by',d.changed_by,'changed_at',d.changed_at))
+      WHERE event_type='match' AND event_id=$1 AND player_id=$2`,
+      [createdMatch.body.match.id, playerId]), { code: '42501', message: 'EXCUSED_CLASSIFICATION_FORBIDDEN' });
+  } finally {
+    await assistantDirect.query('ROLLBACK');
+    assistantDirect.release();
+  }
+
+  // The documented business inventory matches the actual router registrations.
+  // Training and competition share one pair of public scoring paths.
+  const inventory = await readFile(new URL('../docs/multi-school-business-inventory.md', import.meta.url), 'utf8');
+  const inventorySection = (heading: string) => inventory.split(heading)[1].split('\n## ')[0];
+  const documented = (heading: string) => new Set([...inventorySection(heading)
+    .matchAll(/^- `(GET|POST|PATCH|DELETE) (\/[^ `]+)`$/gm)].map((match) => match[1] + ' ' + match[2]));
+  const mounted = new Set<string>();
+  for (const layer of createBusinessContextRouter(runtime, provider).stack) {
+    if (!layer.route) continue;
+    const route = layer.route as typeof layer.route & { path: string | string[]; methods: Record<string, boolean> };
+    const paths = [route.path].flat();
+    for (const [method, enabled] of Object.entries(route.methods)) {
+      if (enabled) for (const path of paths) mounted.add(method.toUpperCase() + ' ' + path);
+    }
+  }
+  const configured = documented('## Potpuno prilagođene poslovne rute (79)');
+  const blocked = documented('## Blokirano (4)');
+  assert.equal(configured.size, 79);
+  assert.deepEqual(mounted, configured);
+  assert.equal(blocked.size, 4);
+  for (const route of blocked) {
+    assert.ok(!mounted.has(route));
+    const [method, path] = route.split(' ');
+    error(await inContext(path.replace(':id', userId('single')), semesterUser.token,
+      semesterUser.sessionId, semesterContext.contextVersion, method), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  }
+
+  // A protected source with RLS disabled, or spurious grants on a private
+  // relation, makes the application reject otherwise valid requests.
+  await pool.query('ALTER TABLE public.school_parent_links DISABLE ROW LEVEL SECURITY');
+  try {
+    error(await assistantApi('/players'), 503, 'BUSINESS_RUNTIME_UNSAFE');
+  } finally {
+    await pool.query('ALTER TABLE public.school_parent_links ENABLE ROW LEVEL SECURITY');
+  }
+  await pool.query('GRANT SELECT ON academy_business_private.request_scope TO academy_business_runtime');
+  try {
+    error(await assistantApi('/players'), 503, 'BUSINESS_RUNTIME_UNSAFE');
+  } finally {
+    await pool.query('REVOKE SELECT ON academy_business_private.request_scope FROM academy_business_runtime');
+  }
+  await pool.query("ALTER VIEW academy_parent.player_evaluations SET (security_barrier=false)");
+  try {
+    error(await assistantApi('/players'), 503, 'BUSINESS_RUNTIME_UNSAFE');
+  } finally {
+    await pool.query("ALTER VIEW academy_parent.player_evaluations SET (security_barrier=true)");
+  }
+
+
+  const scopedRoutines = await pool.query(`
+    SELECT p.proname, pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig,
+      EXISTS(SELECT 1 FROM pg_roles r
+        WHERE r.rolname IN ('anon','authenticated','service_role','academy_runtime')
+          AND has_function_privilege(r.oid,p.oid,'EXECUTE')) AS legacy_execute
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND (starts_with(p.proname,'academy_') OR p.proname IN (
+      'bind_academy_business_scope','seal_academy_business_scope','audit_academy_administration'))
+  `);
+  assert.ok(scopedRoutines.rows.length > 30);
+  for (const routine of scopedRoutines.rows) {
+    assert.equal(routine.owner, 'postgres', routine.proname);
+    assert.equal(routine.prosecdef, true, routine.proname);
+    assert.deepEqual(routine.proconfig, ['search_path=""'], routine.proname);
+    assert.equal(routine.legacy_execute, false, routine.proname);
+  }
+
+  const drainConnection = await runtime.connect();
+  try {
+    await drainConnection.query('BEGIN');
+    const scopedClient = sequentialBusinessClient(drainConnection);
+    const failed = Promise.all([scopedClient.query('SELECT 1 / 0'), scopedClient.query('SELECT pg_sleep(0.02)')]);
+    await assert.rejects(failed, { code: '22012' });
+    await scopedClient.close();
+    await assert.rejects(scopedClient.query('SELECT 1'), /transaction client is closed/);
+    await drainConnection.query('ROLLBACK');
+    assert.equal((await drainConnection.query('SELECT 1 AS number')).rows[0].number, 1);
+  } finally { drainConnection.release(); }
 
   // Ensure the same physical connection cannot reuse a committed scope.
   const reused = await runtime.connect();
