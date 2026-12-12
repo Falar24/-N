@@ -1,8 +1,8 @@
 # Inventar poslovne autorizacije 0B.4
 
-Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runtime pool. Sve poslovne rute izvan pilota odbija novi router. Provjera zdravlja nije poslovna ruta.
+Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Provjera zdravlja nije poslovna ruta.
 
-## Lokalni poslovni pilot (6)
+## Prilagođene poslovne rute (20)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -10,6 +10,21 @@ Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runt
 - `GET /seasons`
 - `GET /categories`
 - `GET /categories/:id`
+
+- `GET /schools`
+- `PATCH /schools/:id/status`
+- `POST /schools/:id/logo`
+- `POST /seasons`
+- `PATCH /seasons/:id`
+- `GET /seasons/:id/semesters`
+- `PATCH /seasons/:id/semesters/:kind`
+- `POST /categories`
+- `PATCH /categories/:id`
+- `GET /players`
+- `GET /players/:id`
+- `POST /players`
+- `PATCH /players/:id`
+- `POST /players/:id/change-category`
 
 ## Radna sesija (5)
 
@@ -19,28 +34,16 @@ Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runt
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (75)
+## Blokirano (63)
 
 - `GET /dashboard`
 - `GET /dashboard/advanced`
 - `GET /dashboard/advanced/calendar`
 - `GET /dashboard/advanced/obligations`
-- `GET /schools`
 - `POST /schools`
-- `PATCH /schools/:id/status`
-- `POST /schools/:id/logo`
 - `GET /users`
 - `POST /users`
 - `PATCH /users/:id`
-- `POST /seasons`
-- `PATCH /seasons/:id`
-- `POST /categories`
-- `PATCH /categories/:id`
-- `GET /players`
-- `GET /players/:id`
-- `POST /players`
-- `PATCH /players/:id`
-- `POST /players/:id/change-category`
 - `GET /players/:id/attendance`
 - `GET /trainings`
 - `GET /trainings/:id`
@@ -87,8 +90,6 @@ Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runt
 - `GET /scoring/events/:type/:id`
 - `POST /scoring/events/:type/:id`
 - `GET /players/:id/scoring`
-- `GET /seasons/:id/semesters`
-- `PATCH /seasons/:id/semesters/:kind`
 - `GET /trainings/:id/evaluation-editor`
 - `PATCH /trainings/:id/evaluation-editor/:playerId/baseline`
 - `GET /players/:id/semester-progress`
@@ -97,9 +98,12 @@ Putanje su relativne prema prefiksu `/api`. Lokalni pilot zahtijeva zaseban runt
 - `GET /categories/:id/periodic-evaluations`
 - `POST /categories/:id/periodic-evaluations`
 
+- `GET /trainings/:id/roster`
+- `POST /trainings/:id/roster`
+
 ## Inventar ugovora repozitorija (93)
 
-Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Pilot koristi ograničene upite na istom transakcijskom klijentu. Ponovna uporaba ovih metoda u novom modelu traži izričitu provjeru svakog upita, pomoćnih poziva i izvoza.
+Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Novi model koristi ograničene upite i odabrane metode repozitorija na istom transakcijskom klijentu. Ponovna uporaba ovih metoda u novom modelu traži izričitu provjeru svakog upita, pomoćnih poziva i izvoza.
 
 - `ping`
 - `isTokenRevoked`

@@ -1,20 +1,18 @@
 import { Router, type Request, type Response } from 'express';
-import { withPgTransaction, type PgConnectionLike, type QueryableDb } from '../db/postgres.ts';
+import { withPgTransaction, type PgConnectionLike } from '../db/postgres.ts';
 import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 import { uuidPattern, WorkSessionError } from '../security/work-sessions.ts';
+import { PostgresRepository } from '../db/postgres-repository.ts';
+import { RepositoryError } from '../db/repository.ts';
+import { registerMasterDataRoutes, type BusinessHandler, type SchoolScope } from './business-master-data.ts';
 import { contextVersion } from './work-session-api.ts';
-
-interface SchoolScope {
-  school_id: string;
-  effective_role: string;
-  session_expires_at: string;
-}
 
 export function createBusinessContextRouter(pool: PgConnectionLike, auth: SupabaseAuthProvider) {
   const router = Router();
   const endpoint = (
-    handler: (db: QueryableDb, scope: SchoolScope, req: Request) => Promise<object>,
-    write = false,
+    handler: BusinessHandler,
+    operation?: string,
+    allowGlobal = false,
   ) => async (req: Request, res: Response) => {
     try {
       if (req.get('X-Work-Session-Protocol') !== '1') throw new WorkSessionError(426, 'WORK_SESSION_PROTOCOL_REQUIRED');
@@ -25,7 +23,8 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       const verified = token ? await auth.verifyAccessToken(token) : null;
       if (!verified?.workSession) throw new WorkSessionError(401, 'INVALID_ACCESS_TOKEN');
 
-      const payload = await withPgTransaction(pool, async (db) => {
+      const write = operation !== undefined;
+      const response = await withPgTransaction(pool, async (db) => {
         const { rows: [role] } = await db.query(
           `SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
                   r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication,
@@ -34,14 +33,24 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                   EXISTS(SELECT 1 FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     WHERE c.relowner = r.oid AND n.nspname IN ('public', 'academy_business_private')) AS owns_tables,
-                  (SELECT count(*) = 3 FROM pg_catalog.pg_class c
+                  (SELECT count(*) = 6 FROM pg_catalog.pg_class c
                     WHERE c.relnamespace = 'public'::regnamespace
-                      AND c.relname IN ('schools', 'seasons', 'categories') AND c.relrowsecurity) AS rls_enabled
+                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history')
+                      AND c.relrowsecurity) AS rls_enabled,
+                  EXISTS(SELECT 1 FROM pg_catalog.pg_class c
+                    WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                      AND (has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR
+                        EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid
+                          AND a.attnum > 0 AND NOT a.attisdropped
+                          AND a.attname IN ('id','school_id','is_demo','created_at')
+                          AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE')) OR
+                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history')
+                         AND has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))) AS excess_grants
            FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`,
         );
         if (!role || role.login !== 'academy_business_runtime' || role.effective !== role.login ||
             role.rolsuper || role.rolbypassrls || role.rolcreaterole || role.rolcreatedb || role.rolinherit ||
-            role.rolreplication || role.can_create || role.has_membership || role.owns_tables || !role.rls_enabled) {
+            role.rolreplication || role.can_create || role.has_membership || role.owns_tables || !role.rls_enabled || role.excess_grants) {
           throw new WorkSessionError(503, 'BUSINESS_RUNTIME_UNSAFE');
         }
         const proof = verified.workSession!;
@@ -50,19 +59,42 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
           [verified.authUserId, proof.id, sessionId, version, proof.passwordAuthenticatedAt, proof.expiresAt, write],
         );
         const requested = req.query.schoolId;
-        if (!scope || (requested !== undefined && requested !== scope.school_id)) {
+        if (!scope || (!scope.school_id && !allowGlobal) || (requested !== undefined && requested !== scope.school_id)) {
           throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
         }
-        const result = await handler(db, scope, req);
-        if (proof.expiresAt * 1000 <= Date.now() || Date.parse(scope.session_expires_at) <= Date.now()) {
-          throw new WorkSessionError(401, 'SESSION_EXPIRED');
+        if (write) await db.query('SAVEPOINT business_mutation');
+        const target = typeof req.params.id === 'string' && uuidPattern.test(req.params.id) ? req.params.id : null;
+        try {
+          const result = await handler(db, scope, req);
+          if (proof.expiresAt * 1000 <= Date.now() || Date.parse(scope.session_expires_at) <= Date.now()) {
+            throw new WorkSessionError(401, 'SESSION_EXPIRED');
+          }
+          if (write) {
+            await db.query('SET CONSTRAINTS ALL IMMEDIATE');
+            await db.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'success', target]);
+          }
+          await db.query('SELECT public.seal_academy_business_scope()');
+          return { result };
+        } catch (error) {
+          if (!write) throw error;
+          await db.query('ROLLBACK TO SAVEPOINT business_mutation');
+          await db.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'denied', target]);
+          await db.query('SELECT public.seal_academy_business_scope()');
+          return { error };
         }
-        return result;
       });
-      return res.json(payload);
+      if ('error' in response) throw response.error;
+      return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create'].includes(operation ?? '') ? 201 : 200).json(response.result);
     } catch (error) {
+      if (error instanceof RepositoryError) return res.status(error.status).json({ error: error.message });
       if (error instanceof WorkSessionError) return res.status(error.status).json({ error: error.code });
       if (error && typeof error === 'object' && 'code' in error) {
+        if (error.code === '23514') return res.status(409).json({
+          error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR',
+            'ACTIVATION_REQUIRES_ADMIN_GUARD'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
+        });
+        if (error.code === '23505') return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
+        if (error.code === '23503') return res.status(409).json({ error: 'INVALID_RESOURCE_LINK' });
         if (error.code === '42501') return res.status(403).json({ error: 'CONTEXT_NOT_AVAILABLE' });
         if (error.code === '40001' || error.code === '40P01') return res.status(409).json({
           error: error instanceof Error && error.message === 'STALE_CONTEXT' ? 'STALE_CONTEXT' : 'CONCURRENT_CHANGE',
@@ -74,7 +106,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
 
   const getSchool = endpoint(async (db, scope, req) => {
     if (req.params.id && req.params.id !== scope.school_id) throw new WorkSessionError(404, 'SCHOOL_NOT_FOUND');
-    const { rows: [school] } = await db.query('SELECT * FROM public.schools WHERE id = $1', [scope.school_id]);
+    const school = scope.school_id && await new PostgresRepository({ transactionClient: db }).getSchoolById(scope.school_id);
     if (!school) throw new WorkSessionError(404, 'SCHOOL_NOT_FOUND');
     return { school };
   });
@@ -94,20 +126,19 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       return typeof value === 'string' ? value.trim() : null;
     });
     const sql = fields.map((field, index) => `${field} = coalesce($${index + 2}, ${field})`).join(', ');
-    const { rows: [school] } = await db.query(
-      `UPDATE public.schools SET ${sql} WHERE id = $1 RETURNING *`, [scope.school_id, ...values],
-    );
+    await db.query(`UPDATE public.schools SET ${sql} WHERE id = $1`, [scope.school_id, ...values]);
+    const school = scope.school_id && await new PostgresRepository({ transactionClient: db }).getSchoolById(scope.school_id);
     if (!school) throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
     return { school };
-  }, true));
+  }, 'school_profile'));
 
   router.get('/seasons', endpoint(async (db, scope) => {
-    if (scope.effective_role === 'PARENT') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
-    return { seasons: (await db.query('SELECT * FROM public.seasons WHERE school_id = $1 ORDER BY name DESC', [scope.school_id])).rows };
+    if (!scope.school_id || scope.effective_role === 'PARENT') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+    return { seasons: await new PostgresRepository({ transactionClient: db }).listSeasons(scope.school_id) };
   }));
 
   const getCategories = endpoint(async (db, scope, req) => {
-    if (scope.effective_role === 'PARENT') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+    if (!scope.school_id || scope.effective_role === 'PARENT') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
     const season = req.query.seasonId ?? null;
     const category = req.params.id ?? null;
     if ([season, category].some((value) => value !== null && (typeof value !== 'string' || !uuidPattern.test(value)))) {
@@ -127,5 +158,6 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   });
   router.get('/categories', getCategories);
   router.get('/categories/:id', getCategories);
+  registerMasterDataRoutes(router, endpoint);
   return router;
 }

@@ -367,10 +367,17 @@ function mapMatchAppearance(row: Record<string, unknown>): MatchAppearance {
 
 export class PostgresRepository implements AcademyRepository {
   public readonly storageBackend = 'database' as const;
-  private readonly pool: PgConnectionLike;
+  private readonly pool: QueryableDb;
+  private readonly transaction: <T>(run: (db: QueryableDb) => Promise<T>) => Promise<T>;
 
-  constructor(pool: PgConnectionLike) {
-    this.pool = pool;
+  constructor(connection: PgConnectionLike | { transactionClient: QueryableDb }) {
+    if ('transactionClient' in connection) {
+      this.pool = connection.transactionClient;
+      this.transaction = (run) => run(connection.transactionClient);
+    } else {
+      this.pool = connection;
+      this.transaction = (run) => withPgTransaction(connection, run);
+    }
   }
 
   public async ping(): Promise<boolean> {
@@ -588,7 +595,7 @@ export class PostgresRepository implements AcademyRepository {
     input: CreateSchoolInput
   ): Promise<{ school: School; initial_admin: PublicUser | null }> {
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         if (input.initial_admin) {
           const emailNormalized = input.initial_admin.email.trim().toLowerCase();
           const dupRes = await client.query(
@@ -832,7 +839,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async createUser(input: CreateUserInput): Promise<PublicUser> {
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const normalizedEmail = input.email.trim().toLowerCase();
         const dupRes = await client.query(
           'SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
@@ -917,7 +924,7 @@ export class PostgresRepository implements AcademyRepository {
   public async updateUser(userId: string, patch: UpdateUserInput): Promise<PublicUser | null> {
     if (!isUuid(userId)) return null;
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const existingRes = await client.query('SELECT * FROM public.users WHERE id = $1 LIMIT 1', [
           userId,
         ]);
@@ -1156,7 +1163,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async createSeason(input: CreateSeasonInput): Promise<Season> {
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         if (input.is_current) {
           await client.query(
             'UPDATE public.seasons SET is_current = FALSE, updated_at = NOW() WHERE school_id = $1 AND is_current = TRUE',
@@ -1186,7 +1193,7 @@ export class PostgresRepository implements AcademyRepository {
   public async updateSeason(seasonId: string, patch: UpdateSeasonInput): Promise<Season | null> {
     if (!isUuid(seasonId)) return null;
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const existingRes = await client.query('SELECT * FROM public.seasons WHERE id = $1 LIMIT 1', [
           seasonId,
         ]);
@@ -1371,7 +1378,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async createCategory(input: CreateCategoryInput): Promise<CategoryWithDetails> {
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const id = crypto.randomUUID();
         const res = await client.query(
           `INSERT INTO public.categories (id, school_id, season_id, name, age_group, active)
@@ -1402,7 +1409,7 @@ export class PostgresRepository implements AcademyRepository {
   ): Promise<CategoryWithDetails | null> {
     if (!isUuid(categoryId)) return null;
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const existingRes = await client.query('SELECT * FROM public.categories WHERE id = $1 LIMIT 1', [
           categoryId,
         ]);
@@ -1606,7 +1613,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async createPlayer(input: CreatePlayerInput): Promise<PlayerWithDetails> {
     try {
-      return await withPgTransaction(this.pool, async (client) => {
+      return await this.transaction(async (client) => {
         const playerId = crypto.randomUUID();
         const playerRes = await client.query(
           `INSERT INTO public.players (
@@ -1714,7 +1721,7 @@ export class PostgresRepository implements AcademyRepository {
     input: ChangePlayerCategoryInput
   ): Promise<PlayerWithDetails | null> {
     if (!isUuid(playerId) || !isUuid(input.new_category_id)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.transaction(async (client) => {
       const pRes = await client.query('SELECT * FROM public.players WHERE id = $1 LIMIT 1', [playerId]);
       if (!pRes.rows[0]) return null;
       const player = mapPlayer(pRes.rows[0]);
@@ -2256,7 +2263,7 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision) {
-    await withPgTransaction(this.pool, async (db) => {
+    await this.transaction(async (db) => {
       const { rows } = await db.query(
         'SELECT id FROM public.training_sessions WHERE id = $1 AND school_id = $2 AND category_id = $3 AND season_id = $4 AND session_date = $5::date AND status <> \'cancelled\' FOR UPDATE',
         [training.id, training.school_id, training.category_id, training.season_id, training.session_date]);
@@ -2330,7 +2337,7 @@ export class PostgresRepository implements AcademyRepository {
     input: UpsertAttendanceInput
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
     if (!isUuid(trainingId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.transaction(async (client) => {
       const trRes = await client.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1 FOR UPDATE', [
         trainingId,
       ]);
@@ -2630,7 +2637,7 @@ export class PostgresRepository implements AcademyRepository {
     patch: UpdateEvaluationInput
   ): Promise<PlayerEvaluationWithDetails | null> {
     if (!isUuid(evaluationId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.transaction(async (client) => {
       const existingRes = await client.query(
         'SELECT * FROM public.player_evaluations WHERE id = $1 FOR UPDATE',
         [evaluationId]
@@ -2865,7 +2872,7 @@ export class PostgresRepository implements AcademyRepository {
     patch: UpdateDevelopmentPlanInput
   ): Promise<DevelopmentPlanWithDetails | null> {
     if (!isUuid(planId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.transaction(async (client) => {
       const existingRes = await client.query(
         'SELECT * FROM public.development_plans WHERE id = $1 LIMIT 1',
         [planId]
@@ -3091,7 +3098,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async saveTournament(tournament: Tournament): Promise<Tournament> {
     const t = tournament;
-    return withPgTransaction(this.pool, async (db) => {
+    return this.transaction(async (db) => {
       await db.query(`INSERT INTO public.tournaments (
         id, school_id, category_id, season_id, name, organizer, location, start_date, end_date,
         participant_count, duration_minutes, placement, status, notes
@@ -3287,7 +3294,7 @@ export class PostgresRepository implements AcademyRepository {
     input: UpsertMatchAppearancesInput
   ): Promise<{ match: MatchSessionWithDetails; roster: MatchRosterItem[] } | null> {
     if (!isUuid(matchId)) return null;
-    return withPgTransaction(this.pool, async (client) => {
+    return this.transaction(async (client) => {
       const mRes = await client.query('SELECT * FROM public.matches WHERE id = $1 LIMIT 1', [matchId]);
       if (!mRes.rows[0]) return null;
       let match = mapMatch(mRes.rows[0]);

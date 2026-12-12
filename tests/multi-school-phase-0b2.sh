@@ -86,7 +86,7 @@ SQL
   wait "$second"
 
   if [[ "${PHASE_0B4_PRESERVE:-}" == 1 ]]; then
-    for migration in supabase/migrations/00{13,14,15}_*.sql; do
+    for migration in supabase/migrations/00{13,14,15,16}_*.sql; do
       apply "$database" "$migration"
     done
   fi

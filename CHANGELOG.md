@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalna administracija i matični podaci 0B.4.2
+
+- Prošireni su lokalni poslovni kontekst, RLS i audit za administraciju škola te sezone, polugodišta, kategorije i igrače.
+- Inventar uključuje obje rute potvrđenog popisa treninga. Zadržane su blokade za buduće podfaze i ovisnosti 0B.5.
+
 ## 2026-12-12 — Lokalni autorizacijski pilot 0B.4
 
 - Dodani su 0014 i 0015 za zasebni PostgreSQL poslovni runtime, ograničeni RLS i odgođenu provjeru posljednjeg administratora.

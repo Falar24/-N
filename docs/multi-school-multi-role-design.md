@@ -350,3 +350,34 @@ NK Demo manifest i paket ostaju neizmijenjeni. Uz 0011–0013 dodatno pregledati
 Povijesne operacije, masovne mutacije, izračuni, agregati, izvješća i izvozi naslijeđenog repozitorija imaju neovisne upite i različita pravila po kategoriji zapisa. Uključivanje tih ruta samo zamjenom korisničke uloge u zahtjevu pustilo bi upite prije dokazivanja opsega, a preusmjeravanje na postojeći privilegirani pool zaobišlo bi novi RLS. Zato ostaju blokirani Dashboard, korisnici, igrači, polugodišta, treninzi i potvrđeni popisi, prisutnost, disciplina, evaluacije, razvoj, utakmice, turniri, analitika, izvješća, svi izvozi i roditeljski portal. Blokirane su i ostale školske, sezonske i kategorijske mutacije. Njihova lokalna prilagodba, izravni Data API i testovi poslovnih agregata, skupnih upisa i PDF/CSV/Excel izvoza ostaju uvjeti za zatvaranje 0B.4.
 
 Produkcijska uloga backenda ostaje WARNING. Anonimni REST je ranije odbijen, autentificirani test ostaje UNKNOWN zbog PGRST301, a pg_graphql nije omogućen prema dostavljenom nalazu. Produkcijska evidencija i završna sinkronizacija članstava ostaju obvezne.
+
+## 0B.4 – redoslijed lokalnih podfaza
+
+| Podfaza | Opseg |
+| --- | --- |
+| 0B.4.1 | Postojeći sigurnosni temelj i pilot |
+| 0B.4.2 | Administracija i matični podaci |
+| 0B.4.3 | Treninzi, prisutnost i disciplina |
+| 0B.4.4 | Performanse, evaluacije i individualni razvoj |
+| 0B.4.5 | Utakmice i turniri |
+| 0B.4.6 | Dashboard, analitika i izvješća |
+| 0B.4.7 | Roditeljski portal |
+| 0B.4.8 | Završna sigurnosna konsolidacija |
+
+### 0B.4.2 – administracija i matični podaci
+
+Ovo poglavlje nadopunjuje prethodnu matricu pilota. [Inventar poslovnih ruta](multi-school-business-inventory.md) sadrži 20 prilagođenih i 63 blokirane poslovne rute. Pet ruta radne sesije vodi se odvojeno. U inventar su dodani dinamički registrirani GET i POST za potvrđeni popis treninga, koji pripadaju podfazi 0B.4.3.
+
+- **Globalni SUPERADMIN** može pregledati škole s administrativnim brojevima i promijeniti njihov status. Aktivacija traži uključenu transakcijsku zaštitu administratora i najmanje jednog efektivno aktivnog školskog administratora. Platform Administration izuzet je iz redovnog popisa i promjene statusa. Kreiranje škole ostaje blokirano. Trenutačni ugovor kreira aktivnu školu, a stvaranje pripadajućeg administratora ovisi o 0B.5. Nema trajnog brisanja.
+- **SCHOOL_ADMIN i SUPERADMIN u administrativnom školskom kontekstu** upravljaju profilom, logotipom, sezonama i kategorijama isključivo aktivne škole. Logotip je postojeće polje `schools.logo` s data URL-om, bez poziva Supabase Storageu. Umetanje i uklanjanje logotipa dio je iste SQL transakcije. Izmjena polugodišta ostaje samo za SCHOOL_ADMIN, uz postojeće okidače za zaštitu evaluacija. Prilikom odabira aktualne sezone prethodna se razrješava u istoj transakciji. Dodjele trenera kroz zahtjeve za kategorije ostaju blokirane do 0B.5.
+- **Matični podaci igrača** dostupni su školskom administratoru i trenerima s odgovarajućim aktivnim zaduženjem. Glavni trener može upisivati i uređivati igrače svojeg opsega, a pomoćni trener čita. Sistemski i administrativni SUPERADMIN te PARENT nemaju pristup tim rutama. Pri promjeni kategorije provjeravaju se izvorna i odredišna kategorija. Prijenos zaključava red igrača i provjerava jedinstven otvoren povijesni zapis te kronologiju. Stari zapis se zatvara i dodaje novi, uz očuvanje UUID-a igrača i referenci. Prikaz povijesti trenera filtrira se po kategoriji povijesnog retka. Sportske podređene rute ostaju blokirane.
+
+[0016](../supabase/migrations/0016_administration_master_data.sql) proširuje namjenski runtime stupčanim privilegijama nad matičnim tablicama i ograničavajućim RLS pravilima za školu, kategoriju i ulogu. Stari RLS izrazi ostaju na poznatim naslijeđenim ulogama. Runtime ne koristi stare pomoćnike s JWT tvrdnjama i nema njihovu EXECUTE ovlast. U svakoj poslovnoj transakciji provjeravaju se stvarni login, efektivna uloga, članstva uloga, vlasništvo, RLS i efektivne nedopuštene tablične privilegije, uključujući one stečene kroz PUBLIC. PostgreSQL repozitorij pozvan iz ovog routera koristi isti transakcijski klijent bez otvaranja druge transakcije.
+
+Privatni `request_scope` ovlašten je samo za točan backend PID i ID transakcije. Na uspješnom završetku uklanjaju se identitet, škola, uloga, razlog i kategorije iz retka, a oznaka transakcije zadržava zabranu drugog vezivanja. Pri rollbacku novi opseg se poništava. Operaterska funkcija `academy_business_private.prune_closed_backends()` uklanja do 1000 redaka bez živog backenda, preskače zaključane retke i nije dostupna runtimeu. Nije dodan produkcijski raspored održavanja. Aktivni backend pri ponovnoj uporabi zamjenjuje prošli red, a stari ID transakcije nikad ne otvara novi pristup.
+
+Administrativne mutacije bilježe aktera, sesiju, školu kad je poznata, efektivnu ulogu, kod radnje, razlog školskog administrativnog konteksta i ishod. Zapis odbijene operacije zadržava se nakon povrata na savepoint. Rute odbijene prije uspostave vjerodostojnog poslovnog konteksta ne pripisuju se izmišljenom akteru ili školi.
+
+NK Demo i NK MARSA ostaju očuvani. Nova dopuna manifesta mora obuhvatiti provjeru efektivnih 0016 politika i privilegija te dokazati da nova auditna tablica i održavanje opsega nemaju nuspojave u operaciji nad demonstracijom. Izvorni manifest i fail-closed paket za uklanjanje ostaju neizmijenjeni. Ova faza ne uklanja školu ili podatke.
+
+Produkcijska aktivacija ostaje blokirana. Potrebni su završna sinkronizacija, migracijska evidencija, provjera stvarnog runtimea i autentificiranog Data API-ja, usklađivanje efektivnih grantova te neovisna potvrda Autha. Ove se provjere ne zamjenjuju lokalnim simulacijama.
