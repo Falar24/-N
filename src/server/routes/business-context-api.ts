@@ -1,3 +1,4 @@
+import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
 import { EventResponse, registerMatchBusinessRoutes } from './business-events.ts';
 import { Router, type Request, type Response } from 'express';
 import type { QueryResultRow } from 'pg';
@@ -105,6 +106,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         }
       });
       if ('error' in response) throw response.error;
+      if (response.result instanceof ReportingResponse) return response.result.send(res);
       if (response.result instanceof EventResponse) return res.status(response.result.status).json(response.result.body);
       return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create', 'training_create', 'scoring_rule',
         'evaluation_create', 'plan_create', 'periodic_evaluation_create'].includes(operation ?? '') ? 201 : 200).json(response.result);
@@ -186,6 +188,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
   registerMatchBusinessRoutes(router, endpoint);
+  registerReportingBusinessRoutes(router, endpoint);
   registerTrainingBusinessRoutes(router, endpoint);
   registerEvaluationBusinessRoutes(router, endpoint);
   return router;

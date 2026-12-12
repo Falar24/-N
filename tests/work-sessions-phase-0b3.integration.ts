@@ -256,7 +256,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -319,7 +319,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   error(await coachGet('/categories/' + categoryAssistant), 404, 'CATEGORY_NOT_FOUND');
   error(await coachGet('/categories/' + categoryOther), 404, 'CATEGORY_NOT_FOUND');
   error(await coachGet('/seasons?schoolId=' + schoolB), 403, 'CONTEXT_NOT_AVAILABLE');
-  error(await coachGet('/reports/generated-xlsx'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await coachGet('/parent/reports/options'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
   assert.equal((await coachGet('/players')).status, 200);
   error(await inContext('/schools/current', global.token, global.sessionId, coachContext.contextVersion,
     'GET', undefined, unsafeBusiness), 503, 'BUSINESS_RUNTIME_UNSAFE');
@@ -983,6 +983,85 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal(assistantReference.overall_rating, 8);
   assert.deepEqual(assistantReference.history, []);
 
+  // Every report, including each binary export, binds the current context.
+  const aggregate = await inContext('/dashboard/advanced', platformLogin.token, platformLogin.sessionId, platformContext.contextVersion);
+  assert.equal(aggregate.status, 200, JSON.stringify(aggregate.body));
+  assert.equal(aggregate.body.scope.schoolId, null);
+  assert.ok(aggregate.body.global.schools.total >= 2);
+  assert.equal(aggregate.body.history, null);
+  const localAggregate = await inContext('/dashboard', separateAdmin.token, separateAdmin.sessionId, separateContext.contextVersion);
+  assert.equal(localAggregate.status, 200, JSON.stringify(localAggregate.body));
+  assert.equal(localAggregate.body.total_schools, 1);
+  error(await inContext('/analytics', platformLogin.token, platformLogin.sessionId, platformContext.contextVersion),
+    403, 'CONTEXT_NOT_AVAILABLE');
+  error(await inContext('/reports/metadata', separateAdmin.token, separateAdmin.sessionId, separateContext.contextVersion),
+    403, 'CONTEXT_NOT_AVAILABLE');
+  for (const route of ['/dashboard', '/dashboard/advanced', '/dashboard/advanced/calendar', '/dashboard/advanced/obligations',
+    '/reports/metadata', '/reports/preview']) {
+    const response = await historicalApi(route);
+    assert.equal(response.status, 200, JSON.stringify({ route, body: response.body }));
+  }
+  const isolated = await historicalApi('/analytics?categoryId=' + categoryId);
+  assert.equal(isolated.status, 403);
+  const oldAnalytics = await historicalApi('/analytics?categoryId=' + categoryHead + '&playerId=' + playerId);
+  assert.equal(oldAnalytics.status, 200, JSON.stringify(oldAnalytics.body));
+  assert.ok(oldAnalytics.body.analytics.details.player_profile);
+  assert.equal(oldAnalytics.body.analytics.details.player_profile.id, playerId);
+  assert.equal((await historicalApi('/analytics?seasonId=' + seasonA + '&statSource=periodic&statSemester=autumn')).status, 200);
+
+  const configuration = {
+    template: 'category', language: 'hr', categoryId: categoryHead, periods: [{ kind: 'all' }],
+    tables: true, charts: true, title: '', conclusion: '', recommendations: '',
+    sections: ['overview', 'training', 'attendance', 'scoring', 'progress', 'results', 'players'],
+  };
+  error(await historicalApi('/analytics?schoolId=' + schoolB), 403, 'CONTEXT_NOT_AVAILABLE');
+  const deniedReport = await historicalApi('/reports/generate', 'POST',
+    { configuration: { ...configuration, categoryId: categoryId } });
+  assert.equal(deniedReport.status, 403);
+  const parentTemplate = await historicalApi('/reports/generate', 'POST',
+    { configuration: { ...configuration, template: 'parent', playerId, sections: ['profile'] } });
+  assert.equal(parentTemplate.status, 403);
+  const generated = await historicalApi('/reports/generate', 'POST', { configuration });
+  assert.equal(generated.status, 200, JSON.stringify(generated.body));
+  const reportRevision = generated.body.document.revision;
+  const exportRequest = (route: string, contextVersion = historicalCoach.contextVersion, payload = { configuration, revision: reportRevision }) =>
+    fetch(business + '/api' + route, {
+      method: 'POST', body: JSON.stringify(payload),
+      headers: { Authorization: 'Bearer ' + historicalLogin.token, 'Content-Type': 'application/json',
+        'X-Work-Session-Protocol': '1', 'X-Work-Session-Id': historicalLogin.sessionId, 'X-Context-Version': contextVersion },
+    });
+  assert.equal((await exportRequest('/reports/validate-print')).status, 204);
+  const csv = await exportRequest('/reports/generated-csv');
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get('content-type') ?? '', /text\/csv/);
+  const xlsx = await exportRequest('/reports/generated-xlsx');
+  assert.equal(xlsx.status, 200);
+  assert.equal(Buffer.from(await xlsx.arrayBuffer()).subarray(0, 2).toString(), 'PK');
+  const staleExport = await exportRequest('/reports/generated-xlsx', undefined, { configuration, revision: '0'.repeat(64) });
+  assert.equal(staleExport.status, 409);
+  const legacyCsv = await fetch(business + '/api/reports/csv?categoryId=' + categoryHead, {
+    headers: { Authorization: 'Bearer ' + historicalLogin.token, 'X-Work-Session-Protocol': '1',
+      'X-Work-Session-Id': historicalLogin.sessionId, 'X-Context-Version': historicalCoach.contextVersion },
+  });
+  assert.equal(legacyCsv.status, 200);
+  assert.match(legacyCsv.headers.get('content-type') ?? '', /text\/csv/);
+
+  const scopedReporting = await runtime.connect();
+  try {
+    await scopedReporting.query('BEGIN');
+    const reportProof = proofs.get(historicalLogin.token)!;
+    await scopedReporting.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,false)',
+      [authId('multi'), reportProof.session, historicalLogin.sessionId, historicalCoach.contextVersion,
+        reportProof.authenticatedAt, now() + 120]);
+    assert.deepEqual((await scopedReporting.query('SELECT * FROM public.academy_reporting_players($1,$2,$3)',
+      [schoolB, [categoryOther], [playerId]])).rows, []);
+    assert.deepEqual((await scopedReporting.query("SELECT * FROM public.academy_dashboard_aggregate('2026-01-01','2026-12-31')")).rows, []);
+    await assert.rejects(scopedReporting.query('SELECT id FROM public.users'), { code: '42501' });
+  } finally {
+    await scopedReporting.query('ROLLBACK');
+    scopedReporting.release();
+  }
+
   // The evaluation write holds the existing assignment and context locks.
   const historicalProof = proofs.get(historicalLogin.token)!;
   const concurrentEvaluation = await runtime.connect();
@@ -1004,6 +1083,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     assert.equal(revoked, false);
     await concurrentEvaluation.query('COMMIT');
     await revocation;
+    assert.equal((await exportRequest('/reports/generated-xlsx')).status, 403);
     error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { notes: 'Revoked' }), 404, 'EVALUATION_NOT_FOUND');
     await pool.query(`
       INSERT INTO public.school_coach_assignments(school_id,category_id,user_id,assignment_role) VALUES($1,$2,$3,'HEAD_COACH')
@@ -1017,6 +1097,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     assert.equal(selected, false);
     await concurrentEvaluation.query('COMMIT');
     assert.equal((await switching).status, 200);
+    assert.equal((await exportRequest('/reports/validate-print')).status, 409);
     error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { notes: 'Stale' }), 409, 'STALE_CONTEXT');
   } finally {
     await concurrentEvaluation.query('ROLLBACK');

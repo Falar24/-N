@@ -534,6 +534,11 @@ export class PostgresRepository implements AcademyRepository {
 
   public async getDashboardSummary(user: User, scopedSchoolId: string, filters: DashboardScopeQuery = {}): Promise<DashboardSummary> {
     if (user.role === UserRole.SUPERADMIN) {
+      if (this.scopedBusiness) {
+        const totals = await this.getDashboardGlobal('0001-01-01', '0001-01-01');
+        return { role: user.role, total_schools: Number(totals.schools.total), active_schools: Number(totals.schools.active),
+          total_users: Number(totals.users.active) + Number(totals.users.inactive) };
+      }
       const [schoolsRes, usersRes] = await Promise.all([
         this.pool.query(
           `SELECT COUNT(*)::int AS total_schools,
@@ -1294,6 +1299,13 @@ export class PostgresRepository implements AcademyRepository {
     categories: Category[]
   ): Promise<CategoryWithDetails[]> {
     if (categories.length === 0) return [];
+    if (this.scopedBusiness) {
+      const { rows } = await db.query<{ category: CategoryWithDetails }>(
+        'SELECT public.academy_business_category_details(c.id) AS category FROM unnest($1::uuid[]) c(id)',
+        [categories.map((category) => category.id)],
+      );
+      return rows.flatMap(({ category }) => category ? [category] : []);
+    }
     const catIds = categories.map((c) => c.id);
     const seasonIds = Array.from(new Set(categories.map((c) => c.season_id)));
 
@@ -3544,7 +3556,9 @@ export class PostgresRepository implements AcademyRepository {
       const args: unknown[] = [schoolId, categoryIds, seasonIds];
       const byChild = perPlayer && childId ? ` AND player_id = $${args.push(childId)}::uuid` : '';
       return this.pool.query(
-        `SELECT fact.*${table === 'training_sessions' ? ', ' + this.rosterProjection('fact') : ''} FROM public.${table} fact WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
+        `SELECT ${this.scopedBusiness && table === 'semester_baselines'
+          ? `fact.school_id,fact.season_id,fact.kind,fact.player_id,fact.category_id,fact.training_id,fact.evaluation_id,fact.training_date,fact.technical_rating,fact.tactical_rating,fact.physical_rating,fact.mental_rating,fact.overall_rating,fact.sport_adjustment,'[]'::jsonb AS history`
+          : 'fact.*'}${table === 'training_sessions' ? ', ' + this.rosterProjection('fact') : ''} FROM public.${table} fact WHERE school_id = $1 AND category_id = ANY($2::uuid[]) AND season_id = ANY($3::uuid[])
          AND EXISTS (SELECT 1 FROM public.categories c WHERE c.id = fact.category_id AND c.season_id = fact.season_id AND c.school_id = $1)${byChild}`,
         args
       );
@@ -3564,7 +3578,9 @@ export class PostgresRepository implements AcademyRepository {
       ]);
     const playerIds = [...new Set([...([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
       .flatMap(({ rows }) => rows.map((row) => String(row.player_id)))), ...trainings.rows.flatMap((row) => (row.confirmed_roster ?? []) as string[])])];
-    const players = await this.pool.query(
+    const players = this.scopedBusiness
+      ? await this.pool.query('SELECT * FROM public.academy_reporting_players($1,$2,$3)', [schoolId, categoryIds, playerIds])
+      : await this.pool.query(
       childId ? 'SELECT * FROM public.players WHERE school_id = $1 AND id = $2'
         : 'SELECT * FROM public.players WHERE school_id = $1 AND (category_id = ANY($2::uuid[]) OR id = ANY($3::uuid[]))',
       childId ? [schoolId, childId] : [schoolId, categoryIds, playerIds]
@@ -3595,6 +3611,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async countDashboardCoaches(schoolId: string, categoryIds: Set<string>, assignedOnly: boolean) {
     const result = await this.pool.query(
+      this.scopedBusiness ? 'SELECT public.academy_dashboard_coaches($1,$2,$3) AS count' :
       `SELECT COUNT(*)::int AS count FROM public.users u WHERE u.school_id = $1 AND u.active
        AND u.role IN ('HEAD_COACH', 'ASSISTANT_COACH') AND (NOT $3::boolean OR EXISTS (
          SELECT 1 FROM public.coach_category_assignments a WHERE a.school_id = $1 AND a.user_id = u.id AND a.category_id = ANY($2::uuid[])
@@ -3604,6 +3621,7 @@ export class PostgresRepository implements AcademyRepository {
 
   public async getDashboardGlobal(from: string, to: string): Promise<DashboardGlobal> {
     const result = await this.pool.query(
+      this.scopedBusiness ? 'SELECT * FROM public.academy_dashboard_aggregate($1,$2)' :
       `SELECT
          (SELECT json_build_object('total', COUNT(*), 'active', COUNT(*) FILTER (WHERE active),
            'inactive', COUNT(*) FILTER (WHERE NOT active), 'registered', COUNT(*) FILTER
@@ -3656,9 +3674,13 @@ export class PostgresRepository implements AcademyRepository {
         ARRAY(SELECT row_to_json(t) FROM tournaments t) AS tournaments,
         ARRAY(SELECT row_to_json(h) FROM membership h) AS history,
         ARRAY(SELECT row_to_json(p) FROM (
-          SELECT id, category_id, joined_date, status FROM public.players
-          WHERE school_id = $1 AND (category_id IN (SELECT id FROM scope)
-            OR id IN (SELECT player_id FROM membership UNION SELECT player_id FROM attendance))
+          SELECT id, category_id, joined_date, status FROM
+          ${this.scopedBusiness
+            ? `public.academy_reporting_players($1,ARRAY(SELECT id FROM scope),
+                ARRAY(SELECT player_id FROM membership UNION SELECT player_id FROM attendance
+                  UNION SELECT unnest(confirmed_roster) FROM training))`
+            : `public.players WHERE school_id = $1 AND (category_id IN (SELECT id FROM scope)
+                OR id IN (SELECT player_id FROM membership UNION SELECT player_id FROM attendance))`}
         ) p) AS players,
         ARRAY(SELECT row_to_json(a) FROM attendance a) AS attendance,
         ARRAY(SELECT row_to_json(a) FROM (

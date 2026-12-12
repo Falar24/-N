@@ -111,6 +111,6 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Lokalno izvesti 0B.4.3 za treninge, potvrđene popise, prisutnost, pravila i disciplinu treninga.
 - [x] Lokalno izvesti 0B.4.4 za performanse, početne, periodične i završne evaluacije te individualni razvoj.
 - [x] Lokalno izvesti 0B.4.5 za utakmice, turnire, nastupe, disciplinu i evaluacije.
-- [ ] 0B.4.6 Dashboard, analitika i izvješća.
+- [x] Lokalno izvesti 0B.4.6 za Dashboard, analitiku i izvješća.
 - [ ] 0B.4.7 roditeljski portal.
 - [ ] 0B.4.8 završna sigurnosna konsolidacija.

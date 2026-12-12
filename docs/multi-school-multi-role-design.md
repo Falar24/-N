@@ -410,3 +410,8 @@ NK Demo manifest i paket ostaju neizmijenjeni. Verzijska dopuna prije uporabe pa
 ### 0B.4.5 – utakmice i turniri
 
 Migracija 0019 ograničava poslovni runtime na aktivnu školu, ulogu i kategoriju događaja. Povijesni nastupi, disciplina i evaluacije ograničavaju se prije agregiranja. Postojeći HTTP obrađivači nastupa, rezultata i discipline rade na istom transakcijskom klijentu. Pomoćni trener može evidentirati nastupe i rezultate kroz postojeći skupni ugovor. Upravljanje utakmicom i sastavom turnira traži glavnog trenera ili školskog administratora. Evaluira se turnir kao cjelina. Prije produkcijske primjene ostaju provjere stvarnog runtimea i Data API-ja te verzionirana provjera demonstracijskog paketa za nove ACL-ove i okidače. Roditeljski portal ostaje za 0B.4.7.
+
+
+### 0B.4.6 – Dashboard, analitika i izvješća
+
+Dashboard, napredni Dashboard, kalendar, obveze, analitika i oba ugovora izvješća koriste isti transakcijski kontekst i postojeće restriktivne RLS politike nad činjenicama. Migracija 0020 pruža ograničen prikaz povijesnih sudionika i zbirne brojače. GLOBAL SUPERADMIN ima globalne brojače, a administrativni kontekst ograničen je na aktivnu školu. Oba konteksta imaju samo zbirni pristup. Generiranje, potvrda ispisa, CSV i Excel ponovno vežu sesiju i ovlasti. Izvozi s revizijom ponovno grade dokument i uspoređuju reviziju. Roditeljski izvještaji ostaju blokirani. Produkcijska aktivacija i verifikacija efektivnog runtimea ostaju zasebne.

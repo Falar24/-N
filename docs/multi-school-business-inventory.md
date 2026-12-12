@@ -2,7 +2,7 @@
 
 Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
-## Potpuno prilagođene poslovne rute (60)
+## Potpuno prilagođene poslovne rute (72)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -69,6 +69,19 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `POST /matches/:id/appearances`
 - `GET /players/:id/scoring`
 
+- `GET /dashboard`
+- `GET /dashboard/advanced`
+- `GET /dashboard/advanced/calendar`
+- `GET /dashboard/advanced/obligations`
+- `GET /analytics`
+- `GET /reports/metadata`
+- `POST /reports/generate`
+- `POST /reports/generated-csv`
+- `POST /reports/generated-xlsx`
+- `POST /reports/validate-print`
+- `GET /reports/preview`
+- `GET /reports/csv`
+
 ## Djelomično prilagođene poslovne rute (0)
 
 ## Radna sesija (5)
@@ -79,29 +92,17 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (23)
+## Blokirano (11)
 
-- `GET /dashboard`
-- `GET /dashboard/advanced`
-- `GET /dashboard/advanced/calendar`
-- `GET /dashboard/advanced/obligations`
 - `POST /schools`
 - `GET /users`
 - `POST /users`
 - `PATCH /users/:id`
-- `GET /analytics`
-- `GET /reports/metadata`
-- `POST /reports/generate`
-- `POST /reports/generated-csv`
-- `POST /reports/generated-xlsx`
-- `POST /reports/validate-print`
 - `POST /parent/reports/generate`
 - `POST /parent/reports/generated-csv`
 - `POST /parent/reports/generated-xlsx`
 - `POST /parent/reports/validate-print`
 - `GET /parent/reports/options`
-- `GET /reports/preview`
-- `GET /reports/csv`
 - `GET /parent/children`
 - `GET /parent/children/:playerId`
 

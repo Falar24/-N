@@ -2,6 +2,10 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalni Dashboard, analitika i izvješća 0B.4.6
+
+- Postojeći izračuni, pregledi i izvozi koriste autorizirane retke poslovnog konteksta. Migracija `0020_reporting_business_scope.sql` dodaje uske povijesne projekcije i zbirne brojače bez novih izravnih ovlasti na tablicama.
+
 ## 2026-12-12 — Lokalne utakmice i turniri 0B.4.5
 
 - Dodani su ograničeni poslovni pristup utakmicama, turnirima i povezanim evidencijama te migracija `0019_competition_business_scope.sql`. Zadržani su postojeći izračuni i zadano isključena aktivacija.

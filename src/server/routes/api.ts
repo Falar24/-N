@@ -163,6 +163,11 @@ export function createApiRouter(
 ): Router {
   const router = Router();
   const auth = requireAuth(repo, supabaseAuth);
+  const legacyReportingRoute: ReportingRegistrar = (method, path, handler) => {
+    const guards = typeof path === 'string' && path.startsWith('/dashboard') ? [] :
+      [requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH)];
+    router[method](path, auth, ...guards, asyncHandler<AuthenticatedRequest>((req, res) => handler(req, res, repo)));
+  };
   const legacyEventRoute: EventRegistrar = (method, path, handler) => {
     const roles = method === 'get' && !path.startsWith('/scoring/events') ? []
       : [UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH,
@@ -290,44 +295,7 @@ export function createApiRouter(
     next();
   });
 
-  router.get(
-    '/dashboard',
-    auth,
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const user = req.auth!.user;
-      const { schoolId, seasonId, categoryId } = req.query;
-      if (Object.keys(req.query).some((key) => !['schoolId', 'seasonId', 'categoryId'].includes(key)) ||
-        [schoolId, seasonId, categoryId].some((value) => value !== undefined && !isNonEmptyString(value))) {
-        return res.status(400).json({ error: 'Invalid dashboard scope' });
-      }
-      if ((seasonId !== undefined || categoryId !== undefined) &&
-        (user.role === UserRole.PARENT || user.role === UserRole.SUPERADMIN)) {
-        return res.status(403).json({ error: 'Dashboard scope is not authorized' });
-      }
-      const requestedSchoolId = typeof schoolId === 'string' ? schoolId : undefined;
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
-      if (!scopedSchoolId) return;
-
-      if (seasonId !== undefined || categoryId !== undefined) {
-        const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
-        const selectedSeason = isNonEmptyString(seasonId) ? seasonId : category?.season_id;
-        const season = selectedSeason ? await repo.getSeasonById(selectedSeason) : null;
-        const assignments = category && dashboardCoach(user.role) ? await repo.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId) : null;
-        if ((categoryId && (!category || category.school_id !== scopedSchoolId || category.season_id !== selectedSeason ||
-          (assignments && !assignments.has(category.id)))) || (selectedSeason && season?.school_id !== scopedSchoolId)) {
-          return res.status(403).json({ error: 'Dashboard scope is not authorized' });
-        }
-        return res.json(await repo.getDashboardSummary(user, scopedSchoolId, { seasonId: selectedSeason, categoryId: category?.id }));
-      }
-      const summary = await repo.getDashboardSummary(user, scopedSchoolId);
-      return res.json(summary);
-    })
-  );
-
-  for (const [suffix, mode] of [['', 'summary'], ['/calendar', 'calendar'], ['/obligations', 'obligations']] as const) {
-    router.get('/dashboard/advanced' + suffix, auth,
-      asyncHandler<AuthenticatedRequest>((req, res) => advancedDashboard(repo, req, res, mode)));
-  }
+  registerReportingHandlers(legacyReportingRoute, 'dashboard');
 
   // ---------------------------------------------------------------------------
   // 3. SCHOOLS (SUPERADMIN PLATFORM + SCHOOL_ADMIN OWN SCHOOL)
@@ -2180,143 +2148,8 @@ export function createApiRouter(
   // ---------------------------------------------------------------------------
   // 13. ANALYTICS (PHASE 4)
   // ---------------------------------------------------------------------------
-  router.get(
-    '/analytics',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const caller = req.auth!.user;
-      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
-      if (!scopedSchoolId) return;
-
-      const seasonIdFilter =
-        typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL' ? req.query.seasonId : undefined;
-      const categoryIdFilter =
-        typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
-          ? req.query.categoryId
-          : undefined;
-
-      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
-      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
-
-      if (seasonIdFilter) {
-        const season = await repo.getSeasonById(seasonIdFilter);
-        if (!season || season.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
-        }
-      }
-
-      if (categoryIdFilter) {
-        const cat = await repo.getCategoryById(categoryIdFilter);
-        if (!cat || cat.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
-        }
-        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
-          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
-        }
-      }
-
-      const { dateFrom, dateTo, playerId, statSource, statSemester } = req.query;
-      const statistical = statSource !== undefined || statSemester !== undefined;
-      const statistics = (statSource === 'periodic' || statSource === 'final') && (statSemester === 'autumn' || statSemester === 'spring')
-        ? { source: statSource, semester: statSemester } as const : undefined;
-      if (statistical && (!statistics || !seasonIdFilter)) return res.status(400).json({ error: 'Select a season, half-season and confirmed evaluation source' });
-      if (playerId !== undefined && !isNonEmptyString(playerId)) return res.status(400).json({ error: 'Invalid player filter' });
-      if ((dateFrom !== undefined && !isCalendarDate(dateFrom)) || (dateTo !== undefined && !isCalendarDate(dateTo)) ||
-        (typeof dateFrom === 'string' && typeof dateTo === 'string' && dateFrom > dateTo)) {
-        return res.status(400).json({ error: 'Invalid analytics date range' });
-      }
-
-      const analytics = await repo.getAnalyticsOverview(scopedSchoolId, {
-        assignedCatIds,
-        statistics,
-        seasonId: seasonIdFilter,
-        categoryId: categoryIdFilter,
-        playerId: typeof playerId === 'string' ? playerId : undefined,
-        dateFrom: isCalendarDate(dateFrom) ? dateFrom : undefined,
-        dateTo: isCalendarDate(dateTo) ? dateTo : undefined,
-      });
-
-      return statistics ? res.json({ statistics: analytics.details.statistics }) : res.json({ analytics });
-    })
-  );
-
-  // ---------------------------------------------------------------------------
-  // 14. REPORTS & CSV EXPORTS (PHASE 4)
-  // ---------------------------------------------------------------------------
-  const reportRoles = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
-  router.get('/reports/metadata', auth, reportRoles, asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const caller = req.auth!.user;
-    const { schoolId, seasonId, categoryId } = req.query;
-    if ([schoolId, seasonId, categoryId].some((value) => value !== undefined && typeof value !== 'string')) {
-      return res.status(400).json({ error: 'Invalid report filter' });
-    }
-    const schools = caller.role === UserRole.SUPERADMIN
-      ? (await repo.listSchoolsWithCounts()).map(({ id, name }) => ({ id, name })) : [];
-    if (caller.role === UserRole.SUPERADMIN && !schoolId) return res.json({ schools });
-    const target = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
-    if (!target) return;
-    const season = typeof seasonId === 'string' ? seasonId : undefined;
-    const category = typeof categoryId === 'string' ? categoryId : undefined;
-    const meta = await reportMetadata(repo, target, caller, season, category);
-    const overview = await repo.getAnalyticsOverview(target, { assignedCatIds: meta.assignedCatIds, seasonId: season, categoryId: category });
-    return res.json({
-      schools, school: { id: meta.school.id, name: meta.school.name }, seasons: meta.seasons, semesters: meta.semesters,
-      categories: meta.categories.map(({ id, name, season_id }) => ({ id, name, season_id })),
-      tournaments: meta.tournaments.map(({ id, name, category_id, season_id }) => ({ id, name, category_id, season_id })),
-      players: overview.details.dashboard.players,
-    });
-  }));
-
-  const submitReport = asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const caller = req.auth!.user;
-    if (caller.role === UserRole.PARENT && req.body?.configuration?.template !== 'parent') {
-      return res.status(403).json({ error: 'Parent reports are restricted to linked children' });
-    }
-    const config = parseReportConfiguration(req.body?.configuration);
-    if (caller.role === UserRole.SUPERADMIN && !config.schoolId?.trim()) {
-      return res.status(400).json({ error: 'Select a school for the report' });
-    }
-    const target = await resolveScopedSchoolId(req, res, repo, config.schoolId);
-    if (!target) return;
-    const exporting = !req.path.endsWith('/generate');
-    const revision = req.body?.revision;
-    if (exporting && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
-      return res.status(400).json({ error: 'Invalid report revision' });
-    }
-    const document = config.template === 'parent'
-      ? await buildParentReport(repo, target, caller, config)
-      : await buildGeneratedReport(repo, target, caller, config);
-    if (!exporting) return res.json({ document });
-    if (revision !== document.revision) return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
-    if (req.path.endsWith('/validate-print')) return res.status(204).end();
-    const section = req.body?.section;
-    if (section !== undefined && (typeof section !== 'string' || !document.sections.some((item) => item.id === section && item.showTable))) {
-      return res.status(400).json({ error: 'Select a visible table section' });
-    }
-    if (req.path.endsWith('/generated-xlsx')) {
-      const { generatedReportXlsx } = await import('../report-xlsx.ts');
-      try {
-        const workbook = await generatedReportXlsx(document, section, config);
-        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        const suffix = section ? `-${section}` : '';
-        res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}${suffix}-${scoringToday()}.xlsx"`);
-        return res.send(workbook);
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'REPORT_XLSX_TOO_LARGE') {
-          return res.status(413).json({ error: error.message });
-        }
-        throw error;
-      }
-    }
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}-${scoringToday()}.csv"`);
-    return res.send(generatedReportCsv(document, section));
-  });
-  router.post(['/reports/generate', '/reports/generated-csv', '/reports/generated-xlsx', '/reports/validate-print'], auth, reportRoles, submitReport);
+  const submitReport = asyncHandler<AuthenticatedRequest>((req, res) => submitReportingRequest(req, res, repo));
+  registerReportingHandlers(legacyReportingRoute, 'reporting');
   const parentReportRole = requireRole(UserRole.PARENT);
   router.post(['/parent/reports/generate', '/parent/reports/generated-csv', '/parent/reports/generated-xlsx', '/parent/reports/validate-print'], auth, parentReportRole, submitReport);
   router.get('/parent/reports/options', auth, parentReportRole, asyncHandler<AuthenticatedRequest>(async (req, res) => {
@@ -2332,75 +2165,6 @@ export function createApiRouter(
     const scope = await parentReportScope(repo, caller.school_id, caller, selected);
     return res.json({ children, selected, seasons: scope.seasons, semesters: scope.semesters });
   }));
-
-  router.get(
-    ['/reports/preview', '/reports/csv'],
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      res.setHeader('Cache-Control', 'no-store');
-      const caller = req.auth!.user;
-      const { schoolId, type, lang, seasonId, categoryId, dateFrom, dateTo, periodLabel, revision } = req.query;
-      if (caller.role === UserRole.SUPERADMIN && (typeof schoolId !== 'string' || !schoolId.trim())) {
-        return res.status(400).json({ error: 'Select a school for the report' });
-      }
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
-      if (!scopedSchoolId) return;
-
-      const reportType = type ?? ReportType.ATTENDANCE;
-      if (typeof reportType !== 'string' || !VALID_REPORT_TYPES.has(reportType)) {
-        return res.status(400).json({ error: 'Invalid report type' });
-      }
-      const from = typeof dateFrom === 'string' ? dateFrom.trim() : dateFrom;
-      const to = typeof dateTo === 'string' ? dateTo.trim() : dateTo;
-      if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) ||
-        (typeof from === 'string' && typeof to === 'string' && from > to)) {
-        return res.status(400).json({ error: 'Invalid report date range' });
-      }
-      if (reportType === ReportType.ROSTER && (from || to)) {
-        return res.status(400).json({ error: 'The current roster does not accept a date range' });
-      }
-      if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
-        return res.status(400).json({ error: 'Invalid report revision' });
-      }
-
-      const seasonFilter = typeof seasonId === 'string' && seasonId !== 'ALL' ? seasonId : undefined;
-      const categoryFilter = typeof categoryId === 'string' && categoryId !== 'ALL' ? categoryId : undefined;
-      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
-      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
-
-      if (seasonFilter) {
-        const season = await repo.getSeasonById(seasonFilter);
-        if (!season || season.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
-        }
-      }
-      if (categoryFilter) {
-        const category = await repo.getCategoryById(categoryFilter);
-        if (!category || category.school_id !== scopedSchoolId || (assignedCatIds && !assignedCatIds.has(categoryFilter))) {
-          return res.status(403).json({ error: 'Forbidden: Report category is outside the authorized scope' });
-        }
-        if (seasonFilter && category.season_id !== seasonFilter) {
-          return res.status(400).json({ error: 'Category is outside the selected season' });
-        }
-      }
-
-      const report = await buildReportDocument(repo, scopedSchoolId, {
-        type: reportType as ReportType, language: lang === 'en' ? 'en' : 'hr', assignedCatIds,
-        seasonId: seasonFilter, categoryId: categoryFilter,
-        dateFrom: isCalendarDate(from) ? from : undefined, dateTo: isCalendarDate(to) ? to : undefined,
-        periodLabel: typeof periodLabel === 'string' ? periodLabel.trim().slice(0, 160) || undefined : undefined,
-      });
-      if (req.path === '/reports/preview') return res.json({ report });
-      if (revision && revision !== report.revision) {
-        return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
-      }
-
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="academy-${reportType}-${scoringToday()}.csv"`);
-      return res.status(200).send(reportCsv(report, Boolean(revision)));
-    })
-  );
 
   // ---------------------------------------------------------------------------
   // 15. PARENT PORTAL (PHASE 4)
@@ -3103,4 +2867,248 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
   });
 
   }
+}
+
+
+type ReportingHandler = (req: AuthenticatedRequest, res: Response, repo: AcademyRepository, scoped?: boolean) => Promise<unknown>;
+export type ReportingRegistrar = (method: 'get' | 'post', path: string | string[], handler: ReportingHandler) => void;
+
+async function submitReportingRequest(req: AuthenticatedRequest, res: Response, repo: AcademyRepository, scoped?: boolean) {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT && req.body?.configuration?.template !== 'parent') {
+      return res.status(403).json({ error: 'Parent reports are restricted to linked children' });
+    }
+    const config = parseReportConfiguration(req.body?.configuration);
+    if (scoped && config.template === 'parent') return res.status(403).json({ error: 'Parent reports are unavailable' });
+    if (caller.role === UserRole.SUPERADMIN && !config.schoolId?.trim()) {
+      return res.status(400).json({ error: 'Select a school for the report' });
+    }
+    const target = await resolveScopedSchoolId(req, res, repo, config.schoolId);
+    if (!target) return;
+    const exporting = !req.path.endsWith('/generate');
+    const revision = req.body?.revision;
+    if (exporting && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
+      return res.status(400).json({ error: 'Invalid report revision' });
+    }
+    const document = config.template === 'parent'
+      ? await buildParentReport(repo, target, caller, config)
+      : await buildGeneratedReport(repo, target, caller, config);
+    if (!exporting) return res.json({ document });
+    if (revision !== document.revision) return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
+    if (req.path.endsWith('/validate-print')) return res.status(204).end();
+    const section = req.body?.section;
+    if (section !== undefined && (typeof section !== 'string' || !document.sections.some((item) => item.id === section && item.showTable))) {
+      return res.status(400).json({ error: 'Select a visible table section' });
+    }
+    if (req.path.endsWith('/generated-xlsx')) {
+      const { generatedReportXlsx } = await import('../report-xlsx.ts');
+      try {
+        const workbook = await generatedReportXlsx(document, section, config);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        const suffix = section ? `-${section}` : '';
+        res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}${suffix}-${scoringToday()}.xlsx"`);
+        return res.send(workbook);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'REPORT_XLSX_TOO_LARGE') {
+          return res.status(413).json({ error: error.message });
+        }
+        throw error;
+      }
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="academy-${config.template}-${scoringToday()}.csv"`);
+    return res.send(generatedReportCsv(document, section));
+  }
+
+export function registerReportingHandlers(register: ReportingRegistrar, group: 'dashboard' | 'reporting') {
+  if (group === 'dashboard') {
+  register('get', '/dashboard', async (req, res, repo, scoped) => {
+      const user = req.auth!.user;
+      const { schoolId, seasonId, categoryId } = req.query;
+      if (Object.keys(req.query).some((key) => !['schoolId', 'seasonId', 'categoryId'].includes(key)) ||
+        [schoolId, seasonId, categoryId].some((value) => value !== undefined && !isNonEmptyString(value))) {
+        return res.status(400).json({ error: 'Invalid dashboard scope' });
+      }
+      if ((seasonId !== undefined || categoryId !== undefined) &&
+        (user.role === UserRole.PARENT || user.role === UserRole.SUPERADMIN)) {
+        return res.status(403).json({ error: 'Dashboard scope is not authorized' });
+      }
+      const requestedSchoolId = typeof schoolId === 'string' ? schoolId : undefined;
+      if (scoped && user.role === UserRole.SUPERADMIN) return res.json(await repo.getDashboardSummary(user, user.school_id));
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      if (seasonId !== undefined || categoryId !== undefined) {
+        const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
+        const selectedSeason = isNonEmptyString(seasonId) ? seasonId : category?.season_id;
+        const season = selectedSeason ? await repo.getSeasonById(selectedSeason) : null;
+        const assignments = category && dashboardCoach(user.role) ? await repo.getAssignedCategoryIdsForCoach(user.id, scopedSchoolId) : null;
+        if ((categoryId && (!category || category.school_id !== scopedSchoolId || category.season_id !== selectedSeason ||
+          (assignments && !assignments.has(category.id)))) || (selectedSeason && season?.school_id !== scopedSchoolId)) {
+          return res.status(403).json({ error: 'Dashboard scope is not authorized' });
+        }
+        return res.json(await repo.getDashboardSummary(user, scopedSchoolId, { seasonId: selectedSeason, categoryId: category?.id }));
+      }
+      const summary = await repo.getDashboardSummary(user, scopedSchoolId);
+      return res.json(summary);
+    });
+
+  for (const [suffix, mode] of [['', 'summary'], ['/calendar', 'calendar'], ['/obligations', 'obligations']] as const) {
+    register('get', '/dashboard/advanced' + suffix, (req, res, repo) => advancedDashboard(repo, req, res, mode));
+  }
+
+    return;
+  }
+  register('get', '/analytics', async (req, res, repo) => {
+      const caller = req.auth!.user;
+      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      const seasonIdFilter =
+        typeof req.query.seasonId === 'string' && req.query.seasonId !== 'ALL' ? req.query.seasonId : undefined;
+      const categoryIdFilter =
+        typeof req.query.categoryId === 'string' && req.query.categoryId !== 'ALL'
+          ? req.query.categoryId
+          : undefined;
+
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (seasonIdFilter) {
+        const season = await repo.getSeasonById(seasonIdFilter);
+        if (!season || season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        }
+      }
+
+      if (categoryIdFilter) {
+        const cat = await repo.getCategoryById(categoryIdFilter);
+        if (!cat || cat.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+        }
+        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+        }
+      }
+
+      const { dateFrom, dateTo, playerId, statSource, statSemester } = req.query;
+      const statistical = statSource !== undefined || statSemester !== undefined;
+      const statistics = (statSource === 'periodic' || statSource === 'final') && (statSemester === 'autumn' || statSemester === 'spring')
+        ? { source: statSource, semester: statSemester } as const : undefined;
+      if (statistical && (!statistics || !seasonIdFilter)) return res.status(400).json({ error: 'Select a season, half-season and confirmed evaluation source' });
+      if (playerId !== undefined && !isNonEmptyString(playerId)) return res.status(400).json({ error: 'Invalid player filter' });
+      if ((dateFrom !== undefined && !isCalendarDate(dateFrom)) || (dateTo !== undefined && !isCalendarDate(dateTo)) ||
+        (typeof dateFrom === 'string' && typeof dateTo === 'string' && dateFrom > dateTo)) {
+        return res.status(400).json({ error: 'Invalid analytics date range' });
+      }
+
+      const analytics = await repo.getAnalyticsOverview(scopedSchoolId, {
+        assignedCatIds,
+        statistics,
+        seasonId: seasonIdFilter,
+        categoryId: categoryIdFilter,
+        playerId: typeof playerId === 'string' ? playerId : undefined,
+        dateFrom: isCalendarDate(dateFrom) ? dateFrom : undefined,
+        dateTo: isCalendarDate(dateTo) ? dateTo : undefined,
+      });
+
+      return statistics ? res.json({ statistics: analytics.details.statistics }) : res.json({ analytics });
+    });
+
+  // ---------------------------------------------------------------------------
+  // 14. REPORTS & CSV EXPORTS (PHASE 4)
+  // ---------------------------------------------------------------------------
+  register('get', '/reports/metadata', async (req, res, repo) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const caller = req.auth!.user;
+    const { schoolId, seasonId, categoryId } = req.query;
+    if ([schoolId, seasonId, categoryId].some((value) => value !== undefined && typeof value !== 'string')) {
+      return res.status(400).json({ error: 'Invalid report filter' });
+    }
+    const schools = caller.role === UserRole.SUPERADMIN
+      ? (await repo.listSchoolsWithCounts()).map(({ id, name }) => ({ id, name })) : [];
+    if (caller.role === UserRole.SUPERADMIN && !schoolId) return res.json({ schools });
+    const target = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
+    if (!target) return;
+    const season = typeof seasonId === 'string' ? seasonId : undefined;
+    const category = typeof categoryId === 'string' ? categoryId : undefined;
+    const meta = await reportMetadata(repo, target, caller, season, category);
+    const overview = await repo.getAnalyticsOverview(target, { assignedCatIds: meta.assignedCatIds, seasonId: season, categoryId: category });
+    return res.json({
+      schools, school: { id: meta.school.id, name: meta.school.name }, seasons: meta.seasons, semesters: meta.semesters,
+      categories: meta.categories.map(({ id, name, season_id }) => ({ id, name, season_id })),
+      tournaments: meta.tournaments.map(({ id, name, category_id, season_id }) => ({ id, name, category_id, season_id })),
+      players: overview.details.dashboard.players,
+    });
+  });
+
+  for (const path of ['/reports/generate', '/reports/generated-csv', '/reports/generated-xlsx', '/reports/validate-print']) {
+    register('post', path, submitReportingRequest);
+  }
+  register('get', ['/reports/preview', '/reports/csv'], async (req, res, repo) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const caller = req.auth!.user;
+      const { schoolId, type, lang, seasonId, categoryId, dateFrom, dateTo, periodLabel, revision } = req.query;
+      if (caller.role === UserRole.SUPERADMIN && (typeof schoolId !== 'string' || !schoolId.trim())) {
+        return res.status(400).json({ error: 'Select a school for the report' });
+      }
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, typeof schoolId === 'string' ? schoolId : undefined);
+      if (!scopedSchoolId) return;
+
+      const reportType = type ?? ReportType.ATTENDANCE;
+      if (typeof reportType !== 'string' || !VALID_REPORT_TYPES.has(reportType)) {
+        return res.status(400).json({ error: 'Invalid report type' });
+      }
+      const from = typeof dateFrom === 'string' ? dateFrom.trim() : dateFrom;
+      const to = typeof dateTo === 'string' ? dateTo.trim() : dateTo;
+      if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) ||
+        (typeof from === 'string' && typeof to === 'string' && from > to)) {
+        return res.status(400).json({ error: 'Invalid report date range' });
+      }
+      if (reportType === ReportType.ROSTER && (from || to)) {
+        return res.status(400).json({ error: 'The current roster does not accept a date range' });
+      }
+      if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
+        return res.status(400).json({ error: 'Invalid report revision' });
+      }
+
+      const seasonFilter = typeof seasonId === 'string' && seasonId !== 'ALL' ? seasonId : undefined;
+      const categoryFilter = typeof categoryId === 'string' && categoryId !== 'ALL' ? categoryId : undefined;
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (seasonFilter) {
+        const season = await repo.getSeasonById(seasonFilter);
+        if (!season || season.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Season belongs to another school or does not exist' });
+        }
+      }
+      if (categoryFilter) {
+        const category = await repo.getCategoryById(categoryFilter);
+        if (!category || category.school_id !== scopedSchoolId || (assignedCatIds && !assignedCatIds.has(categoryFilter))) {
+          return res.status(403).json({ error: 'Forbidden: Report category is outside the authorized scope' });
+        }
+        if (seasonFilter && category.season_id !== seasonFilter) {
+          return res.status(400).json({ error: 'Category is outside the selected season' });
+        }
+      }
+
+      const report = await buildReportDocument(repo, scopedSchoolId, {
+        type: reportType as ReportType, language: lang === 'en' ? 'en' : 'hr', assignedCatIds,
+        seasonId: seasonFilter, categoryId: categoryFilter,
+        dateFrom: isCalendarDate(from) ? from : undefined, dateTo: isCalendarDate(to) ? to : undefined,
+        periodLabel: typeof periodLabel === 'string' ? periodLabel.trim().slice(0, 160) || undefined : undefined,
+      });
+      if (req.path === '/reports/preview') return res.json({ report });
+      if (revision && revision !== report.revision) {
+        return res.status(409).json({ error: 'Report data changed. Refresh the preview before exporting.' });
+      }
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="academy-${reportType}-${scoringToday()}.csv"`);
+      return res.status(200).send(reportCsv(report, Boolean(revision)));
+    });
+
 }
