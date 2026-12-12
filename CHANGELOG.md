@@ -2,6 +2,10 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Priprema višestrukih škola i uloga
+
+- Faza 0B.1 donosi tehnički inventar, prijelazni nacrt i skriptu za budući ručni audit samo za čitanje. Migracije i funkcionalnosti aplikacije ostaju u postojećem stanju.
+
 ## 2026-12-11 — Završna dorada Analitike i PDF-a
 
 - Podijeljene tablice ponavljaju identifikacijske stupce prema strukturi odjeljka. Napredak ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije. U ispisu se zaglavlja i opisi drže uz početak sadržaja, uz prijelome unutar duljih tablica.

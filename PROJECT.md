@@ -39,3 +39,7 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 
 - Portretni ispis napretka ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije u svakoj skupini stupaca. Ako se identifikacijske vrijednosti ponavljaju, ispis dodaje redni broj retka u svakoj skupini. Zaglavlja sekcija ostaju s opisom i početkom sadržaja, a dugačke tablice nastavljaju se preko stranica.
 - Dashboard i osnovni pregled Analitike prikazuju predznak i najviše dvije decimale napretka. Oznaka opisuje prosjek promjena od početne do posljednje usporedive evaluacije po igraču među svim izvorima.
+
+## Višestruke škole i korisničke uloge
+
+Faza 0B.1 priprema inventar, ručni audit i plan prijelaza na jedan globalni račun s više članstava i uloga. Aplikacija još koristi postojeći model jedne škole i uloge po računu. Planirane ovlasti, pozivi, sesije, dvije etape objave i preduvjeti dokumentirani su u [tehničkom nacrtu](docs/multi-school-multi-role-design.md).

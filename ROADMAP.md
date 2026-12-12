@@ -91,3 +91,10 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] Vlasnički pregled i odobrenje Pull Requesta. Provjera RLS-a na stvarnoj bazi ostaje izvan ovog zadatka.
 
 - [x] Završna dorada skupina stupaca, prijeloma A4, čitljivosti razvojne matrice, lokalizacije napretka i zadanog sortiranja pregleda igrača.
+
+## Višestruke škole i korisničke uloge
+
+- [x] Faza 0B.1. Inventar repozitorija, priprema audita samo za čitanje i plan prijelaza.
+- [ ] Potvrditi stvarne migracije i ovlasti, Auth ponašanje, dostavu poruka i kompatibilnost manifesta NK Demo.
+- [ ] Nakon odobrenja provesti Etapu A s proširenom shemom i novom autorizacijom uz postojeći opseg računa. Zasebno odobriti Etapu B za višestruke uloge, članstva, promjenu konteksta i pozive.
+- [ ] Faza 0C. Zasebno definirati trajno brisanje prethodno deaktivirane škole uz očuvanje globalnih računa.
