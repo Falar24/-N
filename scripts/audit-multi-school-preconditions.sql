@@ -48,8 +48,21 @@ routines AS (
           AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')
       ))
 ),
+migration_ledger AS (
+  SELECT pg_catalog.to_regclass('supabase_migrations.schema_migrations') IS NOT NULL AS present
+),
+demo_candidates AS (
+  SELECT id FROM public.schools
+  WHERE is_demo IS TRUE
+    AND lower(btrim(name)) = 'nk demo – demonstracijska škola'
+    AND lower(btrim(short_name)) = 'nk demo'
+),
+demo_identification AS (
+  SELECT count(*) AS candidate_count FROM demo_candidates
+),
 demo AS (
-  SELECT id FROM public.schools WHERE is_demo AND lower(btrim(name)) = 'nk demo'
+  SELECT id FROM demo_candidates
+  WHERE (SELECT candidate_count FROM demo_identification) = 1
 ),
 demo_scoped_counts AS (
   SELECT 'schools' AS name, count(*) AS total FROM demo
@@ -83,8 +96,21 @@ SELECT jsonb_build_object(
   'postgresql', current_setting('server_version'),
   'read_only', current_setting('transaction_read_only'),
   'application_migration_ledger_exists', to_regclass('public.schema_migrations') IS NOT NULL,
-  'migrations', (SELECT coalesce(jsonb_agg(version ORDER BY version), '[]'::jsonb)
-                 FROM supabase_migrations.schema_migrations),
+  'migration_ledger_status', (SELECT CASE WHEN present THEN 'present' ELSE 'absent' END
+                              FROM migration_ledger),
+  'migration_ledger_warning', (SELECT CASE WHEN NOT present THEN
+    'Evidencija Supabase migracija nije dostupna. Ručno primijenjene migracije provjerite prema stvarnoj strukturi baze.'
+  END FROM migration_ledger),
+  -- CASE odgađa parsiranje fiksnog SELECT-a dok se ne potvrdi postojanje evidencije.
+  'migrations', (SELECT CASE WHEN present THEN (
+    SELECT coalesce(jsonb_agg(version ORDER BY version), '[]'::jsonb)
+    FROM XMLTABLE('/table/row'
+      PASSING pg_catalog.query_to_xml(
+        'SELECT version FROM supabase_migrations.schema_migrations', false, false, ''
+      )
+      COLUMNS version text PATH 'version'
+    )
+  ) END FROM migration_ledger),
   'schema_access', (SELECT jsonb_agg(jsonb_build_object(
     'schema', n.nspname, 'owner', pg_get_userbyid(n.nspowner), 'acl', n.nspacl,
     'role', r.rolname, 'usage', has_schema_privilege(r.oid, n.oid, 'USAGE'),
@@ -189,7 +215,17 @@ SELECT jsonb_build_object(
       WHERE u.school_id IS DISTINCT FROM x.school_id OR p.school_id IS DISTINCT FROM x.school_id
         OR u.role IS DISTINCT FROM 'PARENT')
   ),
-  'nk_demo', (SELECT jsonb_object_agg(name, total) FROM demo_scoped_counts)
+  'nk_demo_identification', (SELECT jsonb_build_object(
+    'candidate_count', candidate_count,
+    'status', CASE candidate_count WHEN 0 THEN 'not_found' WHEN 1 THEN 'identified' ELSE 'ambiguous' END,
+    'warning', CASE
+      WHEN candidate_count = 0 THEN 'NK Demo nije pronađen prema punom nazivu, kratkom nazivu i oznaci is_demo.'
+      WHEN candidate_count > 1 THEN 'Više škola odgovara kriterijima za NK Demo. Brojevi nisu prikazani.'
+    END
+  ) FROM demo_identification),
+  'nk_demo', (SELECT CASE WHEN candidate_count = 1 THEN (
+    SELECT jsonb_object_agg(name, total) FROM demo_scoped_counts
+  ) END FROM demo_identification)
 ) AS multi_school_preconditions;
 
 ROLLBACK;
