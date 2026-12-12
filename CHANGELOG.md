@@ -4,6 +4,7 @@ Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na G
 
 ## 2026-12-12 — Priprema višestrukih škola i uloga
 
+- Evidentirani su dostavljeni produkcijski nalazi, povijesni izvor migracije 0005 i preostali preduvjeti. Dodan je zaseban audit kataloga za NK MARSA samo za čitanje.
 - Faza 0B.1 donosi tehnički inventar, prijelazni nacrt i skriptu za budući ručni audit samo za čitanje. Migracije i funkcionalnosti aplikacije ostaju u postojećem stanju.
 
 ## 2026-12-11 — Završna dorada Analitike i PDF-a

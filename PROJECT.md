@@ -43,3 +43,5 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 ## Višestruke škole i korisničke uloge
 
 Faza 0B.1 priprema inventar, ručni audit i plan prijelaza na jedan globalni račun s više članstava i uloga. Aplikacija još koristi postojeći model jedne škole i uloge po računu. Planirane ovlasti, pozivi, sesije, dvije etape objave i preduvjeti dokumentirani su u [tehničkom nacrtu](docs/multi-school-multi-role-design.md).
+
+Završni nalazi 0B.1 bilježe PostgreSQL 17.12, uredne veze identiteta, ručno primijenjene migracije bez evidencije te pronađeni izvornik 0005 izvan aktivnog niza. [Tehnički nacrt](docs/multi-school-multi-role-design.md#završni-produkcijski-nalazi-faze-0b1) razdvaja potvrđene postavke od provjera koje još blokiraju zatvaranje faze.
