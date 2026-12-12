@@ -163,6 +163,13 @@ export function createApiRouter(
 ): Router {
   const router = Router();
   const auth = requireAuth(repo, supabaseAuth);
+  const legacyEventRoute: EventRegistrar = (method, path, handler) => {
+    const roles = method === 'get' && !path.startsWith('/scoring/events') ? []
+      : [UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH,
+         ...(eventStaffWrite(path) ? [UserRole.ASSISTANT_COACH] : [])];
+    router[method](path, auth, ...roles.length ? [requireRole(...roles)] : [],
+      asyncHandler<AuthenticatedRequest>((req,res) => handler(req,res,repo)));
+  };
 
   // ---------------------------------------------------------------------------
   // 1. AUTHENTICATION
@@ -1746,44 +1753,7 @@ export function createApiRouter(
     })
   );
 
-  router.get(
-    '/players/:id/matches',
-    auth,
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const player = await repo.getPlayerById(req.params.id);
-      if (!player) {
-        return res.status(404).json({ error: 'Player not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
-      if (req.auth!.user.role === UserRole.PARENT) {
-        if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
-      } else {
-        if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
-      }
-
-      const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
-      const matches = await repo.getPlayerMatchHistory(player.id, player.school_id, seasonId);
-      const caller = req.auth!.user;
-      const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
-        ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : null;
-      const history = categories ? matches.filter((item) => !item.tournament_id || categories.has(item.category_id)) : matches;
-
-      const playedItems = history.filter((item) => item.played);
-      const totalMinutes = playedItems.reduce((acc, item) => acc + item.minutes_played, 0);
-      const totalGoals = playedItems.reduce((acc, item) => acc + item.goals, 0);
-      const totalAssists = playedItems.reduce((acc, item) => acc + item.assists, 0);
-
-      return res.json({
-        history: caller.role === UserRole.PARENT ? history.map(({ notes, ...match }) => match) : history,
-        summary: {
-          appearances: playedItems.length,
-          minutes_played: totalMinutes,
-          goals: totalGoals,
-          assists: totalAssists,
-        },
-      });
-    })
-  );
+  registerEventHandlers(legacyEventRoute, 0);
 
   // ---------------------------------------------------------------------------
   // 10. PERFORMANCE EVALUATIONS (PHASE 3)
@@ -2205,351 +2175,7 @@ export function createApiRouter(
   // ---------------------------------------------------------------------------
   // 12. MATCHES & MATCH APPEARANCES (PHASE 3)
   // ---------------------------------------------------------------------------
-  const matchManagers = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH);
-
-  router.get('/tournaments', auth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    const caller = req.auth!.user;
-    if (caller.role === UserRole.PARENT) return res.sendStatus(403);
-    const schoolId = await resolveScopedSchoolId(req, res, repo,
-      typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined);
-    if (!schoolId) return;
-    const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
-      ? await repo.getAssignedCategoryIdsForCoach(caller.id, schoolId) : null;
-    return res.json({ tournaments: await repo.listTournaments(schoolId, categories) });
-  }));
-
-  const saveTournament = asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    const body = req.body ?? {};
-    const existing = req.params.id ? await repo.getTournament(req.params.id) : null;
-    if (req.params.id && !existing) return res.sendStatus(404);
-    if (existing && !assertResourceBelongsToTenant(req, res, existing.school_id)) return;
-    const schoolId = existing?.school_id ?? await resolveScopedSchoolId(req, res, repo, body.school_id);
-    if (!schoolId) return;
-    const categoryId = existing?.category_id ?? body.category_id;
-    const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
-    if (!category || category.school_id !== schoolId) return res.sendStatus(403);
-    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
-    const { name, start_date, end_date, participant_count, duration_minutes, placement, player_ids } = body;
-    const status = tournamentStatuses.find((value) => value === body.status);
-    if (!isNonEmptyString(name) || !isCalendarDate(start_date) || !isCalendarDate(end_date) ||
-      start_date > end_date || !isNonNegativeInt(participant_count) || participant_count < 1 || participant_count > 32767 ||
-      !isNonNegativeInt(duration_minutes) || duration_minutes < 1 || duration_minutes > 32767 ||
-      (placement != null && (!isNonNegativeInt(placement) || placement < 1 || placement > participant_count)) ||
-      !status || !Array.isArray(player_ids) || !player_ids.every(isNonEmptyString)) {
-      return res.status(400).json({ error: 'Invalid tournament details' });
-    }
-    if (existing && (existing.start_date !== start_date || existing.end_date !== end_date)) {
-      const matches = await repo.listMatches(schoolId, { assignedCatIds: null, categoryId: category.id });
-      if (matches.some((match) => match.tournament_id === existing.id &&
-        (match.match_date < start_date || match.match_date > end_date))) {
-        return res.status(400).json({ error: 'Tournament dates must include its matches' });
-      }
-    }
-    const ids = [...new Set<string>(player_ids)];
-    const roster = await repo.listPlayers(schoolId, { assignedCatIds: null, categoryId: category.id });
-    const allowed = new Set([...roster.map((player) => player.id), ...(existing?.player_ids ?? [])]);
-    if (ids.some((id) => !allowed.has(id))) return res.status(403).json({ error: 'Player does not belong to the tournament category' });
-    const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
-    const tournament: Tournament = {
-      id: existing?.id ?? crypto.randomUUID(), school_id: schoolId, category_id: category.id, season_id: category.season_id,
-      name: name.trim(), organizer: text(body.organizer), location: text(body.location), notes: text(body.notes),
-      start_date, end_date, participant_count, duration_minutes, placement: placement ?? null, status, player_ids: ids,
-    };
-    return res.status(existing ? 200 : 201).json({ tournament: await repo.saveTournament(tournament) });
-  });
-  router.post('/tournaments', auth, matchManagers, saveTournament);
-  router.patch('/tournaments/:id', auth, matchManagers, saveTournament);
-
-  router.get(
-    '/matches',
-    auth,
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const caller = req.auth!.user;
-      if (caller.role === UserRole.PARENT) {
-        return res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
-      }
-
-      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
-      if (!scopedSchoolId) return;
-
-      const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
-      const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
-      const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
-
-      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
-      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
-
-      if (categoryIdFilter) {
-        const cat = await repo.getCategoryById(categoryIdFilter);
-        if (!cat || cat.school_id !== scopedSchoolId) {
-          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
-        }
-        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
-          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
-        }
-      }
-
-      const matches = await repo.listMatches(scopedSchoolId, {
-        assignedCatIds,
-        categoryId: categoryIdFilter,
-        seasonId: seasonIdFilter,
-        status: statusFilter,
-      });
-
-      return res.json({ matches });
-    })
-  );
-
-  router.get(
-    '/matches/:id',
-    auth,
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const match = await repo.getMatchById(req.params.id);
-      if (!match) {
-        return res.status(404).json({ error: 'Match not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
-      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
-
-      const details = await repo.getMatchDetailsById(match.id);
-      return res.json({ match: details });
-    })
-  );
-
-  router.post(
-    '/matches',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const {
-        category_id,
-        opponent,
-        competition,
-        match_date,
-        kickoff_time,
-        location,
-        is_home,
-        status,
-        goals_for,
-        goals_against,
-        notes,
-        school_id,
-      } = req.body ?? {};
-
-      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, school_id);
-      if (!scopedSchoolId) return;
-
-      if (
-        !isNonEmptyString(category_id) ||
-        !isNonEmptyString(opponent) ||
-        !isValidDateString(match_date) ||
-        !isValidTimeString(kickoff_time)
-      ) {
-        return res.status(400).json({
-          error: 'category_id, opponent, match_date (YYYY-MM-DD), and kickoff_time (HH:MM) are required',
-        });
-      }
-
-      const category = await repo.getCategoryById(category_id);
-      if (!category) {
-        return res.status(404).json({ error: 'Category not found' });
-      }
-      if (category.school_id !== scopedSchoolId) {
-        return res.status(403).json({ error: 'Forbidden: Category belongs to another school' });
-      }
-      if (req.auth!.user.role === UserRole.HEAD_COACH) {
-        if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
-      }
-
-      const resolvedStatus = VALID_MATCH_STATUSES.has(status)
-        ? (status as MatchStatus)
-        : MatchStatus.SCHEDULED;
-
-      const resolvedGoalsFor = isNonNegativeInt(goals_for) ? goals_for : null;
-      const resolvedGoalsAgainst = isNonNegativeInt(goals_against) ? goals_against : null;
-
-      const eventFields = matchEventFields(req.body ?? {});
-      if (eventFields.tournament_id) {
-        const tournament = await repo.getTournament(eventFields.tournament_id);
-        if (!tournament || tournament.school_id !== scopedSchoolId ||
-          tournament.category_id !== category.id || tournament.season_id !== category.season_id) {
-          return res.sendStatus(403);
-        }
-        if (!isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
-          return res.status(400).json({ error: 'Match date is outside the tournament' });
-        }
-        eventFields.duration_minutes ??= tournament.duration_minutes;
-      }
-
-      const match = await repo.createMatch({
-        ...eventFields,
-        school_id: scopedSchoolId,
-        category_id: category.id,
-        season_id: category.season_id,
-        coach_id: req.auth!.user.id,
-        opponent: opponent.trim(),
-        competition: typeof competition === 'string' ? competition.trim() : '',
-        match_date,
-        kickoff_time,
-        location: typeof location === 'string' ? location.trim() : '',
-        is_home: typeof is_home === 'boolean' ? is_home : true,
-        status: resolvedStatus,
-        goals_for: resolvedGoalsFor,
-        goals_against: resolvedGoalsAgainst,
-        notes: typeof notes === 'string' ? notes.trim() : '',
-      });
-
-      return res.status(201).json({ match });
-    })
-  );
-
-  router.patch(
-    '/matches/:id',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const match = await repo.getMatchById(req.params.id);
-      if (!match) {
-        return res.status(404).json({ error: 'Match not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
-      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
-
-      const {
-        opponent,
-        competition,
-        match_date,
-        kickoff_time,
-        location,
-        is_home,
-        status,
-        goals_for,
-        goals_against,
-        notes,
-      } = req.body ?? {};
-
-      if (match.tournament_id && isValidDateString(match_date)) {
-        const tournament = await repo.getTournament(match.tournament_id);
-        if (!tournament || !isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
-          return res.status(400).json({ error: 'Match date is outside the tournament' });
-        }
-      }
-      const eventFields = matchEventFields(req.body ?? {}, match);
-      if (match.penalties_for != null && eventFields.penalties_for === undefined &&
-        ((goals_for !== undefined && goals_for !== match.goals_for) ||
-         (goals_against !== undefined && goals_against !== match.goals_against))) {
-        eventFields.penalties_for = eventFields.penalties_against = null;
-      }
-
-      const updated = await repo.updateMatch(match.id, {
-        ...eventFields,
-        opponent: isNonEmptyString(opponent) ? opponent.trim() : undefined,
-        competition: typeof competition === 'string' ? competition.trim() : undefined,
-        match_date: isValidDateString(match_date) ? match_date : undefined,
-        kickoff_time: isValidTimeString(kickoff_time) ? kickoff_time : undefined,
-        location: typeof location === 'string' ? location.trim() : undefined,
-        is_home: typeof is_home === 'boolean' ? is_home : undefined,
-        status: VALID_MATCH_STATUSES.has(status) ? (status as MatchStatus) : undefined,
-        goals_for: goals_for === null || isNonNegativeInt(goals_for) ? goals_for : undefined,
-        goals_against: goals_against === null || isNonNegativeInt(goals_against) ? goals_against : undefined,
-        notes: typeof notes === 'string' ? notes.trim() : undefined,
-      });
-
-      return res.json({ match: updated });
-    })
-  );
-
-  router.get(
-    '/matches/:id/appearances',
-    auth,
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const match = await repo.getMatchById(req.params.id);
-      if (!match) {
-        return res.status(404).json({ error: 'Match not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
-      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
-
-      const data = await repo.getMatchAppearances(match.id);
-      return res.json(data);
-    })
-  );
-
-  router.post(
-    '/matches/:id/appearances',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const match = await repo.getMatchById(req.params.id);
-      if (!match) {
-        return res.status(404).json({ error: 'Match not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
-      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
-
-      const { entries, goals_for, goals_against, mark_completed } = req.body ?? {};
-      if (!Array.isArray(entries) || entries.length === 0) {
-        return res.status(400).json({ error: 'entries array is required' });
-      }
-
-      const eventRoster = await repo.getMatchAppearances(match.id);
-      const allowedPlayers = eventRoster && new Set(eventRoster.roster.map((item) => item.player_id));
-      const normalizedEntries: UpsertMatchAppearanceEntry[] = [];
-      for (const entry of entries) {
-        if (!entry || !isNonEmptyString(entry.player_id) || typeof entry.played !== 'boolean') {
-          return res.status(400).json({ error: 'Each appearance entry requires player_id and played boolean' });
-        }
-        const player = await repo.getPlayerById(entry.player_id);
-        if (!player) {
-          return res.status(404).json({ error: `Player ${entry.player_id} not found` });
-        }
-        if (player.school_id !== match.school_id) {
-          return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
-        }
-        if (allowedPlayers && !allowedPlayers.has(player.id)) {
-          return res.status(403).json({ error: 'Player does not belong to the match roster' });
-        }
-        if (match.duration_minutes && isNonNegativeInt(entry.minutes_played) &&
-          entry.minutes_played > match.duration_minutes) {
-          return res.status(400).json({ error: 'Minutes exceed match duration' });
-        }
-        if (
-          (entry.minutes_played != null && !isNonNegativeInt(entry.minutes_played)) ||
-          (entry.goals != null && !isNonNegativeInt(entry.goals)) ||
-          (entry.assists != null && !isNonNegativeInt(entry.assists)) ||
-          (entry.yellow_cards !== undefined && !isNonNegativeInt(entry.yellow_cards)) ||
-          (entry.red_cards !== undefined && !isNonNegativeInt(entry.red_cards))
-        ) {
-          return res.status(400).json({ error: 'Match stat numbers must be non-negative integers' });
-        }
-
-        const played = Boolean(entry.played);
-        normalizedEntries.push({
-          player_id: entry.player_id,
-          played,
-          unknown_stats: played ? (['minutes_played', 'goals', 'assists'] as const).filter((field) => entry[field] == null) : [],
-          started: played ? Boolean(entry.started) : false,
-          minutes_played: played && isNonNegativeInt(entry.minutes_played) ? entry.minutes_played : 0,
-          goals: played && isNonNegativeInt(entry.goals) ? entry.goals : 0,
-          assists: played && isNonNegativeInt(entry.assists) ? entry.assists : 0,
-          yellow_cards: played && isNonNegativeInt(entry.yellow_cards) ? entry.yellow_cards : 0,
-          red_cards: played && isNonNegativeInt(entry.red_cards) ? entry.red_cards : 0,
-          notes: typeof entry.notes === 'string' ? entry.notes.trim() : '',
-        });
-      }
-
-      const result = await repo.upsertMatchAppearances(match.id, {
-        recorded_by_user_id: req.auth!.user.id,
-        entries: normalizedEntries,
-        goals_for: isNonNegativeInt(goals_for) ? goals_for : undefined,
-        goals_against: isNonNegativeInt(goals_against) ? goals_against : undefined,
-        mark_completed: mark_completed === true,
-      });
-
-      return res.json(result);
-    })
-  );
+  registerEventHandlers(legacyEventRoute, 1);
 
   // ---------------------------------------------------------------------------
   // 13. ANALYTICS (PHASE 4)
@@ -2828,112 +2454,7 @@ export function createApiRouter(
     return res.status(201).json({ rule });
   }));
 
-  const disciplineStaff = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
-  router.get('/scoring/events/:type/:id', auth, disciplineStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    const type = scoringEventTypes.find((value) => value === req.params.type);
-    const event = type && await getScoringEvent(repo, type, req.params.id);
-    if (!event || !type) return res.sendStatus(404);
-    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
-    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
-    const [allRecords, players, training] = await Promise.all([
-      repo.listEventDiscipline(event.school_id, { eventId: req.params.id }),
-      repo.listPlayers(event.school_id, { assignedCatIds: null, categoryId: event.category_id }),
-      type === 'training' ? repo.getTrainingAttendance(event.id) : null,
-    ]);
-    const records = allRecords.filter((row) => row.event_type === type && row.category_id === event.category_id);
-    const candidates = new Map(players.map((player) => [player.id, {
-      id: player.id, name: `${player.first_name} ${player.last_name}`, expected: type === 'training' ||
-        ('player_ids' in event && event.player_ids.includes(player.id)), legacy_status: null as string | null,
-    }]));
-    for (const item of training?.roster ?? []) {
-      candidates.set(item.player_id, { id: item.player_id, name: `${item.first_name} ${item.last_name}`,
-        expected: true, legacy_status: item.record?.status ?? null });
-    }
-    const invited = 'player_ids' in event ? event.player_ids : [];
-    for (const id of new Set([...invited, ...records.map((record) => record.player_id)])) {
-      if (candidates.has(id)) continue;
-      const player = await repo.getPlayerById(id);
-      if (player?.school_id === event.school_id) candidates.set(id, {
-        id, name: `${player.first_name} ${player.last_name}`, expected: invited.includes(id), legacy_status: null,
-      });
-    }
-    return res.json({ records, players: [...candidates.values()], cancelled: event.cancelled });
-  }));
-  router.post('/scoring/events/:type/:id', auth, disciplineStaff, asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    const type = scoringEventTypes.find((value) => value === req.params.type);
-    const event = type && await getScoringEvent(repo, type, req.params.id);
-    if (!event || !type) return res.sendStatus(404);
-    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
-    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
-    if (event.cancelled) return res.status(400).json({ error: 'Cancelled events cannot be classified' });
-
-    const { player_id, status, expected, late_minutes, reason, reason_code } = req.body ?? {};
-    const excusedReason = excusedAbsenceReasons.find((value) => value === reason_code);
-    const classified = excusedReason && (status === 'absent_excused' || status === 'absent_unexcused')
-      ? 'absent_excused' : disciplineStatuses.find((value) => value === status);
-    if (!isNonEmptyString(player_id) || (status !== null && !classified) || typeof expected !== 'boolean' ||
-      (late_minutes != null && (!classified?.startsWith('late_') || !isNonNegativeInt(late_minutes) || late_minutes < 1 || late_minutes > 32767)) ||
-      (reason !== undefined && (typeof reason !== 'string' || reason.length > 1000)) ||
-      (reason_code != null && (!excusedReason || classified !== 'absent_excused'))) {
-      return res.status(400).json({ error: 'Invalid attendance classification' });
-    }
-    const player = await repo.getPlayerById(player_id);
-    if (!player || player.school_id !== event.school_id) return res.sendStatus(403);
-    const existing = (await repo.listEventDiscipline(event.school_id, { playerId: player_id, eventId: event.id }))
-      .find((record) => record.event_type === type);
-    const training = type === 'training' ? await repo.getTrainingAttendance(event.id) : null;
-    const trainingMember = training?.roster.some((item) => item.player_id === player_id) ?? false;
-    const invited = 'player_ids' in event && event.player_ids.includes(player_id);
-    if (player.category_id !== event.category_id && !existing && !trainingMember && !invited) return res.sendStatus(403);
-    const actualExpected = type === 'match' ? expected : type === 'tournament' ? invited : trainingMember;
-    if (classified === 'absent_unexcused' && !actualExpected) {
-      return res.status(400).json({ error: 'Only an expected player can be marked unexcused absent' });
-    }
-    const caller = req.auth!.user;
-    if (caller.role === UserRole.ASSISTANT_COACH &&
-      ((type === 'match' && actualExpected !== (existing?.expected ?? false)) ||
-      (existing?.status?.endsWith('_excused') !== classified?.endsWith('_excused') &&
-        Boolean(existing?.status?.endsWith('_excused') || classified?.endsWith('_excused'))))) return res.sendStatus(403);
-
-    if (classified && event.date > scoringToday()) return res.status(400).json({ error: 'Attendance cannot be classified before the event' });
-    const rules = await repo.listScoringRules(event.school_id);
-    const activeRules = rulesForEvent(rules, event.date, existing);
-    const record = await repo.saveEventDiscipline({
-      event_id: event.id, event_type: type, event_date: event.date, school_id: event.school_id,
-      category_id: event.category_id, season_id: event.season_id, player_id,
-      expected: actualExpected, status: classified ?? null, late_minutes: late_minutes ?? null,
-      reason: typeof reason === 'string' ? reason.trim() : '', reason_code: excusedReason ?? null, changed_by: caller.id, changed_at: new Date().toISOString(),
-      rules_pinned: Boolean(classified || existing?.rules_pinned),
-      rule_id: 'effective_on' in activeRules ? (activeRules as ScoringRuleVersion).id : null,
-    }, existing?.changed_at ?? null);
-    return res.json({ record });
-  }));
-
-  router.get('/players/:id/scoring', auth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
-    const player = await repo.getPlayerById(req.params.id);
-    if (!player) return res.sendStatus(404);
-    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
-    const caller = req.auth!.user;
-    const parent = caller.role === UserRole.PARENT;
-    if (parent) {
-      if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
-    } else if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
-    const { from, to, seasonId, categoryId } = req.query;
-    if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) || (from && to && from > to)) {
-      return res.status(400).json({ error: 'Invalid scoring date range' });
-    }
-    const categoryIds = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
-      ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : undefined;
-    if (typeof categoryId === 'string' && categoryIds && !categoryIds.has(categoryId)) return res.sendStatus(403);
-    const { events, summary } = await playerScoring(repo, player, {
-      categoryIds: typeof categoryId === 'string' ? new Set([categoryId]) : categoryIds, from: isCalendarDate(from) ? from : undefined, to: isCalendarDate(to) ? to : undefined,
-      seasonId: typeof seasonId === 'string' ? seasonId : undefined,
-    });
-    return res.json({
-      summary,
-      events: parent ? events.map(({ reason, deduction, absence_contribution, ...event }) => event) : events,
-    });
-  }));
+  registerEventHandlers(legacyEventRoute, 2);
 
   const semesterStaff = requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
   const semesterAdministrators = requireRole(UserRole.SCHOOL_ADMIN);
@@ -3093,4 +2614,493 @@ export function createApiRouter(
   }));
 
   return router;
+}
+
+
+type EventHandler = (req: AuthenticatedRequest, res: Response, repo: AcademyRepository, scoped?: boolean) => Promise<unknown>;
+export type EventRegistrar = (method: 'get' | 'post' | 'patch', path: string, handler: EventHandler) => void;
+
+export function eventStaffWrite(path: string) {
+  return path.includes('/appearances') || path.startsWith('/scoring/events');
+}
+
+export function registerEventHandlers(register: EventRegistrar, group: number) {
+  if (group === 0) {
+  register('get', '/players/:id/matches', async (req, res: Response, repo, scoped) => {
+      const school = req.auth!.user.school_id;
+      const records = scoped ? await repo.getPlayerMatchHistory(req.params.id, school,
+        typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined) : undefined;
+      const player = records?.length ? { id: req.params.id, school_id: school, category_id: '' }
+        : await repo.getPlayerById(req.params.id);
+      if (!player) {
+        return res.status(404).json({ error: 'Player not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+      if (req.auth!.user.role === UserRole.PARENT) {
+        if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
+      } else if (!records?.length) {
+        if (!(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
+      }
+
+      const seasonId = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+      const matches = records ?? await repo.getPlayerMatchHistory(player.id, player.school_id, seasonId);
+      const caller = req.auth!.user;
+      const categories = !scoped && (caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH)
+        ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : null;
+      const history = categories ? matches.filter((item) => !item.tournament_id || categories.has(item.category_id)) : matches;
+
+      const playedItems = history.filter((item) => item.played);
+      const totalMinutes = playedItems.reduce((acc, item) => acc + item.minutes_played, 0);
+      const totalGoals = playedItems.reduce((acc, item) => acc + item.goals, 0);
+      const totalAssists = playedItems.reduce((acc, item) => acc + item.assists, 0);
+
+      return res.json({
+        history: caller.role === UserRole.PARENT ? history.map(({ notes, ...match }) => match) : history,
+        summary: {
+          appearances: playedItems.length,
+          minutes_played: totalMinutes,
+          goals: totalGoals,
+          assists: totalAssists,
+        },
+      });
+    });
+
+
+
+
+  }
+  if (group === 1) {
+  register('get', '/tournaments', async (req, res, repo) => {
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.PARENT) return res.sendStatus(403);
+    const schoolId = await resolveScopedSchoolId(req, res, repo,
+      typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined);
+    if (!schoolId) return;
+    const categories = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, schoolId) : null;
+    return res.json({ tournaments: await repo.listTournaments(schoolId, categories) });
+  });
+
+  const saveTournament: EventHandler = async (req, res, repo) => {
+    const body = req.body ?? {};
+    const existing = req.params.id ? await repo.getTournament(req.params.id) : null;
+    if (req.params.id && !existing) return res.sendStatus(404);
+    if (existing && !assertResourceBelongsToTenant(req, res, existing.school_id)) return;
+    const schoolId = existing?.school_id ?? await resolveScopedSchoolId(req, res, repo, body.school_id);
+    if (!schoolId) return;
+    const categoryId = existing?.category_id ?? body.category_id;
+    const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
+    if (!category || category.school_id !== schoolId) return res.sendStatus(403);
+    if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    const { name, start_date, end_date, participant_count, duration_minutes, placement, player_ids } = body;
+    const status = tournamentStatuses.find((value) => value === body.status);
+    if (!isNonEmptyString(name) || !isCalendarDate(start_date) || !isCalendarDate(end_date) ||
+      start_date > end_date || !isNonNegativeInt(participant_count) || participant_count < 1 || participant_count > 32767 ||
+      !isNonNegativeInt(duration_minutes) || duration_minutes < 1 || duration_minutes > 32767 ||
+      (placement != null && (!isNonNegativeInt(placement) || placement < 1 || placement > participant_count)) ||
+      !status || !Array.isArray(player_ids) || !player_ids.every(isNonEmptyString)) {
+      return res.status(400).json({ error: 'Invalid tournament details' });
+    }
+    if (existing && (existing.start_date !== start_date || existing.end_date !== end_date)) {
+      const matches = await repo.listMatches(schoolId, { assignedCatIds: null, categoryId: category.id });
+      if (matches.some((match) => match.tournament_id === existing.id &&
+        (match.match_date < start_date || match.match_date > end_date))) {
+        return res.status(400).json({ error: 'Tournament dates must include its matches' });
+      }
+    }
+    const ids = [...new Set<string>(player_ids)];
+    const roster = await repo.listPlayers(schoolId, { assignedCatIds: null, categoryId: category.id });
+    const allowed = new Set([...roster.map((player) => player.id), ...(existing?.player_ids ?? [])]);
+    if (ids.some((id) => !allowed.has(id))) return res.status(403).json({ error: 'Player does not belong to the tournament category' });
+    const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+    const tournament: Tournament = {
+      id: existing?.id ?? crypto.randomUUID(), school_id: schoolId, category_id: category.id, season_id: category.season_id,
+      name: name.trim(), organizer: text(body.organizer), location: text(body.location), notes: text(body.notes),
+      start_date, end_date, participant_count, duration_minutes, placement: placement ?? null, status, player_ids: ids,
+    };
+    return res.status(existing ? 200 : 201).json({ tournament: await repo.saveTournament(tournament) });
+  };
+  register('post', '/tournaments', saveTournament);
+  register('patch', '/tournaments/:id', saveTournament);
+
+  register('get', '/matches', async (req, res: Response, repo, scoped) => {
+      const caller = req.auth!.user;
+      if (caller.role === UserRole.PARENT) {
+        return res.status(403).json({ error: 'Forbidden: Parent portal is reserved for a future phase' });
+      }
+
+      const requestedSchoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, requestedSchoolId);
+      if (!scopedSchoolId) return;
+
+      const categoryIdFilter = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+      const seasonIdFilter = typeof req.query.seasonId === 'string' ? req.query.seasonId : undefined;
+      const statusFilter = typeof req.query.status === 'string' ? req.query.status : undefined;
+
+      const isCoach = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH;
+      const assignedCatIds = isCoach ? await repo.getAssignedCategoryIdsForCoach(caller.id, scopedSchoolId) : null;
+
+      if (categoryIdFilter) {
+        const cat = await repo.getCategoryById(categoryIdFilter);
+        if (!cat || cat.school_id !== scopedSchoolId) {
+          return res.status(403).json({ error: 'Forbidden: Category belongs to another school or does not exist' });
+        }
+        if (assignedCatIds && !assignedCatIds.has(categoryIdFilter)) {
+          return res.status(403).json({ error: 'Forbidden: Coach is not assigned to this category' });
+        }
+      }
+
+      const matches = await repo.listMatches(scopedSchoolId, {
+        assignedCatIds,
+        categoryId: categoryIdFilter,
+        seasonId: seasonIdFilter,
+        status: statusFilter,
+      });
+
+      return res.json({ matches });
+    });
+
+  register('get', '/matches/:id', async (req, res: Response, repo, scoped) => {
+      const match = await repo.getMatchById(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
+
+      const details = await repo.getMatchDetailsById(match.id);
+      return res.json({ match: details });
+    });
+
+  register('post', '/matches', async (req, res: Response, repo, scoped) => {
+      const {
+        category_id,
+        opponent,
+        competition,
+        match_date,
+        kickoff_time,
+        location,
+        is_home,
+        status,
+        goals_for,
+        goals_against,
+        notes,
+        school_id,
+      } = req.body ?? {};
+
+      const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, school_id);
+      if (!scopedSchoolId) return;
+
+      if (
+        !isNonEmptyString(category_id) ||
+        !isNonEmptyString(opponent) ||
+        !isValidDateString(match_date) ||
+        !isValidTimeString(kickoff_time)
+      ) {
+        return res.status(400).json({
+          error: 'category_id, opponent, match_date (YYYY-MM-DD), and kickoff_time (HH:MM) are required',
+        });
+      }
+
+      const category = await repo.getCategoryById(category_id);
+      if (!category) {
+        return res.status(404).json({ error: 'Category not found' });
+      }
+      if (category.school_id !== scopedSchoolId) {
+        return res.status(403).json({ error: 'Forbidden: Category belongs to another school' });
+      }
+      if (req.auth!.user.role === UserRole.HEAD_COACH) {
+        if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+      }
+
+      const resolvedStatus = VALID_MATCH_STATUSES.has(status)
+        ? (status as MatchStatus)
+        : MatchStatus.SCHEDULED;
+
+      const resolvedGoalsFor = isNonNegativeInt(goals_for) ? goals_for : null;
+      const resolvedGoalsAgainst = isNonNegativeInt(goals_against) ? goals_against : null;
+
+      const eventFields = matchEventFields(req.body ?? {});
+      if (eventFields.tournament_id) {
+        const tournament = await repo.getTournament(eventFields.tournament_id);
+        if (!tournament || tournament.school_id !== scopedSchoolId ||
+          tournament.category_id !== category.id || tournament.season_id !== category.season_id) {
+          return res.sendStatus(403);
+        }
+        if (!isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
+          return res.status(400).json({ error: 'Match date is outside the tournament' });
+        }
+        eventFields.duration_minutes ??= tournament.duration_minutes;
+      }
+
+      const match = await repo.createMatch({
+        ...eventFields,
+        school_id: scopedSchoolId,
+        category_id: category.id,
+        season_id: category.season_id,
+        coach_id: req.auth!.user.id,
+        opponent: opponent.trim(),
+        competition: typeof competition === 'string' ? competition.trim() : '',
+        match_date,
+        kickoff_time,
+        location: typeof location === 'string' ? location.trim() : '',
+        is_home: typeof is_home === 'boolean' ? is_home : true,
+        status: resolvedStatus,
+        goals_for: resolvedGoalsFor,
+        goals_against: resolvedGoalsAgainst,
+        notes: typeof notes === 'string' ? notes.trim() : '',
+      });
+
+      return res.status(201).json({ match });
+    });
+
+  register('patch', '/matches/:id', async (req, res: Response, repo, scoped) => {
+      const match = await repo.getMatchById(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
+
+      const {
+        opponent,
+        competition,
+        match_date,
+        kickoff_time,
+        location,
+        is_home,
+        status,
+        goals_for,
+        goals_against,
+        notes,
+      } = req.body ?? {};
+
+      if (match.tournament_id && isValidDateString(match_date)) {
+        const tournament = await repo.getTournament(match.tournament_id);
+        if (!tournament || !isCalendarDate(match_date) || match_date < tournament.start_date || match_date > tournament.end_date) {
+          return res.status(400).json({ error: 'Match date is outside the tournament' });
+        }
+      }
+      const eventFields = matchEventFields(req.body ?? {}, match);
+      if (match.penalties_for != null && eventFields.penalties_for === undefined &&
+        ((goals_for !== undefined && goals_for !== match.goals_for) ||
+         (goals_against !== undefined && goals_against !== match.goals_against))) {
+        eventFields.penalties_for = eventFields.penalties_against = null;
+      }
+
+      const updated = await repo.updateMatch(match.id, {
+        ...eventFields,
+        opponent: isNonEmptyString(opponent) ? opponent.trim() : undefined,
+        competition: typeof competition === 'string' ? competition.trim() : undefined,
+        match_date: isValidDateString(match_date) ? match_date : undefined,
+        kickoff_time: isValidTimeString(kickoff_time) ? kickoff_time : undefined,
+        location: typeof location === 'string' ? location.trim() : undefined,
+        is_home: typeof is_home === 'boolean' ? is_home : undefined,
+        status: VALID_MATCH_STATUSES.has(status) ? (status as MatchStatus) : undefined,
+        goals_for: goals_for === null || isNonNegativeInt(goals_for) ? goals_for : undefined,
+        goals_against: goals_against === null || isNonNegativeInt(goals_against) ? goals_against : undefined,
+        notes: typeof notes === 'string' ? notes.trim() : undefined,
+      });
+
+      return res.json({ match: updated });
+    });
+
+  register('get', '/matches/:id/appearances', async (req, res: Response, repo, scoped) => {
+      const match = await repo.getMatchById(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
+
+      const data = await repo.getMatchAppearances(match.id);
+      return res.json(data);
+    });
+
+  register('post', '/matches/:id/appearances', async (req, res: Response, repo, scoped) => {
+      const match = await repo.getMatchById(req.params.id);
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+      if (!assertResourceBelongsToTenant(req, res, match.school_id)) return;
+      if (!(await assertCoachCategoryAccess(repo, req, res, match.category_id))) return;
+
+      const { entries, goals_for, goals_against, mark_completed } = req.body ?? {};
+      if (!Array.isArray(entries) || entries.length === 0) {
+        return res.status(400).json({ error: 'entries array is required' });
+      }
+
+      const eventRoster = await repo.getMatchAppearances(match.id);
+      const allowedPlayers = eventRoster && new Set(eventRoster.roster.map((item) => item.player_id));
+      const normalizedEntries: UpsertMatchAppearanceEntry[] = [];
+      for (const entry of entries) {
+        if (!entry || !isNonEmptyString(entry.player_id) || typeof entry.played !== 'boolean') {
+          return res.status(400).json({ error: 'Each appearance entry requires player_id and played boolean' });
+        }
+        const player = scoped && allowedPlayers?.has(entry.player_id)
+          ? { id: entry.player_id, school_id: match.school_id } : await repo.getPlayerById(entry.player_id);
+        if (!player) {
+          return res.status(404).json({ error: `Player ${entry.player_id} not found` });
+        }
+        if (player.school_id !== match.school_id) {
+          return res.status(403).json({ error: 'Forbidden: Player belongs to another school' });
+        }
+        if (allowedPlayers && !allowedPlayers.has(player.id)) {
+          return res.status(403).json({ error: 'Player does not belong to the match roster' });
+        }
+        if (match.duration_minutes && isNonNegativeInt(entry.minutes_played) &&
+          entry.minutes_played > match.duration_minutes) {
+          return res.status(400).json({ error: 'Minutes exceed match duration' });
+        }
+        if (
+          (entry.minutes_played != null && !isNonNegativeInt(entry.minutes_played)) ||
+          (entry.goals != null && !isNonNegativeInt(entry.goals)) ||
+          (entry.assists != null && !isNonNegativeInt(entry.assists)) ||
+          (entry.yellow_cards !== undefined && !isNonNegativeInt(entry.yellow_cards)) ||
+          (entry.red_cards !== undefined && !isNonNegativeInt(entry.red_cards))
+        ) {
+          return res.status(400).json({ error: 'Match stat numbers must be non-negative integers' });
+        }
+
+        const played = Boolean(entry.played);
+        normalizedEntries.push({
+          player_id: entry.player_id,
+          played,
+          unknown_stats: played ? (['minutes_played', 'goals', 'assists'] as const).filter((field) => entry[field] == null) : [],
+          started: played ? Boolean(entry.started) : false,
+          minutes_played: played && isNonNegativeInt(entry.minutes_played) ? entry.minutes_played : 0,
+          goals: played && isNonNegativeInt(entry.goals) ? entry.goals : 0,
+          assists: played && isNonNegativeInt(entry.assists) ? entry.assists : 0,
+          yellow_cards: played && isNonNegativeInt(entry.yellow_cards) ? entry.yellow_cards : 0,
+          red_cards: played && isNonNegativeInt(entry.red_cards) ? entry.red_cards : 0,
+          notes: typeof entry.notes === 'string' ? entry.notes.trim() : '',
+        });
+      }
+
+      const result = await repo.upsertMatchAppearances(match.id, {
+        recorded_by_user_id: req.auth!.user.id,
+        entries: normalizedEntries,
+        goals_for: isNonNegativeInt(goals_for) ? goals_for : undefined,
+        goals_against: isNonNegativeInt(goals_against) ? goals_against : undefined,
+        mark_completed: mark_completed === true,
+      });
+
+      return res.json(result);
+    });
+
+
+
+  }
+  if (group === 2) {
+  register('get', '/scoring/events/:type/:id', async (req, res, repo, scoped) => {
+    const type = scoringEventTypes.find((value) => value === req.params.type);
+    const event = type && await getScoringEvent(repo, type, req.params.id);
+    if (!event || !type) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+    const [allRecords, players, training] = await Promise.all([
+      repo.listEventDiscipline(event.school_id, { eventId: req.params.id }),
+      repo.listPlayers(event.school_id, { assignedCatIds: null, categoryId: event.category_id }),
+      type === 'training' ? repo.getTrainingAttendance(event.id) : null,
+    ]);
+    const records = allRecords.filter((row) => row.event_type === type && row.category_id === event.category_id);
+    const candidates = new Map(players.map((player) => [player.id, {
+      id: player.id, name: `${player.first_name} ${player.last_name}`, expected: type === 'training' ||
+        ('player_ids' in event && event.player_ids.includes(player.id)), legacy_status: null as string | null,
+    }]));
+    for (const item of training?.roster ?? []) {
+      candidates.set(item.player_id, { id: item.player_id, name: `${item.first_name} ${item.last_name}`,
+        expected: true, legacy_status: item.record?.status ?? null });
+    }
+    const invited = 'player_ids' in event ? event.player_ids : [];
+    for (const id of new Set([...invited, ...records.map((record) => record.player_id)])) {
+      if (candidates.has(id)) continue;
+      const player = scoped && type !== 'training'
+        ? await repo.getCompetitionPlayer?.(type, event.id, id) : await repo.getPlayerById(id);
+      if (player?.school_id === event.school_id) candidates.set(id, {
+        id, name: `${player.first_name} ${player.last_name}`, expected: invited.includes(id), legacy_status: null,
+      });
+    }
+    return res.json({ records, players: [...candidates.values()], cancelled: event.cancelled });
+  });
+  register('post', '/scoring/events/:type/:id', async (req, res, repo, scoped) => {
+    const type = scoringEventTypes.find((value) => value === req.params.type);
+    const event = type && await getScoringEvent(repo, type, req.params.id);
+    if (!event || !type) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
+    if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+    if (event.cancelled) return res.status(400).json({ error: 'Cancelled events cannot be classified' });
+
+    const { player_id, status, expected, late_minutes, reason, reason_code } = req.body ?? {};
+    const excusedReason = excusedAbsenceReasons.find((value) => value === reason_code);
+    const classified = excusedReason && (status === 'absent_excused' || status === 'absent_unexcused')
+      ? 'absent_excused' : disciplineStatuses.find((value) => value === status);
+    if (!isNonEmptyString(player_id) || (status !== null && !classified) || typeof expected !== 'boolean' ||
+      (late_minutes != null && (!classified?.startsWith('late_') || !isNonNegativeInt(late_minutes) || late_minutes < 1 || late_minutes > 32767)) ||
+      (reason !== undefined && (typeof reason !== 'string' || reason.length > 1000)) ||
+      (reason_code != null && (!excusedReason || classified !== 'absent_excused'))) {
+      return res.status(400).json({ error: 'Invalid attendance classification' });
+    }
+    const player = scoped && type !== 'training'
+      ? await repo.getCompetitionPlayer?.(type, event.id, player_id) : await repo.getPlayerById(player_id);
+    if (!player || player.school_id !== event.school_id) return res.sendStatus(403);
+    const existing = (await repo.listEventDiscipline(event.school_id, { playerId: player_id, eventId: event.id }))
+      .find((record) => record.event_type === type);
+    const training = type === 'training' ? await repo.getTrainingAttendance(event.id) : null;
+    const trainingMember = training?.roster.some((item) => item.player_id === player_id) ?? false;
+    const invited = 'player_ids' in event && event.player_ids.includes(player_id);
+    if (player.category_id !== event.category_id && !existing && !trainingMember && !invited) return res.sendStatus(403);
+    const actualExpected = type === 'match' ? expected : type === 'tournament' ? invited : trainingMember;
+    if (classified === 'absent_unexcused' && !actualExpected) {
+      return res.status(400).json({ error: 'Only an expected player can be marked unexcused absent' });
+    }
+    const caller = req.auth!.user;
+    if (caller.role === UserRole.ASSISTANT_COACH &&
+      ((type === 'match' && actualExpected !== (existing?.expected ?? false)) ||
+      (existing?.status?.endsWith('_excused') !== classified?.endsWith('_excused') &&
+        Boolean(existing?.status?.endsWith('_excused') || classified?.endsWith('_excused'))))) return res.sendStatus(403);
+
+    if (classified && event.date > scoringToday()) return res.status(400).json({ error: 'Attendance cannot be classified before the event' });
+    const rules = await repo.listScoringRules(event.school_id);
+    const activeRules = rulesForEvent(rules, event.date, existing);
+    const record = await repo.saveEventDiscipline({
+      event_id: event.id, event_type: type, event_date: event.date, school_id: event.school_id,
+      category_id: event.category_id, season_id: event.season_id, player_id,
+      expected: actualExpected, status: classified ?? null, late_minutes: late_minutes ?? null,
+      reason: typeof reason === 'string' ? reason.trim() : '', reason_code: excusedReason ?? null, changed_by: caller.id, changed_at: new Date().toISOString(),
+      rules_pinned: Boolean(classified || existing?.rules_pinned),
+      rule_id: 'effective_on' in activeRules ? (activeRules as ScoringRuleVersion).id : null,
+    }, existing?.changed_at ?? null);
+    return res.json({ record });
+  });
+
+  register('get', '/players/:id/scoring', async (req, res, repo, scoped) => {
+    const player = scoped ? { id: req.params.id, school_id: req.auth!.user.school_id, category_id: '' }
+      : await repo.getPlayerById(req.params.id);
+    if (!player) return res.sendStatus(404);
+    if (!assertResourceBelongsToTenant(req, res, player.school_id)) return;
+    const caller = req.auth!.user;
+    const parent = caller.role === UserRole.PARENT;
+    if (parent) {
+      if (!(await assertParentLinkedToPlayer(repo, req, res, player.id))) return;
+    } else if (!scoped && !(await assertCoachCategoryAccess(repo, req, res, player.category_id))) return;
+    const { from, to, seasonId, categoryId } = req.query;
+    if ((from !== undefined && !isCalendarDate(from)) || (to !== undefined && !isCalendarDate(to)) || (from && to && from > to)) {
+      return res.status(400).json({ error: 'Invalid scoring date range' });
+    }
+    const categoryIds = caller.role === UserRole.HEAD_COACH || caller.role === UserRole.ASSISTANT_COACH
+      ? await repo.getAssignedCategoryIdsForCoach(caller.id, player.school_id) : undefined;
+    if (typeof categoryId === 'string' && categoryIds && !categoryIds.has(categoryId)) return res.sendStatus(403);
+    const { events, summary } = await playerScoring(repo, player, {
+      categoryIds: typeof categoryId === 'string' ? new Set([categoryId]) : categoryIds, from: isCalendarDate(from) ? from : undefined, to: isCalendarDate(to) ? to : undefined,
+      seasonId: typeof seasonId === 'string' ? seasonId : undefined,
+    });
+    if (scoped && !events.length && !await repo.getPlayerById(player.id)) return res.sendStatus(404);
+    return res.json({
+      summary,
+      events: parent ? events.map(({ reason, deduction, absence_contribution, ...event }) => event) : events,
+    });
+  });
+
+  }
 }

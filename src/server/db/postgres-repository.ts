@@ -2712,10 +2712,10 @@ export class PostgresRepository implements AcademyRepository {
          evaluation_date, period_label, technical_rating, tactical_rating,
          physical_rating, mental_rating, base_rating, comment_adjustment,
          remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, training_id, rating_scale
-         ${this.scopedBusiness ? '' : ', match_id, tournament_id'}
+         , match_id, tournament_id
        )
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, 10
-         ${this.scopedBusiness ? '' : ', $21, $22'})
+         , $21, $22)
        ON CONFLICT DO NOTHING
        RETURNING *`,
       [
@@ -2739,7 +2739,7 @@ export class PostgresRepository implements AcademyRepository {
         input.improvement_areas,
         input.notes,
         input.training_id ?? null,
-        ...(this.scopedBusiness ? [] : [input.match_id ?? null, input.tournament_id ?? null]),
+        input.match_id ?? null, input.tournament_id ?? null,
       ]
     ).catch((error: { code?: string; message?: string }) => {
       if (error.code === '23514' && error.message === 'Training evaluation requires confirmed attendance') {
@@ -3056,6 +3056,14 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
+  public async getCompetitionPlayer(kind: 'match' | 'tournament', event: string, player: string) {
+    if (!isUuid(event) || !isUuid(player)) return null;
+    const { rows: [value] } = await this.pool.query<
+      Pick<Player, 'id' | 'school_id' | 'first_name' | 'last_name'> & { category_id: string | null }
+    >('SELECT * FROM public.academy_competition_player($1,$2,$3)', [kind, event, player]);
+    return value ?? null;
+  }
+
   public async getPlayerMatchHistory(
     playerId: string,
     schoolId: string,
@@ -3117,7 +3125,7 @@ export class PostgresRepository implements AcademyRepository {
         match.id,
         match.school_id,
       ]),
-      db.query(
+      this.scopedBusiness ? db.query('SELECT * FROM public.academy_match_roster($1)', [match.id]) : db.query(
         `SELECT p.*
          FROM public.players p
          WHERE p.school_id = $1
@@ -3164,7 +3172,10 @@ export class PostgresRepository implements AcademyRepository {
     const [catRes, seasonRes, coachRes] = await Promise.all([
       db.query('SELECT id, name, age_group FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
+      this.scopedBusiness ? db.query(
+        'SELECT DISTINCT a.* FROM unnest($1::uuid[]) m(id) CROSS JOIN LATERAL public.academy_match_author(m.id) a',
+        [matches.map((m) => m.id)],
+      ) : db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
         coachIds,
       ]),
     ]);

@@ -527,6 +527,8 @@ export interface AcademyRepository {
   ): Promise<DevelopmentPlanWithDetails | null>;
 
   // Matches & Appearances
+  getCompetitionPlayer?(kind: 'match' | 'tournament', event: string, player: string):
+    Promise<Pick<Player, 'id' | 'school_id' | 'first_name' | 'last_name'> & { category_id: string | null } | null>;
   getPlayerMatchHistory(
     playerId: string,
     schoolId: string,

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Router } from 'express';
+import { getScoringEvent } from '../scoring.ts';
 import { abilityFields, computeSportsScores, isSportsRating } from '../../shared/scoring.ts';
 import { readAbilityRatings, semesterKinds } from '../../shared/semester.ts';
 import { abilityMean, assessmentKinds, evaluationFrequencies } from '../../shared/periodic-evaluation.ts';
@@ -31,9 +32,6 @@ function payload(req: Request): Record<string, unknown> {
 }
 
 function evaluationFields(body: Record<string, unknown>) {
-  if (body.match_id !== undefined || body.tournament_id !== undefined) {
-    throw new WorkSessionError(403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
-  }
   return {
     period_label: optional(body.period_label, text, 'INVALID_EVALUATION_LABEL'),
     strengths: optional(body.strengths, trimmed, 'INVALID_STRENGTHS'),
@@ -156,12 +154,29 @@ export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpo
     const ratings = required(readAbilityRatings(body) ?? undefined, 'INVALID_EVALUATION_RATINGS');
     const playerId = uuid(body.player_id, 'INVALID_PLAYER_ID');
     const trainingId = body.training_id === undefined ? undefined : uuid(body.training_id, 'INVALID_TRAINING_ID');
+    const matchId = body.match_id === undefined ? undefined : uuid(body.match_id);
+    const tournamentId = body.tournament_id === undefined ? undefined : uuid(body.tournament_id);
+    if ([trainingId, matchId, tournamentId].filter(Boolean).length > 1) throw new WorkSessionError(400, 'INVALID_EVALUATION_EVENT');
     const repo = repository(db);
+    const competitionId = matchId ?? tournamentId;
+    const type = matchId ? 'match' : 'tournament';
+    const competition = competitionId ? await getScoringEvent(repo, type, competitionId) : null;
+    if (competitionId) {
+      if (!competition || competition.school_id !== school) throw new WorkSessionError(404, 'EVENT_NOT_FOUND');
+      const { rows: [check] } = await db.query(
+        'SELECT public.academy_lock_competition($1,$2,false) AND public.academy_competition_subject($1,$2,$3,$4,$5,$6) AS allowed',
+        [type, competitionId, school, competition.category_id, competition.season_id, playerId]);
+      if (!check?.allowed) throw new WorkSessionError(403, 'PLAYER_OUTSIDE_EVENT');
+      const discipline = await repo.listEventDiscipline(school, { eventId: competitionId, playerId });
+      if (discipline.some((row) => row.event_type === type && row.status?.startsWith('absent_'))) {
+        throw new WorkSessionError(400, 'ABSENT_PLAYER_CANNOT_BE_EVALUATED');
+      }
+    }
     if (trainingId) await lockEvaluationTraining(db, trainingId);
     const event = trainingId ? await repo.getTrainingById(trainingId) : null;
     if (trainingId && (!event || event.school_id !== school)) throw new WorkSessionError(404, 'TRAINING_NOT_FOUND');
     if (event) await requireTrainingPresence(db, event.id, playerId);
-    const categoryId = event?.category_id ?? (await requireCurrentPlayer(repo, school, playerId)).category_id;
+    const categoryId = event?.category_id ?? competition?.category_id ?? (await requireCurrentPlayer(repo, school, playerId)).category_id;
     const category = await scopedCategory(db, school, categoryId);
     if (event && category.season_id !== event.season_id) throw new WorkSessionError(404, 'CATEGORY_NOT_FOUND');
     const operator = await actor(db, scope);
@@ -171,7 +186,7 @@ export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpo
     return { evaluation: await repo.createEvaluation({
       ...ratings, ...scores, remark_tags, period_label,
       school_id: school, player_id: playerId, category_id: category.id, season_id: category.season_id,
-      evaluator_user_id: operator.id, training_id: event?.id, evaluation_date: event?.session_date ?? evaluationDate,
+      evaluator_user_id: operator.id, training_id: event?.id, match_id: matchId, tournament_id: tournamentId, evaluation_date: event?.session_date ?? evaluationDate,
       strengths: fields.strengths ?? '', improvement_areas: fields.improvement_areas ?? '', notes: fields.notes ?? '',
     }) };
   }, 'evaluation_create'));
@@ -190,6 +205,16 @@ export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpo
     }
     if (body.training_id !== undefined && uuid(body.training_id, 'INVALID_TRAINING_ID') !== evaluation.training_id) {
       throw new WorkSessionError(400, 'EVALUATION_TRAINING_IMMUTABLE');
+    }
+    for (const field of ['match_id', 'tournament_id'] as const) {
+      if (body[field] !== undefined && uuid(body[field]) !== evaluation[field]) {
+        throw new WorkSessionError(400, 'EVALUATION_EVENT_IMMUTABLE');
+      }
+    }
+    if (evaluation.match_id || evaluation.tournament_id) {
+      const { rows: [lock] } = await db.query('SELECT public.academy_lock_competition($1,$2,false) AS locked',
+        [evaluation.match_id ? 'match' : 'tournament', evaluation.match_id ?? evaluation.tournament_id]);
+      if (!lock?.locked) throw new WorkSessionError(404, 'EVENT_NOT_FOUND');
     }
     const ratings = Object.fromEntries(abilityFields.map((name) =>
       [name, optional(body[name], (value) => isSportsRating(value) ? value : undefined, 'INVALID_EVALUATION_RATINGS')]));

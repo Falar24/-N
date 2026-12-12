@@ -59,3 +59,5 @@ Lokalna podfaza 0B.4.2 proširuje novo sučelje API-ja na administraciju škola,
 Lokalna podfaza 0B.4.3 prilagođava treninge, potvrđene popise, prisutnost i verzije pravila. Disciplinske rute dopuštaju samo treninge. [Aktualni inventar](docs/multi-school-business-inventory.md)
 
 Lokalna podfaza 0B.4.4 obuhvaća performanse, početne i periodične evaluacije te individualne razvojne planove. Pregled napretka filtrira zapise prema njihovoj školi, sezoni i povijesnoj kategoriji. Rute za evaluaciju utakmica i turnira te zbirni pregled ocjena čekaju 0B.4.5. [Aktualni inventar](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.5 uključuje utakmice, turnire, evaluacije događaja i zbirnu evidenciju ocjena. [Aktualni inventar](docs/multi-school-business-inventory.md)

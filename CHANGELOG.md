@@ -2,6 +2,10 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalne utakmice i turniri 0B.4.5
+
+- Dodani su ograničeni poslovni pristup utakmicama, turnirima i povezanim evidencijama te migracija `0019_competition_business_scope.sql`. Zadržani su postojeći izračuni i zadano isključena aktivacija.
+
 ## 2026-12-12 — Lokalne evaluacije i individualni razvoj 0B.4.4
 
 - Dodana je autorizacija prema školi, aktivnoj ulozi i povijesnoj kategoriji za samostalne i trening evaluacije, pregled napretka, početne reference, periodične i završne evaluacije te individualne razvojne planove.

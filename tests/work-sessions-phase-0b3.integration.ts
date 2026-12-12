@@ -256,7 +256,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -544,7 +544,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     [userId('global'), categoryHead]);
   assert.deepEqual((await coachApi('/players/' + playerId)).body.player.history.map((item: { category_id: string }) =>
     item.category_id), [categoryId]);
-  error(await coachApi('/players/' + playerId + '/scoring'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  assert.equal((await coachApi('/players/' + playerId + '/scoring')).status, 200);
 
   error(await coachApi('/players/' + playerId + '/change-category', 'POST',
     { new_category_id: categoryId, effective_date: 'bad-date' }), 400, 'INVALID_EFFECTIVE_DATE');
@@ -649,8 +649,8 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal(newRules.status, 201, newRules.body.error);
   assert.equal((await semesterApi('/scoring/rules')).body.rules.length, 2);
   error(await coachApi('/scoring/rules'), 403, 'CONTEXT_NOT_AVAILABLE');
-  error(await coachApi('/scoring/events/match/' + eventId), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
-  error(await coachApi('/scoring/events/tournament/' + eventId, 'POST', {}), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await coachApi('/scoring/events/match/' + eventId), 404, 'EVENT_NOT_FOUND');
+  error(await coachApi('/scoring/events/tournament/' + eventId, 'POST', {}), 404, 'EVENT_NOT_FOUND');
   const discipline = await coachApi('/scoring/events/training/' + eventId, 'POST', {
     player_id: playerId, status: 'late_unexcused', expected: true, late_minutes: 10,
   });
@@ -708,13 +708,57 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     evaluation_date,period_label,technical_rating,tactical_rating,physical_rating,mental_rating,base_rating,overall_rating,match_id,rating_scale)
     VALUES($1,$2,$3,$4,$5,$6,'2026-09-20','Synthetic match',9,9,9,9,9,9,$7,10)`,
     [matchEvaluationId, schoolA, playerId, categoryHead, seasonA, userId('multi'), matchId]);
-  error(await historicalApi('/evaluations/' + matchEvaluationId, 'PATCH', { notes: 'Denied' }), 404, 'EVALUATION_NOT_FOUND');
+  assert.equal((await historicalApi('/evaluations/' + matchEvaluationId, 'PATCH', { notes: 'Recorded' })).status, 200);
   const legacyStaff = await login('multi', legacy);
   assert.equal(legacyStaff.status, 200, JSON.stringify(legacyStaff.body));
   const legacyEvaluations = await fetch(legacy + '/api/evaluations?playerId=' + playerId,
     { headers: { Authorization: 'Bearer ' + legacyStaff.body.token } });
   assert.equal(legacyEvaluations.status, 200);
   assert.ok((await legacyEvaluations.json()).evaluations.some((row: { id: string }) => row.id === matchEvaluationId));
+  const matchInput = { category_id: categoryId, opponent: 'Synthetic opponent', match_date: day, kickoff_time: '18:00' };
+  const createdMatch = await semesterApi('/matches', 'POST', matchInput);
+  assert.equal(createdMatch.status, 201, JSON.stringify(createdMatch.body));
+  const matchPath = '/matches/' + createdMatch.body.match.id;
+  assert.equal((await assistantApi(matchPath)).body.match.opponent, matchInput.opponent);
+  error(await assistantApi(matchPath, 'PATCH', { opponent: 'Denied' }), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await historicalApi(matchPath), 404, 'Match not found');
+  error(await semesterApi('/matches', 'POST', { ...matchInput, category_id: categoryOther }), 404, 'Category not found');
+  const appearance = { player_id: playerId, played: true, goals: 0 };
+  assert.equal((await assistantApi(matchPath + '/appearances', 'POST', { entries: [appearance, { ...appearance, player_id: id(999) }] })).status, 404);
+  assert.equal((await pool.query('SELECT 1 FROM public.match_appearances WHERE match_id=$1', [createdMatch.body.match.id])).rowCount, 0);
+  const completed = await assistantApi(matchPath + '/appearances', 'POST', {
+    entries: [appearance], goals_for: 2, goals_against: 0, mark_completed: true,
+  });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  const matchHistory = await assistantApi('/players/' + playerId + '/matches');
+  assert.equal(matchHistory.status, 200, JSON.stringify(matchHistory.body));
+  assert.equal(matchHistory.body.summary.appearances, 1);
+  assert.ok(matchHistory.body.history[0].unknown_stats.includes('minutes_played'));
+  assert.equal((await semesterApi('/scoring/events/match/' + createdMatch.body.match.id, 'POST', {
+    player_id: playerId, status: 'on_time', expected: true,
+  })).status, 200);
+  const ratedMatch = await assistantApi('/evaluations', 'POST', { ...baselineRatings, player_id: playerId,
+    match_id: createdMatch.body.match.id, evaluation_date: day, period_label: 'Match' });
+  assert.equal(ratedMatch.status, 201, JSON.stringify(ratedMatch.body));
+  const scoringHistory = await assistantApi('/players/' + playerId + '/scoring');
+  assert.ok(scoringHistory.body.events.some((event: { event_id: string }) => event.event_id === createdMatch.body.match.id));
+
+  const tournamentInput = { category_id: categoryId, name: 'Synthetic tournament', start_date: day, end_date: day,
+    participant_count: 4, duration_minutes: 20, status: 'completed', player_ids: [playerId] };
+  error(await assistantApi('/tournaments', 'POST', tournamentInput), 403, 'CONTEXT_NOT_AVAILABLE');
+  const tournament = await semesterApi('/tournaments', 'POST', tournamentInput);
+  assert.equal(tournament.status, 201, JSON.stringify(tournament.body));
+  const tournamentId = tournament.body.tournament.id;
+  assert.ok((await assistantApi('/tournaments')).body.tournaments.some((item: { id: string }) => item.id === tournamentId));
+  assert.equal((await semesterApi('/tournaments/' + tournamentId, 'PATCH', { ...tournamentInput, placement: 2 })).status, 200);
+  const tournamentMatch = await semesterApi('/matches', 'POST', { ...matchInput, tournament_id: tournamentId, stage: 'final' });
+  assert.equal(tournamentMatch.status, 201, JSON.stringify(tournamentMatch.body));
+  const ratedTournament = await assistantApi('/evaluations', 'POST', { ...baselineRatings, player_id: playerId,
+    tournament_id: tournamentId, evaluation_date: day, period_label: 'Tournament' });
+  assert.equal(ratedTournament.status, 201, JSON.stringify(ratedTournament.body));
+  error(await assistantApi('/evaluations', 'POST', { ...baselineRatings, player_id: playerId,
+    match_id: tournamentMatch.body.match.id, evaluation_date: day, period_label: 'Tournament match' }), 404, 'EVENT_NOT_FOUND');
+
   const oldEvaluationId = oldDetail.body.evaluation.id;
   const currentEvaluationId = currentDetail.body.evaluation.id;
   assert.equal((await pool.query('SELECT count(*)::int AS num FROM public.semester_baselines WHERE player_id=$1', [playerId])).rows[0].num, 1);
@@ -727,8 +771,8 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   error(await assistantApi('/evaluations?playerId=' + id(999)), 404, 'PLAYER_NOT_FOUND');
   error(await assistantApi('/evaluations', 'POST', evaluate(foreignTraining)), 404, 'TRAINING_NOT_FOUND');
   error(await assistantApi('/evaluations', 'POST', evaluate(eventId, id(999))), 403, 'PLAYER_OUTSIDE_TRAINING');
-  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), match_id: id(990) }), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
-  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), tournament_id: id(990) }), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), match_id: id(990) }), 400, 'INVALID_EVALUATION_EVENT');
+  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), tournament_id: id(990) }), 400, 'INVALID_EVALUATION_EVENT');
   error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { technical_rating: 11 }), 400, 'INVALID_EVALUATION_RATINGS');
   const assistantOwn = await assistantApi('/evaluations', 'POST', evaluate(assistantTraining.body.training.id));
   assert.equal(assistantOwn.status, 201, JSON.stringify(assistantOwn.body));
@@ -744,10 +788,10 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.deepEqual(progress.averageAbilities, baselineRatings);
   assert.equal(progress.baseline.evaluation_id, oldEvaluationId);
   assert.equal((await assistantApi('/players/' + playerId + '/semester-progress')).body.progress.length, 0);
-  assert.deepEqual((await historicalApi('/players/' + playerId + '/evaluations')).body.evaluations.map((row: { id: string }) => row.id),
-    [oldEvaluationId]);
-  assert.deepEqual((await historicalApi('/evaluations?playerId=' + playerId)).body.evaluations.map((row: { id: string }) => row.id),
-    [oldEvaluationId]);
+  assert.deepEqual((await historicalApi('/players/' + playerId + '/evaluations')).body.evaluations.map((row: { id: string }) => row.id).sort(),
+    [oldEvaluationId, matchEvaluationId].sort());
+  assert.deepEqual((await historicalApi('/evaluations?playerId=' + playerId)).body.evaluations.map((row: { id: string }) => row.id).sort(),
+    [oldEvaluationId, matchEvaluationId].sort());
 
   const baselineCorrectionPath = oldEditor + '/' + playerId + '/baseline';
   const correctedRatings = { ...baselineRatings, technical_rating: 7 };

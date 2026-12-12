@@ -110,7 +110,7 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Lokalno izvesti 0B.4.2 za administraciju postojećih škola i matične podatke. Kreiranje škole i dodjele trenera čekaju 0B.5.
 - [x] Lokalno izvesti 0B.4.3 za treninge, potvrđene popise, prisutnost, pravila i disciplinu treninga.
 - [x] Lokalno izvesti 0B.4.4 za performanse, početne, periodične i završne evaluacije te individualni razvoj.
-- [ ] 0B.4.5 utakmice i turniri.
+- [x] Lokalno izvesti 0B.4.5 za utakmice, turnire, nastupe, disciplinu i evaluacije.
 - [ ] 0B.4.6 Dashboard, analitika i izvješća.
 - [ ] 0B.4.7 roditeljski portal.
 - [ ] 0B.4.8 završna sigurnosna konsolidacija.

@@ -127,7 +127,7 @@ test('all generated tables and required roster/evaluation triggers are present i
     if (trigger !== routine) assert.match(seed, new RegExp(`'${trigger}'`));
   }
   assert.match(seed, /ELSE t\.tgname/);
-  const individualBody = /CREATE FUNCTION public\.academy_lock_individual_write\(\)[^$]*\$\$([\s\S]*?)\$\$/.exec(migrations)?.[1];
+  const individualBody = [...migrations.matchAll(/CREATE (?:OR REPLACE )?FUNCTION public\.academy_lock_individual_write\(\)[^$]*\$\$([\s\S]*?)\$\$/g)].at(-1)?.[1];
   assert.ok(individualBody);
   assert.equal(knownFunctions.academy_lock_individual_write, createHash('md5').update(individualBody.trim()).digest('hex'));
   assert.match(migrations, /CREATE TRIGGER invalidate_changed_work_session_identity/);
