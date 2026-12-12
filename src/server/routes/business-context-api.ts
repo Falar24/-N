@@ -1,11 +1,26 @@
 import { Router, type Request, type Response } from 'express';
-import { withPgTransaction, type PgConnectionLike } from '../db/postgres.ts';
+import type { QueryResultRow } from 'pg';
+import { withPgTransaction, type PgConnectionLike, type QueryableDb } from '../db/postgres.ts';
 import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 import { uuidPattern, WorkSessionError } from '../security/work-sessions.ts';
 import { PostgresRepository } from '../db/postgres-repository.ts';
 import { RepositoryError } from '../db/repository.ts';
 import { registerMasterDataRoutes, type BusinessHandler, type SchoolScope } from './business-master-data.ts';
+import { registerTrainingBusinessRoutes } from './business-training.ts';
 import { contextVersion } from './work-session-api.ts';
+
+// Repository projections can request independent reads in parallel. Keep their
+// execution ordered on the single transaction connection.
+function sequentialBusinessClient(client: QueryableDb): QueryableDb {
+  let pending = Promise.resolve();
+  return {
+    query<R extends QueryResultRow>(text: string, values?: unknown[]) {
+      const current = pending.then(() => client.query<R>(text, values));
+      pending = current.then(() => undefined, () => undefined);
+      return current;
+    },
+  };
+}
 
 export function createBusinessContextRouter(pool: PgConnectionLike, auth: SupabaseAuthProvider) {
   const router = Router();
@@ -24,7 +39,8 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       if (!verified?.workSession) throw new WorkSessionError(401, 'INVALID_ACCESS_TOKEN');
 
       const write = operation !== undefined;
-      const response = await withPgTransaction(pool, async (db) => {
+      const response = await withPgTransaction(pool, async (client) => {
+        const db = sequentialBusinessClient(client);
         const { rows: [role] } = await db.query(
           `SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
                   r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication,
@@ -33,9 +49,9 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                   EXISTS(SELECT 1 FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     WHERE c.relowner = r.oid AND n.nspname IN ('public', 'academy_business_private')) AS owns_tables,
-                  (SELECT count(*) = 6 FROM pg_catalog.pg_class c
+                  (SELECT count(*) = 12 FROM pg_catalog.pg_class c
                     WHERE c.relnamespace = 'public'::regnamespace
-                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history')
+                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members')
                       AND c.relrowsecurity) AS rls_enabled,
                   EXISTS(SELECT 1 FROM pg_catalog.pg_class c
                     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -44,7 +60,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                           AND a.attnum > 0 AND NOT a.attisdropped
                           AND a.attname IN ('id','school_id','is_demo','created_at')
                           AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE')) OR
-                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history')
+                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members')
                          AND has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))) AS excess_grants
            FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`,
         );
@@ -84,20 +100,20 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         }
       });
       if ('error' in response) throw response.error;
-      return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create'].includes(operation ?? '') ? 201 : 200).json(response.result);
+      return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create', 'training_create', 'scoring_rule'].includes(operation ?? '') ? 201 : 200).json(response.result);
     } catch (error) {
       if (error instanceof RepositoryError) return res.status(error.status).json({ error: error.message });
       if (error instanceof WorkSessionError) return res.status(error.status).json({ error: error.code });
       if (error && typeof error === 'object' && 'code' in error) {
         if (error.code === '23514') return res.status(409).json({
           error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR',
-            'ACTIVATION_REQUIRES_ADMIN_GUARD'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
+            'ACTIVATION_REQUIRES_ADMIN_GUARD', 'TRAINING_HAS_PROTECTED_RECORDS', 'ROSTER_HAS_PLAYER_RECORDS', 'CANCELLED_TRAINING'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
         });
         if (error.code === '23505') return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
         if (error.code === '23503') return res.status(409).json({ error: 'INVALID_RESOURCE_LINK' });
         if (error.code === '42501') return res.status(403).json({ error: 'CONTEXT_NOT_AVAILABLE' });
         if (error.code === '40001' || error.code === '40P01') return res.status(409).json({
-          error: error instanceof Error && error.message === 'STALE_CONTEXT' ? 'STALE_CONTEXT' : 'CONCURRENT_CHANGE',
+          error: error instanceof Error && ['STALE_CONTEXT', 'ROSTER_CHANGED'].includes(error.message) ? error.message : 'CONCURRENT_CHANGE',
         });
       }
       return res.status(500).json({ error: 'BUSINESS_OPERATION_UNAVAILABLE' });
@@ -121,8 +137,10 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
     const fields = ['name', 'short_name', 'address', 'city', 'country', 'contact_email', 'phone'];
     const values = fields.map((field) => {
       const value = req.body?.[field];
-      if ((field === 'name' || field === 'short_name') && value !== undefined &&
-          (typeof value !== 'string' || !value.trim())) throw new WorkSessionError(400, 'INVALID_SCHOOL_NAME');
+      if (value !== undefined && (typeof value !== 'string' ||
+          ((field === 'name' || field === 'short_name') && !value.trim()))) {
+        throw new WorkSessionError(400, 'INVALID_SCHOOL_PROFILE');
+      }
       return typeof value === 'string' ? value.trim() : null;
     });
     const sql = fields.map((field, index) => `${field} = coalesce($${index + 2}, ${field})`).join(', ');
@@ -159,5 +177,6 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories', getCategories);
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
+  registerTrainingBusinessRoutes(router, endpoint);
   return router;
 }

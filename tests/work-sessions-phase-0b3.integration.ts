@@ -256,7 +256,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -540,17 +540,154 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     item.category_id), [categoryId]);
   error(await coachApi('/players/' + playerId + '/scoring'), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
 
+  error(await coachApi('/players/' + playerId + '/change-category', 'POST',
+    { new_category_id: categoryId, effective_date: 'bad-date' }), 400, 'INVALID_EFFECTIVE_DATE');
+  error(await coachApi('/players/' + playerId, 'PATCH', { status: 'invalid' }), 400, 'INVALID_PLAYER_STATUS');
+
+  const day = '2026-10-10';
+  const eventInput = { title: 'Synthetic training', category_id: categoryId, session_date: day, start_time: '18:00', end_time: '19:00' };
+  const creation = await coachApi('/trainings', 'POST', eventInput);
+  assert.equal(creation.status, 201, creation.body.error);
+  const eventId = creation.body.training.id;
+  const eventPath = '/trainings/' + eventId;
+  assert.equal((await coachApi(eventPath)).body.training.id, eventId);
+  assert.equal((await coachApi('/trainings')).body.total, 1);
+  assert.equal((await coachApi(eventPath, 'PATCH', { title: 'Scoped training' })).body.training.title, 'Scoped training');
+  error(await coachApi(eventPath, 'PATCH', { focus_area: 'invalid' }), 400, 'INVALID_TRAINING_FOCUS');
+  error(await coachApi('/trainings', 'POST', { ...eventInput, category_id: categoryOther }), 404, 'CATEGORY_NOT_FOUND');
+  const separateAdmin = (await login('global')).body;
+  const separateContext = (await select(separateAdmin.token, separateAdmin.contextVersion, {
+    kind: 'school_administration', schoolId: schoolA, reason: 'SCHOOL_SETTINGS',
+  })).body;
+  for (const path of [eventPath, eventPath + '/roster']) {
+    error(await inContext(path, separateAdmin.token, separateAdmin.sessionId, separateContext.contextVersion),
+      403, 'CONTEXT_NOT_AVAILABLE');
+  }
+  const foreignTraining = id(151);
+  await pool.query(`INSERT INTO public.training_sessions (id,school_id,category_id,season_id,coach_id,title,
+    session_date,start_time,end_time,focus_area,status) VALUES ($1,$2,$3,$4,$5,'Foreign','2026-10-10','18:00','19:00','technical','scheduled')`,
+    [foreignTraining, schoolB, categoryOther, seasonB, userId('multi')]);
+  error(await coachApi('/trainings/' + foreignTraining), 404, 'TRAINING_NOT_FOUND');
+
+  const emptyCategory = id(163);
+  await pool.query("INSERT INTO public.categories(id,school_id,season_id,name,age_group) VALUES($1,$2,$3,'Empty','U13')",
+    [emptyCategory, schoolA, seasonA]);
+  for (const assignedCategory of [emptyCategory, categoryAssistant]) {
+    await pool.query("INSERT INTO public.school_coach_assignments(school_id,category_id,user_id,assignment_role) VALUES($1,$2,$3,'HEAD_COACH')",
+      [schoolA, assignedCategory, userId('global')]);
+  }
+  const emptyTraining = await coachApi('/trainings', 'POST', { ...eventInput, category_id: emptyCategory, title: 'Unknown roster' });
+  assert.equal(emptyTraining.status, 201);
+  assert.equal(emptyTraining.body.training.attendance_summary.total_players, null);
+  const emptyAttendance = await coachApi('/trainings/' + emptyTraining.body.training.id + '/attendance');
+  assert.equal(emptyAttendance.body.coverage.expected, null);
+
+  const alternate = await coachApi('/players', 'POST', {
+    first_name: 'Synthetic', last_name: 'Alternate', date_of_birth: '2015-03-10',
+    category_id: categoryAssistant, position: 'MF', dominant_foot: 'both',
+    joined_date: '2026-10-05', status: 'active',
+  });
+  assert.equal(alternate.status, 201);
+  const alternateId = alternate.body.player.id;
+  const rosterPath = eventPath + '/roster';
+  const firstRoster = await coachApi(rosterPath, 'POST', { version: 0, playerIds: [playerId, alternateId] });
+  assert.equal(firstRoster.status, 200, firstRoster.body.error);
+  assert.equal(firstRoster.body.confirmed.version, 1);
+  assert.equal(firstRoster.body.confirmed.confirmedBy, userId('global'));
+  const competed = await Promise.all(['One', 'Two'].map((reason) => coachApi(rosterPath, 'POST', {
+    version: 1, playerIds: [playerId, alternateId], reason,
+  })));
+  assert.deepEqual(competed.map((item) => item.status).sort(), [200, 409]);
+  assert.equal((await coachApi(rosterPath)).body.history.length, 2);
+  error(await coachApi(eventPath, 'DELETE'), 409, 'TRAINING_HAS_PROTECTED_RECORDS');
+
+  const attend = eventPath + '/attendance';
+  const rows = (items: { player_id: string; status: string; training_rating?: number }[]) => ({ entries: items });
+  const marked = { player_id: playerId, status: 'present', training_rating: 8 };
+  error(await coachApi(attend, 'POST', rows([marked, { player_id: id(999), status: 'present' }])), 403, 'PLAYER_OUTSIDE_TRAINING');
+  assert.equal((await pool.query('SELECT count(*)::int AS num FROM public.attendance_records WHERE training_session_id=$1', [eventId])).rows[0].num, 0);
+  const attendance = await coachApi(attend, 'POST', rows([marked]));
+  assert.equal(attendance.status, 200, attendance.body.error);
+  assert.deepEqual(attendance.body.coverage, { expected: 2, recorded: 1, outside: 0 });
+  error(await coachApi(rosterPath, 'POST', { version: 2, playerIds: [alternateId], reason: 'Existing evidence' }),
+    409, 'ROSTER_HAS_PLAYER_RECORDS');
+  const parallel = await Promise.all([
+    coachApi(rosterPath, 'POST', { version: 2, playerIds: [playerId], reason: 'Remove unrecorded player' }),
+    coachApi(attend, 'POST', rows([{ player_id: alternateId, status: 'present' }])),
+  ]);
+  assert.ok((parallel[0].status === 200 && parallel[1].status === 403) ||
+    (parallel[0].status === 409 && parallel[1].status === 200), JSON.stringify(parallel));
+  const history = await coachApi('/players/' + playerId + '/attendance');
+  assert.equal(history.body.history[0].training_rating, 8);
+
+  const historicalLogin = (await login('multi')).body;
+  const historicalCoach = (await switchTo(historicalLogin.token, historicalLogin.contextVersion, schoolA, 'HEAD_COACH')).body;
+  const historicalApi = (route: string, method = 'GET', body?: object) =>
+    inContext(route, historicalLogin.token, historicalLogin.sessionId, historicalCoach.contextVersion, method, body);
+  const oldEvent = await historicalApi('/trainings', 'POST', { ...eventInput, category_id: categoryHead, session_date: '2026-09-20' });
+  assert.equal(oldEvent.status, 201, oldEvent.body.error);
+  const oldAttendance = '/trainings/' + oldEvent.body.training.id + '/attendance';
+  assert.equal((await historicalApi(oldAttendance, 'POST', rows([marked]))).status, 200);
+  error(await historicalApi('/players/' + playerId), 404, 'PLAYER_NOT_FOUND');
+  const historicRecords = (await historicalApi('/players/' + playerId + '/attendance')).body.history;
+  assert.deepEqual(historicRecords.map((record: { category_id: string }) => record.category_id), [categoryHead]);
+
+  const oldRule = id(161);
+  await pool.query(`INSERT INTO public.scoring_rule_versions
+    (id,school_id,effective_on,created_by,late_cap,late_deduction,absence_score,late_discipline)
+    VALUES($1,$2,'2026-08-01',$3,8,1,1,10)`, [oldRule, schoolA, userId('multi')]);
+  const future = new Date(Date.now() + 172800000).toISOString().slice(0, 10);
+  const newRules = await semesterApi('/scoring/rules', 'POST', {
+    effective_on: future, late_cap: 9, late_deduction: 1, absence_score: 1, late_discipline: 10,
+  });
+  assert.equal(newRules.status, 201, newRules.body.error);
+  assert.equal((await semesterApi('/scoring/rules')).body.rules.length, 2);
+  error(await coachApi('/scoring/rules'), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await coachApi('/scoring/events/match/' + eventId), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await coachApi('/scoring/events/tournament/' + eventId, 'POST', {}), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  const discipline = await coachApi('/scoring/events/training/' + eventId, 'POST', {
+    player_id: playerId, status: 'late_unexcused', expected: true, late_minutes: 10,
+  });
+  assert.equal(discipline.status, 200, discipline.body.error);
+  // Attendance had already pinned the default rules for this event/player.
+  assert.equal(discipline.body.record.rule_id, null);
+  const classifiedRecords = (await coachApi('/scoring/events/training/' + eventId)).body.records;
+  assert.equal(classifiedRecords.find((row: { player_id: string }) => row.player_id === playerId).late_minutes, 10);
+  const assistantTraining = await coachApi('/trainings', 'POST', { ...eventInput, title: 'Assistant reporting' });
+  assert.equal(assistantTraining.status, 201);
+  await pool.query(`INSERT INTO public.school_coach_assignments (school_id,category_id,user_id,assignment_role)
+     VALUES($1,$2,$3,'ASSISTANT_COACH')`, [schoolA, categoryId, userId('global')]);
+  const assistantSession = (await switchTo(global.token, coach.contextVersion, schoolA, 'ASSISTANT_COACH')).body;
+  const assistantApi = (route: string, method = 'GET', body?: object) =>
+    inContext(route, global.token, global.sessionId, assistantSession.contextVersion, method, body);
+  assert.equal((await assistantApi(rosterPath)).body.canConfirm, false);
+  error(await assistantApi(rosterPath, 'POST', { version: 3, playerIds: [playerId] }), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await assistantApi(eventPath, 'PATCH', { title: 'Denied' }), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await assistantApi('/scoring/events/training/' + eventId, 'POST',
+    { player_id: playerId, status: 'absent_excused', expected: true }), 403, 'EXCUSED_CLASSIFICATION_FORBIDDEN');
+  const assistantAttendance = await assistantApi('/trainings/' + assistantTraining.body.training.id + '/attendance', 'POST',
+    { ...rows([marked]), mark_completed: true });
+  assert.equal(assistantAttendance.status, 200, assistantAttendance.body.error);
+  assert.equal(assistantAttendance.body.training.status, 'completed');
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    const { rows: [acl] } = await pool.query(
+      `SELECT has_table_privilege($1, 'public.training_roster_revisions', 'INSERT,SELECT') AS roster,
+        has_function_privilege($1,'public.academy_confirm_training_roster(uuid,integer,uuid[],text)','EXECUTE') AS confirm`, [role]);
+    assert.deepEqual(acl, { roster: false, confirm: false });
+  }
+
+
   // Ensure the same physical connection cannot reuse a committed scope.
   const reused = await runtime.connect();
   try {
     await reused.query('BEGIN');
     await reused.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,false)',
-      [authId('global'), proof.session, global.sessionId, coach.contextVersion, proof.authenticatedAt, now() + 120]);
+      [authId('global'), proof.session, global.sessionId, assistantSession.contextVersion, proof.authenticatedAt, now() + 120]);
     assert.ok((await reused.query('SELECT id FROM public.players')).rowCount);
     await reused.query('SELECT public.seal_academy_business_scope()');
     assert.deepEqual((await reused.query('SELECT id FROM public.players')).rows, []);
     await assert.rejects(reused.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,false)',
-      [authId('global'), proof.session, global.sessionId, coach.contextVersion, proof.authenticatedAt, now() + 120]),
+      [authId('global'), proof.session, global.sessionId, assistantSession.contextVersion, proof.authenticatedAt, now() + 120]),
     { code: '42501', message: 'CONTEXT_ALREADY_BOUND' });
     await reused.query('ROLLBACK');
     assert.deepEqual((await reused.query('SELECT id FROM public.players')).rows, []);
@@ -561,6 +698,6 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   await pool.query('SELECT academy_business_private.prune_closed_backends()');
   assert.equal((await pool.query('SELECT 1 FROM academy_business_private.request_scope WHERE backend_pid=-1')).rowCount, 0);
   assert.equal((await pool.query(`SELECT count(*)::int AS num FROM academy_business_private.administration_events
-    WHERE actor_id=$1 AND action='player_move' AND outcome='denied'`, [userId('global')])).rows[0].num, 2);
+    WHERE actor_id=$1 AND action='player_move' AND outcome='denied'`, [userId('global')])).rows[0].num, 3);
 
 });

@@ -34,7 +34,7 @@ import {
   TrainingStatus,
   UserRole,
 } from '../../shared/types.ts';
-import { computeTrainingsSummary } from '../../shared/training-dates.ts';
+import { computeTrainingsSummary, getTodayInZagreb } from '../../shared/training-dates.ts';
 import type {
   AcademyRepository,
   UpsertAttendanceEntry,
@@ -1203,9 +1203,10 @@ export function createApiRouter(
         return res.status(400).json({ error: 'Player is already assigned to this category' });
       }
 
-      const changeDate = isValidDateString(effective_date)
-        ? effective_date
-        : new Date().toISOString().slice(0, 10);
+      if (effective_date !== undefined && !isCalendarDate(effective_date)) {
+        return res.status(400).json({ error: 'Invalid effective_date (expected YYYY-MM-DD)' });
+      }
+      const changeDate = effective_date ?? getTodayInZagreb();
 
       const updated = await repo.changePlayerCategory(player.id, {
         new_category_id: targetCategory.id,

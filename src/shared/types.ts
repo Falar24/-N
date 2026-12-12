@@ -255,7 +255,8 @@ export interface TrainingSession {
 }
 
 export interface TrainingAttendanceSummary {
-  total_players: number;
+  total_players: number | null;
+  coverage?: import('./dashboard.ts').TrainingAttendanceCoverage;
   recorded: number;
   present: number;
   late: number;

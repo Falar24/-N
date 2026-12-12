@@ -1,6 +1,6 @@
 import { percentage } from '../../shared/analytics-format.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
-import type { AttendanceMembership } from '../training-attendance-coverage.ts';
+import { attendanceCoverageForRecords, type AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
 import type { AnalyticsData } from '../analytics.ts';
@@ -368,9 +368,11 @@ function mapMatchAppearance(row: Record<string, unknown>): MatchAppearance {
 export class PostgresRepository implements AcademyRepository {
   public readonly storageBackend = 'database' as const;
   private readonly pool: QueryableDb;
+  private readonly scopedBusiness: boolean;
   private readonly transaction: <T>(run: (db: QueryableDb) => Promise<T>) => Promise<T>;
 
   constructor(connection: PgConnectionLike | { transactionClient: QueryableDb }) {
+    this.scopedBusiness = 'transactionClient' in connection;
     if ('transactionClient' in connection) {
       this.pool = connection.transactionClient;
       this.transaction = (run) => run(connection.transactionClient);
@@ -508,6 +510,11 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>> {
+    if (this.scopedBusiness) {
+      const { rows } = await this.pool.query<{ category_id: string }>(
+        'SELECT category_id FROM public.academy_training_staff($1) WHERE user_id = $2', [schoolId, userId]);
+      return new Set(rows.map((row) => row.category_id));
+    }
     if (!isUuid(userId) || !isUuid(schoolId)) return new Set();
     const res = await this.pool.query(
       'SELECT category_id FROM public.coach_category_assignments WHERE user_id = $1 AND school_id = $2',
@@ -1821,7 +1828,9 @@ export class PostgresRepository implements AcademyRepository {
         'SELECT * FROM public.attendance_records WHERE training_session_id = $1 AND school_id = $2',
         [training.id, training.school_id]
       ),
-      db.query(
+      this.scopedBusiness ? db.query(
+        'SELECT * FROM public.academy_training_participants($1,false) ORDER BY last_name, first_name', [training.id],
+      ) : db.query(
         `SELECT p.*
          FROM public.players p
          WHERE p.school_id = $1
@@ -1869,13 +1878,17 @@ export class PostgresRepository implements AcademyRepository {
     const seasonIds = Array.from(new Set(trainings.map((t) => t.season_id)));
     const coachIds = Array.from(new Set(trainings.map((t) => t.coach_id)));
 
-    const [catRes, seasonRes, coachRes, catCoachRes, attRes, activePlayersRes] = await Promise.all([
+    const [catRes, seasonRes, coachRes, catCoachRes, attRes, activePlayersRes, coverageInputs] = await Promise.all([
       db.query('SELECT id, name, age_group FROM public.categories WHERE id = ANY($1::uuid[])', [catIds]),
       db.query('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])', [seasonIds]),
-      db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [
-        coachIds,
-      ]),
-      db.query(
+      this.scopedBusiness ? db.query(
+        'SELECT DISTINCT a.* FROM unnest($1::uuid[]) t(id) CROSS JOIN LATERAL public.academy_training_author(t.id) a', [trainingIds],
+      ) : db.query('SELECT id, first_name, last_name FROM public.users WHERE id = ANY($1::uuid[])', [coachIds]),
+      this.scopedBusiness ? db.query(
+        `SELECT * FROM public.academy_training_staff($1) WHERE category_id = ANY($2::uuid[])
+         ORDER BY CASE WHEN assignment_role='HEAD_COACH' THEN 0 ELSE 1 END,last_name,first_name`,
+        [trainings[0].school_id, catIds],
+      ) : db.query(
         `SELECT cca.category_id, cca.assignment_role, u.id AS user_id, u.first_name, u.last_name, u.email
          FROM public.coach_category_assignments cca
          JOIN public.users u ON u.id = cca.user_id
@@ -1884,19 +1897,42 @@ export class PostgresRepository implements AcademyRepository {
         [catIds]
       ),
       db.query(
-        `SELECT training_session_id, player_id, status, training_rating, rating_scale
+        `SELECT ${this.scopedBusiness ? '*' : 'training_session_id, player_id, status, training_rating, rating_scale'}
          FROM public.attendance_records
          WHERE training_session_id = ANY($1::uuid[])`,
         [trainingIds]
       ),
-      db.query(
+      this.scopedBusiness ? null : db.query(
         `SELECT id, category_id, school_id
          FROM public.players
          WHERE category_id = ANY($1::uuid[])
            AND status IN ('active', 'injured')`,
         [catIds]
       ),
+      this.scopedBusiness ? db.query<AttendanceMembership & {
+        id: string; confirmed_roster: string[] | null; discipline: EventDiscipline[];
+      }>(
+        `SELECT t.id, ${this.rosterProjection('t')},
+           ARRAY(SELECT row_to_json(h) FROM public.player_category_history h
+             WHERE h.school_id=t.school_id AND h.category_id=t.category_id AND h.season_id=t.season_id) AS history,
+           ARRAY(SELECT row_to_json(p) FROM public.academy_training_participants(t.id,true) p) AS players,
+           ARRAY(SELECT row_to_json(d) FROM public.event_discipline d
+             WHERE d.event_id=t.id AND d.event_type='training' AND d.school_id=t.school_id
+               AND d.category_id=t.category_id AND d.season_id=t.season_id) AS discipline
+         FROM public.training_sessions t WHERE t.id=ANY($1::uuid[])`, [trainingIds],
+      ) : null,
     ]);
+
+    const membershipByEvent = new Map(coverageInputs?.rows.map((row) => [row.id, row]));
+    const coverageRecords = new Map<string, AttendanceRecord[]>();
+    if (this.scopedBusiness) {
+      for (const row of attRes.rows) {
+        const record = mapAttendance(row);
+        const evidence = coverageRecords.get(record.training_session_id) ?? [];
+        evidence.push(record);
+        coverageRecords.set(record.training_session_id, evidence);
+      }
+    }
 
     const catMap = new Map(
       catRes.rows.map((r) => [String(r.id), { name: String(r.name), age_group: String(r.age_group) }])
@@ -1921,7 +1957,7 @@ export class PostgresRepository implements AcademyRepository {
     }
 
     const activePlayersByCat = new Map<string, Set<string>>();
-    for (const row of activePlayersRes.rows) {
+    for (const row of activePlayersRes?.rows ?? []) {
       const key = `${String(row.school_id)}:${String(row.category_id)}`;
       const set = activePlayersByCat.get(key) ?? new Set<string>();
       set.add(String(row.id));
@@ -1974,6 +2010,10 @@ export class PostgresRepository implements AcademyRepository {
         }
       }
 
+      const membership = membershipByEvent.get(training.id);
+      const coverage = membership && attendanceCoverageForRecords({
+        ...training, confirmed_roster: membership.confirmed_roster ?? undefined,
+      }, membership, coverageRecords.get(training.id) ?? [], membership.discipline);
       const cat = catMap.get(training.category_id);
       return {
         ...training,
@@ -1984,7 +2024,10 @@ export class PostgresRepository implements AcademyRepository {
         duration_minutes: computeTrainingDurationMinutes(training.start_time, training.end_time),
         category_coaches: catCoachesMap.get(training.category_id) ?? [],
         attendance_summary: {
-          total_players: rosterPlayerIds.size,
+          // The legacy recorded count still drives sports summaries. Display
+          // a denominator only when its coverage numerator is comparable.
+          total_players: coverage ? (recorded === coverage.recorded ? coverage.expected : null) : rosterPlayerIds.size,
+          ...(coverage ? { coverage } : {}),
           recorded,
           present,
           late,
@@ -2043,7 +2086,9 @@ export class PostgresRepository implements AcademyRepository {
       const coachParamIdx = idx++;
       params.push(filters.coachId);
       conditions.push(
-        `(coach_id = $${coachParamIdx} OR category_id IN (SELECT category_id FROM public.coach_category_assignments WHERE school_id = $1 AND user_id = $${coachParamIdx}))`
+        this.scopedBusiness
+          ? `(coach_id = $${coachParamIdx} OR category_id IN (SELECT category_id FROM public.academy_training_staff($1) WHERE user_id = $${coachParamIdx}))`
+          : `(coach_id = $${coachParamIdx} OR category_id IN (SELECT category_id FROM public.coach_category_assignments WHERE school_id = $1 AND user_id = $${coachParamIdx}))`
       );
     }
 
@@ -2079,6 +2124,15 @@ export class PostgresRepository implements AcademyRepository {
     schoolId: string,
     assignedCatIds: Set<string> | null
   ): Promise<TrainingCoachOption[]> {
+    if (this.scopedBusiness) {
+      const { rows } = await this.pool.query(
+        `SELECT DISTINCT user_id, first_name, last_name FROM (
+           SELECT user_id, first_name, last_name FROM public.academy_training_staff($1)
+           UNION ALL SELECT a.id, a.first_name, a.last_name FROM public.training_sessions t
+             CROSS JOIN LATERAL public.academy_training_author(t.id) a WHERE t.school_id=$1
+         ) people ORDER BY first_name,last_name,user_id`, [schoolId]);
+      return rows.map((row) => ({ user_id: String(row.user_id), name: `${row.first_name} ${row.last_name}` }));
+    }
     if (!isUuid(schoolId)) return [];
     const params: unknown[] = [schoolId];
     let catFilterAssignments = '';
@@ -2250,6 +2304,10 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   private async rosterEvidence(db: QueryableDb, training: TrainingSession): Promise<string[]> {
+    if (this.scopedBusiness) {
+      const { rows } = await db.query<{ player_id: string }>('SELECT * FROM public.academy_training_evidence($1)', [training.id]);
+      return rows.map((row) => row.player_id);
+    }
     const { rows } = await db.query(
       `SELECT player_id FROM public.attendance_records WHERE training_session_id = $1 AND school_id = $2
        UNION SELECT player_id FROM public.player_evaluations WHERE training_id = $1 AND school_id = $2
@@ -2263,6 +2321,14 @@ export class PostgresRepository implements AcademyRepository {
   }
 
   public async saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision) {
+    if (this.scopedBusiness) {
+      const { rows } = await this.pool.query(
+        'SELECT public.academy_confirm_training_roster($1,$2,$3,$4) AS saved',
+        [training.id, revision.version, revision.playerIds, revision.reason],
+      );
+      if (!rows[0].saved) throw new RepositoryError(403, 'A selected player is outside your school or assigned categories');
+      return;
+    }
     await this.transaction(async (db) => {
       const { rows } = await db.query(
         'SELECT id FROM public.training_sessions WHERE id = $1 AND school_id = $2 AND category_id = $3 AND season_id = $4 AND session_date = $5::date AND status <> \'cancelled\' FOR UPDATE',
@@ -2314,9 +2380,12 @@ export class PostgresRepository implements AcademyRepository {
        )
        SELECT ARRAY(SELECT row_to_json(h) FROM members h) AS history,
               ARRAY(SELECT row_to_json(p) FROM (
-                SELECT id, category_id, joined_date, status FROM public.players
-                WHERE school_id = $1 AND (category_id = $2 OR id IN (SELECT player_id FROM members))
-              ) p) AS players`, [training.school_id, training.category_id, training.season_id]);
+                ${this.scopedBusiness
+                  ? 'SELECT id, category_id, joined_date, status FROM public.academy_training_participants($4,true)'
+                  : `SELECT id, category_id, joined_date, status FROM public.players
+                     WHERE school_id = $1 AND (category_id = $2 OR id IN (SELECT player_id FROM members))`}
+              ) p) AS players`, [training.school_id, training.category_id, training.season_id,
+      ...(this.scopedBusiness ? [training.id] : [])]);
     return result.rows[0] as AttendanceMembership;
   }
 
@@ -2338,9 +2407,12 @@ export class PostgresRepository implements AcademyRepository {
   ): Promise<{ training: TrainingSessionWithDetails; roster: AttendanceRosterItem[] } | null> {
     if (!isUuid(trainingId)) return null;
     return this.transaction(async (client) => {
-      const trRes = await client.query('SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1 FOR UPDATE', [
-        trainingId,
-      ]);
+      if (this.scopedBusiness && !(await client.query(
+        'SELECT public.academy_lock_training($1,false) AS locked', [trainingId],
+      )).rows[0]?.locked) return null;
+      const trRes = await client.query(
+        `SELECT * FROM public.training_sessions WHERE id = $1 LIMIT 1${this.scopedBusiness ? '' : ' FOR UPDATE'}`, [trainingId],
+      );
       if (!trRes.rows[0]) return null;
       let training = mapTraining(trRes.rows[0]);
 
@@ -2388,14 +2460,21 @@ export class PostgresRepository implements AcademyRepository {
       }
 
       if (input.mark_completed && training.status !== TrainingStatus.CANCELLED) {
-        const updRes = await client.query(
-          `UPDATE public.training_sessions
-           SET status = 'completed', updated_at = NOW()
-           WHERE id = $1
-           RETURNING *`,
-          [training.id]
-        );
-        training = mapTraining(updRes.rows[0]);
+        if (this.scopedBusiness) {
+          if (!(await client.query('SELECT public.academy_training_complete($1) AS completed', [training.id])).rows[0]?.completed) {
+            throw new RepositoryError(409, 'Training changed before completion');
+          }
+          training = (await this.getTrainingById(training.id))!;
+        } else {
+          const updRes = await client.query(
+            `UPDATE public.training_sessions
+             SET status = 'completed', updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [training.id]
+          );
+          training = mapTraining(updRes.rows[0]);
+        }
       }
 
       const [detailedList, roster] = await Promise.all([

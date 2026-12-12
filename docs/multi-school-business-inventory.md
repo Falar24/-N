@@ -1,8 +1,8 @@
 # Inventar poslovne autorizacije 0B.4
 
-Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Provjera zdravlja nije poslovna ruta.
+Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
-## Prilagođene poslovne rute (20)
+## Potpuno prilagođene poslovne rute (32)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -26,6 +26,26 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `PATCH /players/:id`
 - `POST /players/:id/change-category`
 
+- `GET /trainings`
+- `GET /trainings/:id`
+- `POST /trainings`
+- `PATCH /trainings/:id`
+- `DELETE /trainings/:id`
+- `GET /trainings/:id/roster`
+- `POST /trainings/:id/roster`
+- `GET /trainings/:id/attendance`
+- `POST /trainings/:id/attendance`
+- `GET /players/:id/attendance`
+- `GET /scoring/rules`
+- `POST /scoring/rules`
+
+## Djelomično prilagođene poslovne rute (2)
+
+Jedina dopuštena vrsta je `training`. `match`, `tournament` i nepoznate vrste ostaju blokirane.
+
+- `GET /scoring/events/:type/:id`
+- `POST /scoring/events/:type/:id`
+
 ## Radna sesija (5)
 
 - `POST /auth/login`
@@ -34,7 +54,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (63)
+## Blokirano (49)
 
 - `GET /dashboard`
 - `GET /dashboard/advanced`
@@ -44,14 +64,6 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /users`
 - `POST /users`
 - `PATCH /users/:id`
-- `GET /players/:id/attendance`
-- `GET /trainings`
-- `GET /trainings/:id`
-- `POST /trainings`
-- `PATCH /trainings/:id`
-- `DELETE /trainings/:id`
-- `GET /trainings/:id/attendance`
-- `POST /trainings/:id/attendance`
 - `GET /players/:id/evaluations`
 - `GET /players/:id/development-plans`
 - `GET /players/:id/matches`
@@ -85,10 +97,6 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /reports/csv`
 - `GET /parent/children`
 - `GET /parent/children/:playerId`
-- `GET /scoring/rules`
-- `POST /scoring/rules`
-- `GET /scoring/events/:type/:id`
-- `POST /scoring/events/:type/:id`
 - `GET /players/:id/scoring`
 - `GET /trainings/:id/evaluation-editor`
 - `PATCH /trainings/:id/evaluation-editor/:playerId/baseline`
@@ -98,8 +106,6 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /categories/:id/periodic-evaluations`
 - `POST /categories/:id/periodic-evaluations`
 
-- `GET /trainings/:id/roster`
-- `POST /trainings/:id/roster`
 
 ## Inventar ugovora repozitorija (93)
 

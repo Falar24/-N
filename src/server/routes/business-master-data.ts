@@ -3,6 +3,7 @@ import type { Request, Response, Router } from 'express';
 import type { QueryableDb } from '../db/postgres.ts';
 import { PostgresRepository } from '../db/postgres-repository.ts';
 import { WorkSessionError, uuidPattern } from '../security/work-sessions.ts';
+import { getTodayInZagreb } from '../../shared/training-dates.ts';
 import { semesterKinds } from '../../shared/semester.ts';
 
 export interface SchoolScope {
@@ -12,7 +13,7 @@ export interface SchoolScope {
 }
 
 export type BusinessHandler = (db: QueryableDb, scope: SchoolScope, req: Request) => Promise<object>;
-type Endpoint = (handler: BusinessHandler, operation?: string, allowGlobal?: boolean) =>
+export type Endpoint = (handler: BusinessHandler, operation?: string, allowGlobal?: boolean) =>
   (req: Request, res: Response) => Promise<unknown>;
 
 const logoPattern = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -22,26 +23,31 @@ const genders = ['M', 'F', 'other'] as const;
 const positions = ['GK', 'DF', 'MF', 'FW'] as const;
 const feet = ['right', 'left', 'both'] as const;
 
-function field<T extends string>(value: unknown, values: readonly T[]): T | undefined {
+export function field<T extends string>(value: unknown, values: readonly T[]): T | undefined {
   return values.find((allowed) => allowed === value);
 }
-function text(value: unknown) {
+export function text(value: unknown) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
-function date(value: unknown): string | undefined {
+export function date(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
   const parsed = new Date(`${value}T00:00:00Z`);
   if (Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value) return value;
 }
-function uuid(value: unknown, code = 'INVALID_RESOURCE_ID') {
+export function uuid(value: unknown, code = 'INVALID_RESOURCE_ID') {
   if (typeof value !== 'string' || !uuidPattern.test(value)) throw new WorkSessionError(400, code);
   return value.toLowerCase();
 }
-function required<T>(value: T | undefined, code: string): T {
+export function optional<T>(value: unknown, parser: (input: unknown) => T | undefined, code: string) {
+  return value === undefined ? undefined : required(parser(value), code);
+}
+export function flag(value: unknown) { return typeof value === 'boolean' ? value : undefined; }
+export function trimmed(value: unknown) { return typeof value === 'string' ? value.trim() : undefined; }
+export function required<T>(value: T | undefined, code: string): T {
   if (value === undefined) throw new WorkSessionError(400, code);
   return value;
 }
-function schoolFor(scope: SchoolScope, roles: readonly string[], supplied?: unknown) {
+export function schoolFor(scope: SchoolScope, roles: readonly string[], supplied?: unknown) {
   if (!scope.school_id || !roles.includes(scope.effective_role) ||
       (supplied !== undefined && supplied !== scope.school_id)) {
     throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
@@ -63,13 +69,13 @@ function categoryFields(body: Record<string, unknown>, creating: boolean) {
     throw new WorkSessionError(409, 'COACH_ASSIGNMENTS_REQUIRE_MEMBERSHIP_WORKFLOW');
   }
   return {
-    name: text(body.name),
-    ageGroup: text(body.age_group),
-    active: typeof body.active === 'boolean' ? body.active : undefined,
+    name: optional(body.name, text, 'INVALID_CATEGORY_NAME'),
+    ageGroup: optional(body.age_group, text, 'INVALID_AGE_GROUP'),
+    active: optional(body.active, flag, 'INVALID_CATEGORY_ACTIVE'),
   };
 }
 
-async function categoryInSchool(db: QueryableDb, id: string, school: string) {
+export async function categoryInSchool(db: QueryableDb, id: string, school: string) {
   const { rows: [category] } = await db.query<{ id: string; name: string; season_id: string }>(
     'SELECT id, name, season_id FROM public.categories WHERE id=$1 AND school_id=$2', [id, school],
   );
@@ -77,7 +83,7 @@ async function categoryInSchool(db: QueryableDb, id: string, school: string) {
   return category;
 }
 
-function repository(db: QueryableDb) {
+export function repository(db: QueryableDb) {
   return new PostgresRepository({ transactionClient: db });
 }
 
@@ -116,7 +122,7 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
     const repo = repository(db);
     if (await repo.findSeasonByName(schoolId, name)) throw new WorkSessionError(409, 'DUPLICATE_SEASON');
     return { season: await repo.createSeason({
-      school_id: schoolId, name, start_date: start, end_date: end, is_current: Boolean(req.body?.is_current),
+      school_id: schoolId, name, start_date: start, end_date: end, is_current: optional(req.body?.is_current, flag, 'INVALID_CURRENT_SEASON') ?? false,
     }) };
   }, 'season_create'));
 
@@ -126,9 +132,9 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
     const season = await repo.getSeasonById(uuid(req.params.id));
     if (season?.school_id !== schoolId) throw new WorkSessionError(404, 'SEASON_NOT_FOUND');
     return { season: await repo.updateSeason(season.id, {
-      name: text(req.body?.name),
-      active: typeof req.body?.active === 'boolean' ? req.body.active : undefined,
-      is_current: typeof req.body?.is_current === 'boolean' ? req.body.is_current : undefined,
+      name: optional(req.body?.name, text, 'INVALID_SEASON_NAME'),
+      active: optional(req.body?.active, flag, 'INVALID_SEASON_ACTIVE'),
+      is_current: optional(req.body?.is_current, flag, 'INVALID_CURRENT_SEASON'),
     }) };
   }, 'season_update'));
 
@@ -192,7 +198,7 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
       assignedCatIds: null,
       categoryId,
       seasonId: req.query.seasonId === undefined ? undefined : uuid(req.query.seasonId, 'INVALID_FILTER'),
-      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      status: optional(req.query.status, (value) => field(value, statuses), 'INVALID_PLAYER_STATUS'),
     }) };
   }));
 
@@ -213,11 +219,11 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
       last_name: required(text(body.last_name), 'INVALID_LAST_NAME'),
       date_of_birth: required(date(body.date_of_birth), 'INVALID_BIRTH_DATE'),
       joined_date: required(date(body.joined_date), 'INVALID_JOINED_DATE'),
-      gender: field(body.gender, genders) ?? 'M',
+      gender: optional(body.gender, (value) => field(value, genders), 'INVALID_GENDER') ?? 'M',
       position: required(field(body.position, positions), 'INVALID_POSITION'),
       dominant_foot: required(field(body.dominant_foot, feet), 'INVALID_DOMINANT_FOOT'),
       status: required(field(body.status, statuses), 'INVALID_PLAYER_STATUS'),
-      notes: typeof body.notes === 'string' ? body.notes.trim() : '',
+      notes: optional(body.notes, trimmed, 'INVALID_NOTES') ?? '',
     }) };
   }, 'player_create'));
 
@@ -225,10 +231,15 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
     schoolFor(scope, playerWriters);
     const body = req.body ?? {};
     const player = await repository(db).updatePlayer(uuid(req.params.id), {
-      first_name: text(body.first_name), last_name: text(body.last_name), date_of_birth: date(body.date_of_birth),
-      gender: field(body.gender, genders), position: field(body.position, positions),
-      dominant_foot: field(body.dominant_foot, feet), joined_date: date(body.joined_date),
-      status: field(body.status, statuses), notes: typeof body.notes === 'string' ? body.notes.trim() : undefined,
+      first_name: optional(body.first_name, text, 'INVALID_FIRST_NAME'),
+      last_name: optional(body.last_name, text, 'INVALID_LAST_NAME'),
+      date_of_birth: optional(body.date_of_birth, date, 'INVALID_BIRTH_DATE'),
+      gender: optional(body.gender, (value) => field(value, genders), 'INVALID_GENDER'),
+      position: optional(body.position, (value) => field(value, positions), 'INVALID_POSITION'),
+      dominant_foot: optional(body.dominant_foot, (value) => field(value, feet), 'INVALID_DOMINANT_FOOT'),
+      joined_date: optional(body.joined_date, date, 'INVALID_JOINED_DATE'),
+      status: optional(body.status, (value) => field(value, statuses), 'INVALID_PLAYER_STATUS'),
+      notes: optional(body.notes, trimmed, 'INVALID_NOTES'),
     });
     if (!player) throw new WorkSessionError(404, 'PLAYER_NOT_FOUND');
     return { player };
@@ -242,8 +253,8 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
     );
     if (!player) throw new WorkSessionError(404, 'PLAYER_NOT_FOUND');
     const target = await categoryInSchool(db, uuid(req.body?.new_category_id), schoolId);
+    const effectiveDate = optional(req.body?.effective_date, date, 'INVALID_EFFECTIVE_DATE') ?? getTodayInZagreb();
     if (target.id === player.category_id) throw new WorkSessionError(400, 'CATEGORY_UNCHANGED');
-    const effectiveDate = date(req.body?.effective_date) ?? new Date().toISOString().slice(0, 10);
     const { rows: [history] } = await db.query(
       'SELECT public.academy_history_move_ready($1,$2,$3,$4) AS ready', [schoolId, id, player.category_id, effectiveDate],
     );
@@ -251,7 +262,7 @@ export function registerMasterDataRoutes(router: Router, endpoint: Endpoint) {
     return { player: await repository(db).changePlayerCategory(id, {
       new_category_id: target.id,
       effective_date: effectiveDate,
-      notes: text(req.body?.notes),
+      notes: optional(req.body?.notes, trimmed, 'INVALID_NOTES'),
     }) };
   }, 'player_move'));
 }

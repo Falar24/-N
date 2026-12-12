@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalni treninzi, prisutnost i disciplina 0B.4.3
+
+- Uveden je događajni PostgreSQL opseg kroz 0017. Potvrđeni popisi i skupni upisi zaštićeni su zajedničkim transakcijskim zaključavanjem.
+- Disciplinske rute dopuštaju samo treninge. Datumski zadani premještaj igrača koristi Europe/Zagreb, a pogrešne eksplicitne vrijednosti vraćaju pogrešku.
+
 ## 2026-12-12 — Lokalna administracija i matični podaci 0B.4.2
 
 - Prošireni su lokalni poslovni kontekst, RLS i audit za administraciju škola te sezone, polugodišta, kategorije i igrače.

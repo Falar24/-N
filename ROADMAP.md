@@ -108,7 +108,7 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] Dovršiti 0B.4 za sve ostale poslovne module, povijesne podatke, skupne mutacije i izvoze. Razriješiti legacy RLS, Data API, završno usklađivanje i NK Demo prije aktivacije.
 
 - [x] Lokalno izvesti 0B.4.2 za administraciju postojećih škola i matične podatke. Kreiranje škole i dodjele trenera čekaju 0B.5.
-- [ ] Nakon odobrenja 0B.4.3 prilagoditi treninge, potvrđene popise, prisutnost i disciplinu.
+- [x] Lokalno izvesti 0B.4.3 za treninge, potvrđene popise, prisutnost, pravila i disciplinu treninga.
 - [ ] 0B.4.4 performanse, evaluacije i individualni razvoj.
 - [ ] 0B.4.5 utakmice i turniri.
 - [ ] 0B.4.6 Dashboard, analitika i izvješća.
