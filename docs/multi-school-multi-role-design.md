@@ -194,7 +194,7 @@ Objekt NK MARSA nije definiran u pregledanim migracijama ni referenciran u aktiv
 2. U odobrenoj fazi 0B.2 proširiti shemu, dodati globalni identitet i članstva uz ponovljiv prijenos te E2E provjere PostgreSQL-a 17. Primijeniti minimalne grantove i provjerljiv transakcijski kontekst. Testirati izolaciju uloga, korisnika i škola, paralelni opoziv, posljednjeg administratora te sigurnosni profil sistemskog konteksta.
 3. U Etapi A držati više članstava i pozive isključenima. Regresijski potvrditi module i NK Demo. Prije Etape B potvrditi pozive i oporavak, e-poštu, redirect, dijeljena ograničenja, opoziv sesija i stvarni Data API. Aktivaciju provoditi serverski. Prije prvog višestrukog upisa povratak traži dokaz jednakosti projekcije i dozvola. Poslije njega koristiti isključivo verziju koja razumije novu shemu i štiti već dodijeljena članstva.
 
-**Status zatvaranja 0B.1.** Dokumentacijska priprema može se predati, ali otvorene provjere sprječavaju proglašenje tehničkih preduvjeta dovršenima. Otvoreni su efektivna uloga, stvarni HTTP pristup, svrha NK MARSA, baseline i izvedivost vanjske dostave bez troška. Faza 0B.2 zahtijeva novo odobrenje.
+**Status 0B.1.** Migracijska analiza završena je za dostupne dokaze. Odluke za lokalni razvoj i otvorene produkcijske provjere navedene su u završnom presjeku. Faza 0B.2 zahtijeva novo odobrenje.
 
 ### Završne lokalne provjere
 
@@ -202,3 +202,42 @@ Objekt NK MARSA nije definiran u pregledanim migracijama ni referenciran u aktiv
 - Privremeni PostgreSQL 17.12 bez mreže i trajnog volumena uspješno je primijenio aktivni niz i zasebno povijesni niz s izvornom 0005 prije 0006. Povijesna uloga potvrđena je kao NOLOGIN, NOINHERIT i NOBYPASSRLS. Provjera potvrđuje lokalnu izvršivost, dok produkcijska jednakost i ponašanje Supabasea ostaju otvoreni.
 - Kataloški audit NK MARSA lokalno je izvršen s objektom i bez njega. Potvrđeni su FK, ovisni pogled i izostanak sintetičke vrijednosti iz poslovnog retka. Produkcijski audit nije izvršen.
 - Izravni dohvat Vercel dokumentacije o zaglavljima blokiran je HTTP odgovorom 403. Pouzdanost IP-a u stvarnom produkcijskom lancu ostaje za ovlaštenu provjeru.
+
+## Završni migracijski presjek 0B.1
+
+Ovaj presjek dopunjuje ranije produkcijske nalaze i ima prednost nad ranijim statusima otvorenih pitanja. Produkcijske podatke i postavke potvrdio je vlasnik projekta. U ovoj dopuni ponovno nisu provjeravani.
+
+- **Katalog i evidencija.** PostgreSQL 17.12. `pgcrypto` 1.3 u shemi `extensions`. Nema Supabase ni aplikacijske migracijske evidencije. Produkcijski DRY_RUN za 21 tablicu potvrđuje kompatibilnost ispitanih zapisa, bez trajnog upisa. Lokalno su prethodno prošla oba niza s PostgreSQL-om 17.12.
+- **Identiteti i škole.** Potvrđeno je svih 11 veza aplikacijskih i Auth računa te nema utvrđenih nesklada adresa, zaduženja ni roditeljskih veza. Nedostajući školski Auth metapodaci odnose se na aktivnog SUPERADMIN-a. NK Marsonija, NK Demo i TEST 1 imaju po jednog aktivnog školskog administratora. Platform Administration je zaseban sistemski slučaj. NK Demo treba očuvati s manifestom, računima i sportskim podacima. Ručno kreiranu neovisnu tablicu `public."NK MARSA"` ostaviti netaknutom. Na njoj je uključen RLS, a nisu utvrđeni FK-ovi, okidači, politike ili ovisni pogledi.
+- **Runtime i Data API.** `DATABASE_URL` je postavljen samo za Production i standardni ga pool koristi. `DATABASE_RUNTIME_URL` postoji, a `DATABASE_SYSTEM_URL` izostaje. Backend ne provodi `SET LOCAL ROLE`, a SSL put koristi `rejectUnauthorized: false`. Statistika upita i veze pod `postgres` snažna su indikacija privilegirane veze. Efektivna uloga unutar zahtjeva ostaje **WARNING**. REST je dostupan, anonimni SELECT nad `players` odbijen je s HTTP 401 / 42501, a autentificirani zahtjev zaustavljen je provjerom JWT-a uz HTTP 401 / PGRST301. Autentificirane ovlasti ostaju **UNKNOWN**. GraphQL ekstenzija nije omogućena. Stvarni aplikacijski kontekst i autentificirani HTTP pristup obvezni su u 0B.4 bez zasebnog dijagnostičkog deploymenta.
+- **Članstvo uloga.** `academy_runtime` je član uloge `authenticated` s grantorom `postgres`, `set_option=true`, `admin_option=false` i `inherit_option=false`. Članstvo dopušta odabir uloge, ali taj nalaz ne dokazuje da ga aplikacija koristi. Produkcijski LOGIN razlikuje se od NOLOGIN pri kreiranju u izvornoj 0005.
+- **Sigurnosni nedostatak za 0B.4.** Za vlasnika `postgres` zadani ACL-ovi u `public` su `S: postgres=rwU/postgres`, `f: postgres=X/postgres`, `r: postgres=arwdDxtm/postgres, anon=Dxtm/postgres, authenticated=Dxtm/postgres, service_role=Dxtm/postgres`. Za vlasnika `supabase_admin` zadani ACL-ovi daju ulogama `postgres`, `anon`, `authenticated` i `service_role` po `rwU` za sekvence, `X` za funkcije i `arwdDxtm` za relacije. Posebno pregledati TRUNCATE i EXECUTE te zasebno inventarizirati ovlasti nad postojećim objektima. Zadani ACL-ovi se primjenjuju prema vlasniku pri kreiranju objekta. Ne dokazuju efektivne ovlasti nad svakim današnjim objektom.
+
+### Povijesno izvršenje i današnja shema
+
+Status se vodi na dvije neovisne osi. **CONFIRMED** u povijesti označava potvrdu izvršenja i navodi izvor dokaza. Za današnju shemu **CONFIRMED** traži potvrdu cjelokupnog očekivanog učinka, uz odobrena kasnija odstupanja. **PARTIAL** znači da su potvrđeni pojedinačni učinci, a **UNKNOWN** da nedostaje specifičan dokaz. Potvrda današnjeg stanja može opravdati zasebno dokumentiran početni unos, bez pripisivanja datuma povijesnog izvršenja.
+
+| Migracija | Povijesno izvršenje | Današnja shema | Dokaz i preostala usporedba |
+| --- | --- | --- | --- |
+| 0001 | UNKNOWN | PARTIAL | Temeljni objekti, identitetski audit, DRY_RUN i `pgcrypto` 1.3 u `extensions`. Usporediti puni skup stupaca, ograničenja, indeksa i okidača. |
+| 0002 | UNKNOWN | PARTIAL | Potvrđeni pojedini sigurnosni objekti. Usporediti obuhvat politika i potpise funkcija uz izmjene iz 0003 i 0005. |
+| 0003 | UNKNOWN | UNKNOWN | Iz dostavljenih zbirnih odgovora ne slijedi potvrda specifičnih indeksa i ponovo definiranih politika. |
+| 0004 | UNKNOWN | UNKNOWN | Iz spremljenog kataloga potvrditi uklanjanje `idx_one_head_coach_per_category` i valjani `idx_coach_assignments_category_role` na `(category_id, assignment_role)`. |
+| 0005 | CONFIRMED prema potvrdi vlasnika za 3. prosinca 2026. | PARTIAL | Arhivski Git sadržaj i dio runtime postavki potvrđeni su. Potvrda vlasnika ne daje neovisnu provjeru svakog izvršenog SQL retka. Razjasniti LOGIN, usporediti obje politike, četiri funkcije i stvarne grantove. |
+| 0006 | UNKNOWN | PARTIAL | DRY_RUN turnirskih zapisa. Usporediti složene ključeve, parcijalne indekse, okidače, politike i EXECUTE. |
+| 0007 | UNKNOWN | PARTIAL | DRY_RUN discipline i sportskih zapisa. Usporediti pravila ocjenjivanja, zaštitu izračuna i restriktivne politike. |
+| 0008 | UNKNOWN | PARTIAL | DRY_RUN polusezona i početnih evaluacija. Usporediti ključeve, zaštitu datuma, automatski nastanak evaluacije i politiku čitanja. |
+| 0009 | UNKNOWN | PARTIAL | DRY_RUN učestalosti i periodičnih evaluacija. Usporediti jedinstvenost razdoblja, validacijske okidače i politike osoblja. |
+| 0010 | UNKNOWN | PARTIAL | DRY_RUN revizija i članova sastava. Usporediti složene veze, okidač usklađenosti prisutnosti i efektivne privilegije. |
+
+[Arhiva 0005](migration-archive/0005_rls_runtime_role.sql) sadrži 299 redaka iz commita `2ecde291113d63895f3cdba06e4338cfce55e6f9`. `git hash-object` potvrdio je blob `27e4d9527f8039bf75d0ebaf27c794053f14154b`. Aplikacijski runner čita iz `supabase/migrations`. Arhivska kopija je izvan te putanje i nije dio aktivnog niza.
+
+### Početna evidencija i uvjeti nastavka
+
+1. Iz spremljenog produkcijskog kataloga i ranije provjerenih lokalnih nizova sastaviti usporedbu po punim nazivima datoteka. Za svaki red vezati izvorni blob, dokaz izvršenja ili punog učinka te kasnija odstupanja. Utvrditi samo nedostajuće dokaze. Točna povijest izvršenja i današnja ekvivalentnost ostaju zasebni podaci.
+2. Prije produkcijske migracije odobriti jedan mjerodavan registar, migracijskog izvršitelja i oporavak. Ako se zadržava postojeći runner, odgovara mu `public.schema_migrations` s punim nazivom datoteke. Probno uspostaviti evidenciju lokalno na sintetičkoj bazi. U produkciji posebnim odobrenjem upisati samo potvrđene stavke u kontroliranoj transakciji, bez izvršavanja njihova SQL-a. Bilježiti datum uspostave evidencije prema stvarnom datumu i u pratećem zapisu odvojiti povijesni datum ili njegov nedostatak. Povijesna 0005 ostaje dokumentirana arhivskim zapisom izvan aktivnog niza. Na temelju sadašnjeg skupa dokaza nije pripremljen popis za upis.
+3. Runner ostaje zaustavljen dok ijedna stara aktivna migracija nema razriješen status. Prije produkcijske primjene odobriti razlike sheme, potvrditi migracijsku ulogu i sigurnu TLS vezu, izvesti lokalni probni prolaz i oporavak te dokazati da su NK Demo, manifest, globalni identiteti, školski podaci i NK MARSA očuvani. Evidentiranje se smije odnositi samo na evidenciju. Korektivne promjene traže zasebno odobrenje.
+
+**Lokalna 0B.2.** Tehnički može početi nakon izričitog odobrenja, na sintetičkoj PostgreSQL 17 bazi i s isključenom produkcijskom aktivacijom. Nerazriješena produkcijska povijest ne blokira lokalni razvoj. Lokalno su potrebni ponovljiv prijenos podataka i testovi obaju zatečenih nizova, izolacije uloga, transakcijskog zaključavanja i rollbacka.
+
+**Produkcijska aktivacija.** Nakon sigurne migracije ostaju 0B.4 provjere stvarne uloge backenda i autentificiranog Data API-ja, ograničavanje suvišnih postojećih i zadanih privilegija, provjera djelovanja RLS-a i opoziva sesija te potvrda TLS-a, pouzdanosti IP-a i zajedničkog rate limita. Potrebni su testovi pozivnica, oporavka i vanjske dostave e-pošte bez troška, odobrene HTTPS putanje, očuvanje NK Demo i potvrđen plan povratka prije uključivanja višestrukih članstava.

@@ -4,6 +4,7 @@ Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na G
 
 ## 2026-12-12 — Priprema višestrukih škola i uloga
 
+- Zaključen je migracijski presjek 0B.1. Izvorna 0005 arhivirana je uz provjeru Git bloba. Razdvojeni su povijesno izvršenje, stanje produkcijske sheme, uvjeti migracije i uvjeti aktivacije.
 - Evidentirani su dostavljeni produkcijski nalazi, povijesni izvor migracije 0005 i preostali preduvjeti. Dodan je zaseban audit kataloga za NK MARSA samo za čitanje.
 - Faza 0B.1 donosi tehnički inventar, prijelazni nacrt i skriptu za budući ručni audit samo za čitanje. Migracije i funkcionalnosti aplikacije ostaju u postojećem stanju.
 

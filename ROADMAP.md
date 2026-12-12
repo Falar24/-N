@@ -99,5 +99,7 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] Nakon odobrenja provesti Etapu A s proširenom shemom i novom autorizacijom uz postojeći opseg računa. Zasebno odobriti Etapu B za višestruke uloge, članstva, promjenu konteksta i pozive.
 - [ ] Faza 0C. Zasebno definirati trajno brisanje prethodno deaktivirane škole uz očuvanje globalnih računa.
 
-- [ ] Zatvoriti 0B.1 nakon potvrde efektivne aplikacijske uloge, HTTP putova Data API-ja, svrhe objekta NK MARSA, migracijskog baselinea i održive dostave Auth poruka.
+- [x] Zaključiti migracijsku analizu 0B.1 za dostupne dokaze, arhivirati 0005 i popisati zasebne produkcijske uvjete.
+- [ ] Prije produkcijske migracije razriješiti preostale razlike sheme, uspostaviti pouzdanu početnu evidenciju i provjeriti očuvanje NK Demo.
+- [ ] U 0B.4 potvrditi efektivnu aplikacijsku ulogu i autentificirani Data API te otkloniti preširoke zadane privilegije. Prije aktivacije potvrditi i održivu vanjsku Auth dostavu.
 - [ ] Tek uz posebno odobrenje započeti 0B.2. Prednost dati PostgreSQL-u 17, minimalnim privilegijama, transakcijskoj izolaciji i očuvanju NK Demo podataka.
