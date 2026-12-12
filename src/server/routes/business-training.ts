@@ -40,14 +40,14 @@ function trainingFields(body: Record<string, unknown>) {
   };
 }
 
-async function actor(db: QueryableDb, scope: SchoolScope) {
+export async function actor(db: QueryableDb, scope: SchoolScope) {
   const schoolId = schoolFor(scope, staff);
   const { rows: [row] } = await db.query<{ id: string }>('SELECT public.academy_training_actor() AS id');
   if (!row?.id) throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
   return { id: row.id, role: scope.effective_role as UserRole, school_id: schoolId };
 }
 
-async function training(db: QueryableDb, scope: SchoolScope, req: Request, write?: 'manager' | 'staff') {
+export async function training(db: QueryableDb, scope: SchoolScope, req: Request, write?: 'manager' | 'staff') {
   const schoolId = schoolFor(scope, write === 'manager' ? managers : staff);
   const id = uuid(req.params.id);
   if (write && !(await db.query('SELECT public.academy_lock_training($1,$2) AS locked', [id, write === 'manager'])).rows[0].locked) {

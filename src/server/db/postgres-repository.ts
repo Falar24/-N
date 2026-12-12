@@ -9,7 +9,7 @@ import type { AnalyticsScope } from '../../shared/analytics.ts';
 import { analyticsCategories, buildAnalyticsOverview } from '../analytics.ts';
 import type { EvaluationFrequency, PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import type { PeriodicAssessmentFilters } from './repository.ts';
-import type { BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
+import type { AbilityRatings, BaselineCorrection, SeasonSemester, SemesterBaseline, SemesterKind } from '../../shared/semester.ts';
 import { normalizeEvaluation, normalizedScore, type EventDiscipline, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { summarizeAppearances } from '../../shared/match-events.ts';
 import type { Tournament, MatchEventFields } from '../../shared/match-events.ts';
@@ -1123,7 +1123,11 @@ export class PostgresRepository implements AcademyRepository {
 
   public async listSemesterBaselines(schoolId: string, filters: { seasonId?: string; playerId?: string; kind?: SemesterKind }) {
     const result = await this.pool.query(
-      `SELECT * FROM public.semester_baselines WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)
+      `SELECT ${this.scopedBusiness
+        ? `school_id,season_id,kind,player_id,category_id,training_id,evaluation_id,training_date,
+           technical_rating,tactical_rating,physical_rating,mental_rating,overall_rating,sport_adjustment,
+           public.academy_baseline_history(school_id,season_id,kind,player_id) AS history`
+        : '*'} FROM public.semester_baselines WHERE school_id = $1 AND ($2::uuid IS NULL OR season_id = $2)
        AND ($3::uuid IS NULL OR player_id = $3) AND ($4::text IS NULL OR kind = $4) ORDER BY training_date DESC`,
       [schoolId, filters.seasonId ?? null, filters.playerId ?? null, filters.kind ?? null]);
     return result.rows.map((row) => this.mapSemesterBaseline(row));
@@ -1142,6 +1146,15 @@ export class PostgresRepository implements AcademyRepository {
       [scope.school_id, scope.season_id, scope.kind, scope.player_id, technical_rating,
         tactical_rating, physical_rating, mental_rating, overall, JSON.stringify(change)]);
     return result.rows[0] ? this.mapSemesterBaseline(result.rows[0]) : null;
+  }
+
+  public async correctTrainingBaseline(trainingId: string, playerId: string, ratings: AbilityRatings, reason: string) {
+    const { technical_rating, tactical_rating, physical_rating, mental_rating } = ratings;
+    const { rows: [row] } = await this.pool.query(
+      'SELECT * FROM public.academy_correct_training_baseline($1,$2,$3::smallint[],$4)',
+      [trainingId, playerId, [technical_rating, tactical_rating, physical_rating, mental_rating], reason],
+    );
+    return row ? this.mapSemesterBaseline(row) : null;
   }
 
   public async listSeasons(schoolId: string): Promise<Season[]> {
@@ -2485,11 +2498,38 @@ export class PostgresRepository implements AcademyRepository {
     });
   }
 
+  private async individualDisplayDetails(db: QueryableDb, ids: string[], resource: 'evaluation' | 'plan') {
+    const { rows } = await db.query<{
+      id: string; first_name: string; last_name: string; position: PlayerPosition; author_name: string;
+    }>('SELECT * FROM public.academy_individual_identities($1,$2)', [ids, resource]);
+    return new Map(rows.map(({ id, first_name, last_name, position, author_name }) => [id, {
+      player_first_name: first_name, player_last_name: last_name, player_position: position, author_name,
+    }]));
+  }
+
   private async hydrateEvaluationsWithDetails(
     db: QueryableDb,
     evals: PlayerEvaluation[]
   ): Promise<PlayerEvaluationWithDetails[]> {
     if (evals.length === 0) return [];
+    if (this.scopedBusiness) {
+      const [identities, categories, seasons] = await Promise.all([
+        this.individualDisplayDetails(db, evals.map((row) => row.id), 'evaluation'),
+        db.query<{ id: string; name: string }>('SELECT id, name FROM public.categories WHERE id = ANY($1::uuid[])',
+          [[...new Set(evals.map((row) => row.category_id))]]),
+        db.query<{ id: string; name: string }>('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])',
+          [[...new Set(evals.map((row) => row.season_id))]]),
+      ]);
+      const categoryNames = new Map(categories.rows.map((row) => [row.id, row.name]));
+      const seasonNames = new Map(seasons.rows.map((row) => [row.id, row.name]));
+      return evals.flatMap((ev) => {
+        const identity = identities.get(ev.id);
+        if (!identity) return [];
+        const { author_name: evaluator_name, ...player } = identity;
+        return [{ ...ev, ...player, evaluator_name, category_name: categoryNames.get(ev.category_id) ?? '',
+          season_name: seasonNames.get(ev.season_id) ?? '' }];
+      });
+    }
     const playerIds = Array.from(new Set(evals.map((e) => e.player_id)));
     const catIds = Array.from(new Set(evals.map((e) => e.category_id)));
     const seasonIds = Array.from(new Set(evals.map((e) => e.season_id)));
@@ -2671,9 +2711,11 @@ export class PostgresRepository implements AcademyRepository {
          id, school_id, player_id, category_id, season_id, evaluator_user_id,
          evaluation_date, period_label, technical_rating, tactical_rating,
          physical_rating, mental_rating, base_rating, comment_adjustment,
-         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, match_id, tournament_id, training_id, rating_scale
+         remark_tags, overall_rating, strengths, improvement_areas, notes, is_demo, training_id, rating_scale
+         ${this.scopedBusiness ? '' : ', match_id, tournament_id'}
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, $21, $22, 10)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::text[], $16, $17, $18, $19, FALSE, $20, 10
+         ${this.scopedBusiness ? '' : ', $21, $22'})
        ON CONFLICT DO NOTHING
        RETURNING *`,
       [
@@ -2696,9 +2738,8 @@ export class PostgresRepository implements AcademyRepository {
         input.strengths,
         input.improvement_areas,
         input.notes,
-        input.match_id ?? null,
-        input.tournament_id ?? null,
         input.training_id ?? null,
+        ...(this.scopedBusiness ? [] : [input.match_id ?? null, input.tournament_id ?? null]),
       ]
     ).catch((error: { code?: string; message?: string }) => {
       if (error.code === '23514' && error.message === 'Training evaluation requires confirmed attendance') {
@@ -2792,6 +2833,24 @@ export class PostgresRepository implements AcademyRepository {
     plans: DevelopmentPlan[]
   ): Promise<DevelopmentPlanWithDetails[]> {
     if (plans.length === 0) return [];
+    if (this.scopedBusiness) {
+      const [identities, categories, seasons] = await Promise.all([
+        this.individualDisplayDetails(db, plans.map((row) => row.id), 'plan'),
+        db.query<{ id: string; name: string }>('SELECT id, name FROM public.categories WHERE id = ANY($1::uuid[])',
+          [[...new Set(plans.map((row) => row.category_id))]]),
+        db.query<{ id: string; name: string }>('SELECT id, name FROM public.seasons WHERE id = ANY($1::uuid[])',
+          [[...new Set(plans.map((row) => row.season_id))]]),
+      ]);
+      const categoryNames = new Map(categories.rows.map((row) => [row.id, row.name]));
+      const seasonNames = new Map(seasons.rows.map((row) => [row.id, row.name]));
+      return plans.flatMap((plan) => {
+        const identity = identities.get(plan.id);
+        if (!identity) return [];
+        const { author_name: created_by_name, ...player } = identity;
+        return [{ ...plan, ...player, created_by_name, category_name: categoryNames.get(plan.category_id) ?? '',
+          season_name: seasonNames.get(plan.season_id) ?? '' }];
+      });
+    }
     const playerIds = Array.from(new Set(plans.map((p) => p.player_id)));
     const catIds = Array.from(new Set(plans.map((p) => p.category_id)));
     const seasonIds = Array.from(new Set(plans.map((p) => p.season_id)));
@@ -2953,7 +3012,7 @@ export class PostgresRepository implements AcademyRepository {
     if (!isUuid(planId)) return null;
     return this.transaction(async (client) => {
       const existingRes = await client.query(
-        'SELECT * FROM public.development_plans WHERE id = $1 LIMIT 1',
+        'SELECT * FROM public.development_plans WHERE id = $1 FOR UPDATE',
         [planId]
       );
       if (!existingRes.rows[0]) return null;

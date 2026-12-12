@@ -7,6 +7,7 @@ import { PostgresRepository } from '../db/postgres-repository.ts';
 import { RepositoryError } from '../db/repository.ts';
 import { registerMasterDataRoutes, type BusinessHandler, type SchoolScope } from './business-master-data.ts';
 import { registerTrainingBusinessRoutes } from './business-training.ts';
+import { registerEvaluationBusinessRoutes } from './business-evaluations.ts';
 import { contextVersion } from './work-session-api.ts';
 
 // Repository projections can request independent reads in parallel. Keep their
@@ -49,9 +50,10 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                   EXISTS(SELECT 1 FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                     WHERE c.relowner = r.oid AND n.nspname IN ('public', 'academy_business_private')) AS owns_tables,
-                  (SELECT count(*) = 12 FROM pg_catalog.pg_class c
+                  (SELECT count(*) = 17 FROM pg_catalog.pg_class c
                     WHERE c.relnamespace = 'public'::regnamespace
-                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members')
+                      AND c.relname IN ('schools', 'seasons', 'categories', 'season_semesters', 'players', 'player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members',
+                        'player_evaluations','development_plans','semester_baselines','periodic_player_evaluations','category_evaluation_frequency')
                       AND c.relrowsecurity) AS rls_enabled,
                   EXISTS(SELECT 1 FROM pg_catalog.pg_class c
                     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -60,7 +62,8 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                           AND a.attnum > 0 AND NOT a.attisdropped
                           AND a.attname IN ('id','school_id','is_demo','created_at')
                           AND has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE')) OR
-                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members')
+                        (c.relname NOT IN ('schools','seasons','categories','season_semesters','players','player_category_history','training_sessions','attendance_records','event_discipline','scoring_rule_versions','training_roster_revisions','training_roster_members',
+                        'player_evaluations','development_plans','semester_baselines','periodic_player_evaluations','category_evaluation_frequency')
                          AND has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')))) AS excess_grants
            FROM pg_catalog.pg_roles r WHERE r.rolname = current_user`,
         );
@@ -100,7 +103,8 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         }
       });
       if ('error' in response) throw response.error;
-      return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create', 'training_create', 'scoring_rule'].includes(operation ?? '') ? 201 : 200).json(response.result);
+      return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create', 'training_create', 'scoring_rule',
+        'evaluation_create', 'plan_create', 'periodic_evaluation_create'].includes(operation ?? '') ? 201 : 200).json(response.result);
     } catch (error) {
       if (error instanceof RepositoryError) return res.status(error.status).json({ error: error.message });
       if (error instanceof WorkSessionError) return res.status(error.status).json({ error: error.code });
@@ -178,5 +182,6 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
   registerTrainingBusinessRoutes(router, endpoint);
+  registerEvaluationBusinessRoutes(router, endpoint);
   return router;
 }

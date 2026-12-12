@@ -57,3 +57,5 @@ Faza 0B.4 djelomično je izvedena kao lokalni pilot za profil škole, sezone i k
 Lokalna podfaza 0B.4.2 proširuje novo sučelje API-ja na administraciju škola, sezone, polugodišta, kategorije i matične podatke igrača. Kreiranje škole i dodjele trenera čekaju 0B.5. Ostale sportske rute ostaju blokirane prema podfazama u [tehničkom nacrtu](docs/multi-school-multi-role-design.md#0b4--redoslijed-lokalnih-podfaza).
 
 Lokalna podfaza 0B.4.3 prilagođava treninge, potvrđene popise, prisutnost i verzije pravila. Disciplinske rute dopuštaju samo treninge. [Aktualni inventar](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.4 obuhvaća performanse, početne i periodične evaluacije te individualne razvojne planove. Pregled napretka filtrira zapise prema njihovoj školi, sezoni i povijesnoj kategoriji. Rute za evaluaciju utakmica i turnira te zbirni pregled ocjena čekaju 0B.4.5. [Aktualni inventar](docs/multi-school-business-inventory.md)

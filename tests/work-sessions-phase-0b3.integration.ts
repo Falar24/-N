@@ -256,7 +256,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -518,6 +518,12 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal(player.status, 201, JSON.stringify(player.body));
   const playerId = player.body.player.id;
   assert.equal(player.body.player.history.length, 1);
+  const originalPlan = await coachApi('/development-plans', 'POST', {
+    player_id: playerId, title: 'Synthetic goal', target_date: '2026-12-01', focus_area: 'tactical', progress_percent: 30,
+  });
+  assert.equal(originalPlan.status, 201, JSON.stringify(originalPlan.body));
+  const planId = originalPlan.body.plan.id;
+
   error(await coachApi('/players/' + playerId + '/change-category', 'POST',
     { new_category_id: categoryId, effective_date: '2026-10-01' }), 404, 'CATEGORY_NOT_FOUND');
   error(await coachApi('/players/' + playerId + '/change-category', 'POST',
@@ -676,6 +682,309 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     assert.deepEqual(acl, { roster: false, confirm: false });
   }
 
+
+  const baselineRatings = { technical_rating: 9, tactical_rating: 8, physical_rating: 9, mental_rating: 8 };
+  const oldTrainingId = oldEvent.body.training.id;
+  const oldEditor = '/trainings/' + oldTrainingId + '/evaluation-editor';
+  const eventEditor = eventPath + '/evaluation-editor';
+  const evaluate = (trainingId: string, player = playerId) => ({
+    ...baselineRatings, player_id: player, training_id: trainingId, evaluation_date: day, period_label: 'Detail',
+  });
+  assert.deepEqual((await historicalApi(oldAttendance)).body.suggestions[playerId], { rating: 6, source: 'default', hasBaseline: false });
+  assert.equal((await historicalApi(oldEditor)).body.players.find((row: { id: string }) => row.id === playerId).baseline, null);
+  const oldDetail = await historicalApi('/evaluations', 'POST', evaluate(oldTrainingId));
+  assert.equal(oldDetail.status, 201, JSON.stringify(oldDetail.body));
+  assert.equal(oldDetail.body.evaluation.evaluation_date, '2026-09-20');
+  assert.equal(oldDetail.body.evaluation.overall_rating, 8.5);
+  assert.equal(oldDetail.body.evaluation.player_last_name, 'Player');
+  assert.equal(oldDetail.body.evaluation.evaluator_name, 'Synthetic User');
+  const currentDetail = await semesterApi('/evaluations', 'POST', evaluate(eventId));
+  assert.equal(currentDetail.status, 201, JSON.stringify(currentDetail.body));
+  const matchId = id(205), matchEvaluationId = id(206);
+  await pool.query(`INSERT INTO public.matches(id,school_id,category_id,season_id,coach_id,opponent,match_date,kickoff_time,status)
+    VALUES($1,$2,$3,$4,$5,'Synthetic opponent','2026-09-20','14:00','completed')`,
+    [matchId, schoolA, categoryHead, seasonA, userId('multi')]);
+  await pool.query(`INSERT INTO public.player_evaluations(id,school_id,player_id,category_id,season_id,evaluator_user_id,
+    evaluation_date,period_label,technical_rating,tactical_rating,physical_rating,mental_rating,base_rating,overall_rating,match_id,rating_scale)
+    VALUES($1,$2,$3,$4,$5,$6,'2026-09-20','Synthetic match',9,9,9,9,9,9,$7,10)`,
+    [matchEvaluationId, schoolA, playerId, categoryHead, seasonA, userId('multi'), matchId]);
+  error(await historicalApi('/evaluations/' + matchEvaluationId, 'PATCH', { notes: 'Denied' }), 404, 'EVALUATION_NOT_FOUND');
+  const legacyStaff = await login('multi', legacy);
+  assert.equal(legacyStaff.status, 200, JSON.stringify(legacyStaff.body));
+  const legacyEvaluations = await fetch(legacy + '/api/evaluations?playerId=' + playerId,
+    { headers: { Authorization: 'Bearer ' + legacyStaff.body.token } });
+  assert.equal(legacyEvaluations.status, 200);
+  assert.ok((await legacyEvaluations.json()).evaluations.some((row: { id: string }) => row.id === matchEvaluationId));
+  const oldEvaluationId = oldDetail.body.evaluation.id;
+  const currentEvaluationId = currentDetail.body.evaluation.id;
+  assert.equal((await pool.query('SELECT count(*)::int AS num FROM public.semester_baselines WHERE player_id=$1', [playerId])).rows[0].num, 1);
+  assert.equal((await assistantApi(eventEditor)).body.players.find((row: { id: string }) => row.id === playerId).baseline, null);
+  assert.equal((await assistantApi(eventEditor)).body.canCorrect, false);
+  assert.equal((await historicalApi(oldEditor)).body.canCorrect, true);
+  error(await assistantApi('/evaluations/' + oldEvaluationId, 'PATCH', { notes: 'Out of scope' }), 404, 'EVALUATION_NOT_FOUND');
+  error(await assistantApi('/evaluations/' + currentEvaluationId, 'PATCH', { notes: 'Different author' }), 403, 'ASSISTANT_EVALUATION_OWNER_REQUIRED');
+  error(await assistantApi('/players/' + playerId + '/semester-progress?seasonId=' + seasonB), 404, 'SEASON_NOT_FOUND');
+  error(await assistantApi('/evaluations?playerId=' + id(999)), 404, 'PLAYER_NOT_FOUND');
+  error(await assistantApi('/evaluations', 'POST', evaluate(foreignTraining)), 404, 'TRAINING_NOT_FOUND');
+  error(await assistantApi('/evaluations', 'POST', evaluate(eventId, id(999))), 403, 'PLAYER_OUTSIDE_TRAINING');
+  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), match_id: id(990) }), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await historicalApi('/evaluations', 'POST', { ...evaluate(oldTrainingId), tournament_id: id(990) }), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { technical_rating: 11 }), 400, 'INVALID_EVALUATION_RATINGS');
+  const assistantOwn = await assistantApi('/evaluations', 'POST', evaluate(assistantTraining.body.training.id));
+  assert.equal(assistantOwn.status, 201, JSON.stringify(assistantOwn.body));
+  assert.equal((await assistantApi('/evaluations/' + assistantOwn.body.evaluation.id, 'PATCH', { notes: 'Own note' })).body.evaluation.notes, 'Own note');
+  const parallelDetail = await Promise.all([1, 2].map(() => historicalApi('/evaluations', 'POST', evaluate(oldTrainingId))));
+  assert.deepEqual(parallelDetail.map((result) => result.status), [409, 409]);
+
+  const oldProgress = await historicalApi('/players/' + playerId + '/semester-progress?seasonId=' + seasonA);
+  assert.equal(oldProgress.status, 200, JSON.stringify(oldProgress.body));
+  const progress = oldProgress.body.progress[0];
+  assert.equal(progress.count, 1);
+  assert.equal(progress.latest.overall_rating, 8.5);
+  assert.deepEqual(progress.averageAbilities, baselineRatings);
+  assert.equal(progress.baseline.evaluation_id, oldEvaluationId);
+  assert.equal((await assistantApi('/players/' + playerId + '/semester-progress')).body.progress.length, 0);
+  assert.deepEqual((await historicalApi('/players/' + playerId + '/evaluations')).body.evaluations.map((row: { id: string }) => row.id),
+    [oldEvaluationId]);
+  assert.deepEqual((await historicalApi('/evaluations?playerId=' + playerId)).body.evaluations.map((row: { id: string }) => row.id),
+    [oldEvaluationId]);
+
+  const baselineCorrectionPath = oldEditor + '/' + playerId + '/baseline';
+  const correctedRatings = { ...baselineRatings, technical_rating: 7 };
+  error(await assistantApi(eventEditor + '/' + playerId + '/baseline', 'PATCH', { ratings: correctedRatings, reason: 'Denied' }),
+    403, 'CONTEXT_NOT_AVAILABLE');
+  error(await historicalApi(oldEditor + '/' + id(999) + '/baseline', 'PATCH', { ratings: correctedRatings, reason: 'Denied' }),
+    403, 'PLAYER_OUTSIDE_TRAINING');
+  const correction = await historicalApi(baselineCorrectionPath, 'PATCH', { ratings: correctedRatings, reason: 'Synthetic correction' });
+  assert.equal(correction.status, 200, JSON.stringify(correction.body));
+  assert.equal(correction.body.baseline.overall_rating, 8);
+  assert.deepEqual(correction.body.baseline.history[0].previous, baselineRatings);
+  assert.equal(correction.body.baseline.history[0].changed_by, userId('multi'));
+  assert.equal(correction.body.baseline.history[0].reason, 'Synthetic correction');
+  assert.equal((await historicalApi('/players/' + playerId + '/semester-progress')).body.progress[0].latest.overall_rating, 8.5);
+  const concurrentCorrections = await Promise.all([6, 8].map((technical_rating) =>
+    historicalApi(baselineCorrectionPath, 'PATCH', { ratings: { ...baselineRatings, technical_rating }, reason: 'Concurrent correction' })));
+  assert.deepEqual(concurrentCorrections.map((result) => result.status), [200, 200]);
+  const finalCorrection = (await historicalApi(oldEditor)).body.players.find((row: { id: string }) => row.id === playerId).baseline;
+  assert.equal(finalCorrection.history.length, 3);
+  assert.deepEqual(finalCorrection.history[2].previous, finalCorrection.history[1].ratings);
+  assert.equal((await historicalApi('/players/' + playerId + '/semester-progress')).body.progress[0].baseline.history.length, 0);
+
+  const freeEvaluation = { ...baselineRatings, player_id: playerId, evaluation_date: day, period_label: 'Standalone' };
+  const standalone = await assistantApi('/evaluations', 'POST', freeEvaluation);
+  assert.equal(standalone.status, 201, JSON.stringify(standalone.body));
+  assert.equal(standalone.body.evaluation.category_id, categoryId);
+  error(await historicalApi('/evaluations', 'POST', freeEvaluation), 404, 'PLAYER_NOT_FOUND');
+  const historicScaleId = id(208);
+  await pool.query(`INSERT INTO public.player_evaluations(id,school_id,player_id,category_id,season_id,evaluator_user_id,
+    evaluation_date,period_label,technical_rating,tactical_rating,physical_rating,mental_rating,base_rating,overall_rating,rating_scale)
+    VALUES($1,$2,$3,$4,$5,$6,'2026-09-20','Synthetic 1–5 scale',4,4,4,4,4,4,5)`,
+    [historicScaleId, schoolA, playerId, categoryHead, seasonA, userId('multi')]);
+  const normalized = (await historicalApi('/players/' + playerId + '/evaluations')).body.evaluations
+    .find((row: { id: string }) => row.id === historicScaleId);
+  assert.equal(normalized.overall_rating, 7.75);
+  assert.equal(normalized.rating_scale, 5);
+  const revision = await historicalApi('/evaluations/' + historicScaleId, 'PATCH', baselineRatings);
+  assert.equal(revision.status, 200, JSON.stringify(revision.body));
+  assert.equal(revision.body.evaluation.overall_rating, 8.5);
+  assert.equal(revision.body.evaluation.original_scores.overall_rating, 4);
+  assert.equal(revision.body.evaluation.original_scores.rating_scale, 5);
+
+  const planPath = '/development-plans/' + planId;
+  assert.equal((await historicalApi('/players/' + playerId + '/development-plans')).body.plans[0].id, planId);
+  assert.equal((await historicalApi('/development-plans?playerId=' + playerId)).body.plans[0].player_last_name, 'Player');
+  error(await historicalApi(planPath, 'PATCH', { progress_percent: 40 }), 403, 'DEVELOPMENT_PLAN_NOT_EDITABLE');
+  error(await assistantApi('/development-plans', 'POST', { player_id: playerId, title: 'Denied', target_date: day }),
+    403, 'CONTEXT_NOT_AVAILABLE');
+  const achieved = await semesterApi(planPath, 'PATCH', { status: 'achieved' });
+  assert.equal(achieved.status, 200, JSON.stringify(achieved.body));
+  assert.equal(achieved.body.plan.progress_percent, 100);
+
+  const frequencyPath = '/categories/' + categoryHead + '/evaluation-frequency';
+  assert.equal((await historicalApi(frequencyPath)).body.frequency, 'monthly');
+  error(await historicalApi(frequencyPath, 'PATCH', { frequency: 'weekly' }), 403, 'CONTEXT_NOT_AVAILABLE');
+  assert.equal((await semesterApi(frequencyPath, 'PATCH', { frequency: 'weekly' })).body.frequency, 'weekly');
+  error(await semesterApi('/categories/' + categoryOther + '/evaluation-frequency'), 404, 'CATEGORY_NOT_FOUND');
+
+  const periodicPath = '/categories/' + categoryHead + '/periodic-evaluations';
+  const currentPeriodicPath = '/categories/' + categoryId + '/periodic-evaluations';
+  const period = { period_start: '2026-09-14', period_end: '2026-09-20' };
+  const periodic = { ...period, kind: 'periodic', semester_kind: 'autumn', player_id: playerId, ratings: baselineRatings,
+    evaluation_date: period.period_end };
+  error(await historicalApi(periodicPath, 'POST', { ...periodic, player_id: id(999) }), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await historicalApi(periodicPath, 'POST', { entries: [periodic, { ...periodic, player_id: id(999) }] }),
+    400, 'INVALID_INDIVIDUAL_RECORD');
+  const periodicRace = await Promise.all([1, 2].map(() => historicalApi(periodicPath, 'POST', periodic)));
+  assert.deepEqual(periodicRace.map((result) => result.status).sort(), [201, 409], JSON.stringify(periodicRace));
+  const confirmed = periodicRace.find((result) => result.status === 201)!.body.assessment;
+  assert.equal(confirmed.overall_rating, 8.5);
+  const query = '?' + new URLSearchParams({ ...period, kind: 'periodic', semester_kind: 'autumn' });
+  const workspace = await historicalApi(periodicPath + query);
+  assert.equal(workspace.status, 200, JSON.stringify(workspace.body));
+  assert.equal(workspace.body.roster.find((row: { id: string }) => row.id === playerId).saved.id, confirmed.id);
+  const laterPeriod = { period_start: '2026-10-05', period_end: '2026-10-11' };
+  const laterAssessment = await assistantApi(currentPeriodicPath, 'POST',
+    { ...periodic, ...laterPeriod, evaluation_date: laterPeriod.period_end });
+  assert.equal(laterAssessment.status, 201, JSON.stringify(laterAssessment.body));
+  assert.deepEqual((await historicalApi('/players/' + playerId + '/semester-progress')).body.assessments.map((row: { id: string }) => row.id),
+    [confirmed.id]);
+  assert.deepEqual((await assistantApi('/players/' + playerId + '/semester-progress')).body.assessments.map((row: { id: string }) => row.id),
+    [laterAssessment.body.assessment.id]);
+  const final = { ...periodic, kind: 'final', period_start: semesterDates.start_date, period_end: semesterDates.end_date };
+  assert.equal((await historicalApi(periodicPath, 'POST', final)).status, 201);
+  assert.equal((await assistantApi(currentPeriodicPath, 'POST', final)).status, 409);
+
+  // The same subject in a different active school and the global administrator
+  // cannot use the evaluation routes or narrow the scope with filter UUIDs.
+  const secondSchool = (await login('multi')).body;
+  const secondSchoolContext = (await switchTo(secondSchool.token, secondSchool.contextVersion, schoolB, 'SCHOOL_ADMIN')).body;
+  error(await inContext('/players/' + playerId + '/evaluations', secondSchool.token, secondSchool.sessionId,
+    secondSchoolContext.contextVersion), 404, 'PLAYER_NOT_FOUND');
+  error(await inContext('/evaluations/' + oldEvaluationId, secondSchool.token, secondSchool.sessionId,
+    secondSchoolContext.contextVersion, 'PATCH', { notes: 'Denied' }), 404, 'EVALUATION_NOT_FOUND');
+  error(await inContext(oldEditor, separateAdmin.token, separateAdmin.sessionId, separateContext.contextVersion), 403, 'CONTEXT_NOT_AVAILABLE');
+  const platformLogin = (await login('global')).body;
+  const platformContext = (await select(platformLogin.token, platformLogin.contextVersion, { kind: 'system' })).body;
+  error(await inContext('/evaluations', platformLogin.token, platformLogin.sessionId, platformContext.contextVersion), 403, 'CONTEXT_NOT_AVAILABLE');
+  const parentLogin = (await login('single')).body;
+  error(await inContext('/players/' + playerId + '/development-plans', parentLogin.token, parentLogin.sessionId, parentLogin.contextVersion),
+    403, 'CONTEXT_NOT_AVAILABLE');
+
+  const rlsSession = await runtime.connect();
+  const assistantProof = proofs.get(global.token)!;
+  try {
+    await rlsSession.query('BEGIN');
+    await rlsSession.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,true)',
+      [authId('global'), assistantProof.session, global.sessionId, assistantSession.contextVersion, assistantProof.authenticatedAt, now() + 120]);
+    assert.deepEqual((await rlsSession.query('SELECT id FROM public.player_evaluations WHERE id=ANY($1::uuid[])',
+      [[oldEvaluationId, currentEvaluationId]])).rows, [{ id: currentEvaluationId }]);
+    assert.equal((await rlsSession.query("UPDATE public.player_evaluations SET notes='Denied' WHERE id=$1", [currentEvaluationId])).rowCount, 0);
+    assert.deepEqual((await rlsSession.query("SELECT id FROM public.academy_individual_identities(ARRAY[$1::uuid],'evaluation')", [oldEvaluationId])).rows, []);
+    assert.deepEqual((await rlsSession.query("SELECT id FROM public.academy_assessment_roster($1,$2,$3,'autumn')",
+      [schoolA, categoryHead, seasonA])).rows, []);
+    assert.deepEqual((await rlsSession.query("SELECT public.academy_baseline_history($1,$2,'autumn',$3) AS history",
+      [schoolA, seasonA, playerId])).rows, [{ history: [] }]);
+    assert.deepEqual((await rlsSession.query('SELECT player_id FROM public.academy_correct_training_baseline($1,$2,$3::smallint[],$4)',
+      [eventId, playerId, [8, 8, 8, 8], 'Denied'])).rows, []);
+
+    await rlsSession.query('SAVEPOINT history_tampering');
+    await assert.rejects(rlsSession.query("UPDATE public.player_evaluations SET original_scores='{}' WHERE id=$1",
+      [standalone.body.evaluation.id]), { code: '42501' });
+    await rlsSession.query('ROLLBACK TO SAVEPOINT history_tampering');
+
+    const batchGood = id(200), batchDenied = id(201);
+    await rlsSession.query('SAVEPOINT assessment_batch');
+    await assert.rejects(rlsSession.query(
+      `INSERT INTO public.periodic_player_evaluations(id,school_id,season_id,category_id,semester_kind,kind,player_id,evaluator_user_id,
+       period_start,period_end,evaluation_date,technical_rating,tactical_rating,physical_rating,mental_rating)
+       VALUES ($1,$3,$4,$5,'autumn','extraordinary',$6,$8,'2026-10-05','2026-10-11','2026-10-11',8,8,8,8),
+              ($2,$3,$4,$5,'autumn','extraordinary',$7,$8,'2026-10-05','2026-10-11','2026-10-11',8,8,8,8)`,
+      [batchGood, batchDenied, schoolA, seasonA, categoryId, playerId, id(999), userId('global')]), { code: '42501' });
+    await rlsSession.query('ROLLBACK TO SAVEPOINT assessment_batch');
+    assert.deepEqual((await rlsSession.query('SELECT id FROM public.periodic_player_evaluations WHERE id=ANY($1::uuid[])',
+      [[batchGood, batchDenied]])).rows, []);
+  } finally {
+    await rlsSession.query('ROLLBACK');
+    rlsSession.release();
+  }
+
+  for (const role of ['anon', 'authenticated', 'service_role', 'academy_runtime']) {
+    if (!(await pool.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role])).rowCount) continue;
+    const { rows } = await pool.query(`
+      SELECT p.proname, pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig,
+             has_function_privilege($1,p.oid,'EXECUTE') AS callable
+      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname=ANY($2)
+    `, [role, ['academy_individual_identities', 'academy_assessment_roster', 'academy_assessment_member',
+      'academy_evaluation_training_player', 'academy_evaluation_editor_role', 'academy_correct_training_baseline',
+      'academy_lock_individual_write', 'academy_plan_subject', 'academy_baseline_history', 'academy_individual_scope',
+      'capture_semester_baseline', 'validate_periodic_assessment', 'validate_semester_dates', 'protect_assessed_semester_dates',
+      'validate_match_event_player', 'validate_discipline_player', 'protect_baseline_training_date', 'protect_semester_season_dates']]);
+    assert.equal(rows.length, 18);
+    for (const definition of rows) {
+      assert.equal(definition.owner, 'postgres');
+      assert.equal(definition.prosecdef, true);
+      assert.deepEqual(definition.proconfig, ['search_path=""']);
+      assert.equal(definition.callable, false);
+    }
+  }
+  await assert.rejects(runtime.query('SELECT history FROM public.semester_baselines'), { code: '42501' });
+  await assert.rejects(runtime.query("UPDATE public.semester_baselines SET technical_rating=7"), { code: '42501' });
+
+  const newPlayer = await semesterApi('/players', 'POST', {
+    first_name: 'Synthetic', last_name: 'Reference race', date_of_birth: '2015-03-10',
+    category_id: categoryId, position: 'MF', dominant_foot: 'both', joined_date: '2026-09-10', status: 'active',
+  });
+  assert.equal(newPlayer.status, 201);
+  const referencePlayer = newPlayer.body.player.id;
+  const referenceEvents = await Promise.all(['Reference before', 'Reference after'].map((title) =>
+    semesterApi('/trainings', 'POST', { ...eventInput, title })));
+  assert.deepEqual(referenceEvents.map((result) => result.status), [201, 201]);
+  const referenceIds = referenceEvents.map((result) => result.body.training.id);
+  for (const trainingId of referenceIds) {
+    const marked = await assistantApi('/trainings/' + trainingId + '/attendance', 'POST',
+      rows([{ player_id: referencePlayer, status: 'present', training_rating: 6 }]));
+    assert.equal(marked.status, 200);
+  }
+  const referenceRace = await Promise.all(referenceIds.map((trainingId) =>
+    assistantApi('/evaluations', 'POST', evaluate(trainingId, referencePlayer))));
+  assert.deepEqual(referenceRace.map((result) => result.status), [201, 201], JSON.stringify(referenceRace));
+  const reference = (await pool.query('SELECT evaluation_id FROM public.semester_baselines WHERE player_id=$1', [referencePlayer])).rows;
+  assert.equal(reference.length, 1);
+  assert.ok(referenceRace.some((result) => result.body.evaluation.id === reference[0].evaluation_id));
+  const referenceEvent = referenceRace.find((result) => result.body.evaluation.id === reference[0].evaluation_id)!.body.evaluation.training_id;
+  assert.equal((await semesterApi('/trainings/' + referenceEvent + '/evaluation-editor/' + referencePlayer + '/baseline',
+    'PATCH', { ratings: correctedRatings, reason: 'Visible to managers only' })).status, 200);
+  const assistantReference = (await assistantApi('/trainings/' + referenceEvent + '/evaluation-editor')).body.players
+    .find((row: { id: string }) => row.id === referencePlayer).baseline;
+  assert.equal(assistantReference.overall_rating, 8);
+  assert.deepEqual(assistantReference.history, []);
+
+  // The evaluation write holds the existing assignment and context locks.
+  const historicalProof = proofs.get(historicalLogin.token)!;
+  const concurrentEvaluation = await runtime.connect();
+  const beginHistoricalWrite = async () => {
+    await concurrentEvaluation.query('BEGIN');
+    await concurrentEvaluation.query('SELECT public.bind_academy_business_scope($1,$2,$3,$4,$5,$6,true)',
+      [authId('multi'), historicalProof.session, historicalLogin.sessionId, historicalCoach.contextVersion,
+        historicalProof.authenticatedAt, now() + 120]);
+    assert.equal((await concurrentEvaluation.query("UPDATE public.player_evaluations SET notes='Serialized' WHERE id=$1",
+      [oldEvaluationId])).rowCount, 1);
+  };
+  try {
+    await beginHistoricalWrite();
+    let revoked = false;
+    const revocation = pool.query(`
+      DELETE FROM public.school_coach_assignments WHERE school_id=$1 AND category_id=$2 AND user_id=$3 AND assignment_role='HEAD_COACH'
+    `, [schoolA, categoryHead, userId('multi')]).then(() => { revoked = true; });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(revoked, false);
+    await concurrentEvaluation.query('COMMIT');
+    await revocation;
+    error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { notes: 'Revoked' }), 404, 'EVALUATION_NOT_FOUND');
+    await pool.query(`
+      INSERT INTO public.school_coach_assignments(school_id,category_id,user_id,assignment_role) VALUES($1,$2,$3,'HEAD_COACH')
+    `, [schoolA, categoryHead, userId('multi')]);
+
+    await beginHistoricalWrite();
+    let selected = false;
+    const switching = switchTo(historicalLogin.token, historicalCoach.contextVersion, schoolB, 'SCHOOL_ADMIN')
+      .then((response) => { selected = true; return response; });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    assert.equal(selected, false);
+    await concurrentEvaluation.query('COMMIT');
+    assert.equal((await switching).status, 200);
+    error(await historicalApi('/evaluations/' + oldEvaluationId, 'PATCH', { notes: 'Stale' }), 409, 'STALE_CONTEXT');
+  } finally {
+    await concurrentEvaluation.query('ROLLBACK');
+    concurrentEvaluation.release();
+  }
+  const evaluationAudit = await pool.query(`
+    SELECT DISTINCT action,outcome FROM academy_business_private.administration_events
+    WHERE action IN ('evaluation_create','evaluation_update','plan_create','plan_update','baseline_correct',
+      'evaluation_frequency','periodic_evaluation_create') ORDER BY action,outcome
+  `);
+  assert.equal(evaluationAudit.rows.filter((row) => row.outcome === 'success').length, 7);
+  assert.ok(evaluationAudit.rows.some((row) => row.action === 'periodic_evaluation_create' && row.outcome === 'denied'));
 
   // Ensure the same physical connection cannot reuse a committed scope.
   const reused = await runtime.connect();

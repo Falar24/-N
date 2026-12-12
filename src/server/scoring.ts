@@ -28,7 +28,7 @@ export function rulesForEvent(rules: ScoringRuleVersion[], eventDate: string, re
     .sort((a, b) => b.effective_on.localeCompare(a.effective_on))[0] ?? defaultScoringRules;
 }
 
-export async function playerScoring(repo: AcademyRepository, player: Player, filters: {
+export async function playerScoring(repo: AcademyRepository, player: Pick<Player, 'id' | 'school_id'>, filters: {
   seasonId?: string; categoryIds?: Set<string>; from?: string; to?: string;
 } = {}) {
   const [discipline, attendance, evaluations, rules] = await Promise.all([

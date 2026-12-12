@@ -1,3 +1,4 @@
+import { isValidProgress, parseRemarkTags } from '../evaluation-input.ts';
 import { percentage } from '../../shared/analytics-format.ts';
 import { confirmTrainingRoster, trainingRosterDetails } from '../training-roster.ts';
 import type { TrainingSession, AttendanceRosterItem } from '../../shared/types.ts';
@@ -65,7 +66,6 @@ const VALID_DEV_FOCUSES = new Set<string>(Object.values(DevelopmentFocus));
 const VALID_DEV_STATUSES = new Set<string>(Object.values(DevelopmentPlanStatus));
 const VALID_MATCH_STATUSES = new Set<string>(Object.values(MatchStatus));
 const VALID_REPORT_TYPES = new Set<string>(Object.values(ReportType));
-const VALID_REMARK_CODES = new Set<string>(Object.values(EvaluationRemarkCode));
 
 function publicChildProfile(child: ParentChildProfile) {
   return {
@@ -136,30 +136,6 @@ function asyncHandler<Req extends Request = Request>(
   return (req: Req, res: Response, next: NextFunction) => {
     void fn(req, res, next).catch(next);
   };
-}
-
-function parseRemarkTags(raw: unknown): EvaluationRemarkCode[] | null {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) return null;
-  const unique: EvaluationRemarkCode[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'string' || !VALID_REMARK_CODES.has(item)) {
-      return null;
-    }
-    const code = item as EvaluationRemarkCode;
-    if (!unique.includes(code)) unique.push(code);
-  }
-  return unique;
-}
-
-
-
-
-
-
-
-function isValidProgress(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100;
 }
 
 function isNonNegativeInt(value: unknown): value is number {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { accounts, makeManifest } from '../scripts/demo-school-data.ts';
 import { makePackages, readIdentity } from '../scripts/generate-demo-school-sql.ts';
@@ -118,9 +119,17 @@ test('all generated tables and required roster/evaluation triggers are present i
   }
   const triggers = demoWritableTriggers(migrations, manifest.orderedTables);
   assert.ok(triggers.some(([, name]) => name === 'validate_confirmed_training_attendance'));
-  for (const [, trigger] of triggers) {
-    assert.match(seed, new RegExp(`'${trigger}'`));
+  const fingerprints = /trigger_fingerprints CONSTANT jsonb := '([^']+)'/.exec(seed)?.[1];
+  assert.ok(fingerprints);
+  const knownFunctions = JSON.parse(fingerprints);
+  for (const [, trigger, , routine] of triggers) {
+    assert.match(knownFunctions[routine], /^[a-f0-9]{32}$/);
+    if (trigger !== routine) assert.match(seed, new RegExp(`'${trigger}'`));
   }
+  assert.match(seed, /ELSE t\.tgname/);
+  const individualBody = /CREATE FUNCTION public\.academy_lock_individual_write\(\)[^$]*\$\$([\s\S]*?)\$\$/.exec(migrations)?.[1];
+  assert.ok(individualBody);
+  assert.equal(knownFunctions.academy_lock_individual_write, createHash('md5').update(individualBody.trim()).digest('hex'));
   assert.match(migrations, /CREATE TRIGGER invalidate_changed_work_session_identity/);
   assert.doesNotMatch(seed, /'invalidate_changed_work_session_identity'/);
   assert.match(migrations, /training_roster_members[\s\S]+REFERENCES public.training_roster_revisions/);

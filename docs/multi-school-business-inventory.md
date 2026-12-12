@@ -2,7 +2,7 @@
 
 Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
-## Potpuno prilagođene poslovne rute (32)
+## Potpuno prilagođene poslovne rute (43)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -39,12 +39,31 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 - `GET /scoring/rules`
 - `POST /scoring/rules`
 
-## Djelomično prilagođene poslovne rute (2)
+- `GET /players/:id/development-plans`
+- `GET /development-plans`
+- `POST /development-plans`
+- `PATCH /development-plans/:id`
+- `GET /trainings/:id/evaluation-editor`
+- `PATCH /trainings/:id/evaluation-editor/:playerId/baseline`
+- `GET /players/:id/semester-progress`
+- `GET /categories/:id/evaluation-frequency`
+- `PATCH /categories/:id/evaluation-frequency`
+- `GET /categories/:id/periodic-evaluations`
+- `POST /categories/:id/periodic-evaluations`
+
+## Djelomično prilagođene poslovne rute (6)
 
 Jedina dopuštena vrsta je `training`. `match`, `tournament` i nepoznate vrste ostaju blokirane.
 
 - `GET /scoring/events/:type/:id`
 - `POST /scoring/events/:type/:id`
+
+Evaluacije u nastavku dopuštaju samostalne zapise i zapise s treninga. Zapisi utakmica i turnira isključeni su iz čitanja i uređivanja, a zahtjevi da se takav zapis unese odbijaju se.
+
+- `GET /players/:id/evaluations`
+- `GET /evaluations`
+- `POST /evaluations`
+- `PATCH /evaluations/:id`
 
 ## Radna sesija (5)
 
@@ -54,7 +73,7 @@ Jedina dopuštena vrsta je `training`. `match`, `tournament` i nepoznate vrste o
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (49)
+## Blokirano (34)
 
 - `GET /dashboard`
 - `GET /dashboard/advanced`
@@ -64,15 +83,7 @@ Jedina dopuštena vrsta je `training`. `match`, `tournament` i nepoznate vrste o
 - `GET /users`
 - `POST /users`
 - `PATCH /users/:id`
-- `GET /players/:id/evaluations`
-- `GET /players/:id/development-plans`
 - `GET /players/:id/matches`
-- `GET /evaluations`
-- `POST /evaluations`
-- `PATCH /evaluations/:id`
-- `GET /development-plans`
-- `POST /development-plans`
-- `PATCH /development-plans/:id`
 - `GET /tournaments`
 - `POST /tournaments`
 - `PATCH /tournaments/:id`
@@ -98,13 +109,6 @@ Jedina dopuštena vrsta je `training`. `match`, `tournament` i nepoznate vrste o
 - `GET /parent/children`
 - `GET /parent/children/:playerId`
 - `GET /players/:id/scoring`
-- `GET /trainings/:id/evaluation-editor`
-- `PATCH /trainings/:id/evaluation-editor/:playerId/baseline`
-- `GET /players/:id/semester-progress`
-- `GET /categories/:id/evaluation-frequency`
-- `PATCH /categories/:id/evaluation-frequency`
-- `GET /categories/:id/periodic-evaluations`
-- `POST /categories/:id/periodic-evaluations`
 
 
 ## Inventar ugovora repozitorija (93)

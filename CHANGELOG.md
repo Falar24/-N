@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalne evaluacije i individualni razvoj 0B.4.4
+
+- Dodana je autorizacija prema školi, aktivnoj ulozi i povijesnoj kategoriji za samostalne i trening evaluacije, pregled napretka, početne reference, periodične i završne evaluacije te individualne razvojne planove.
+- Migracija `0018_evaluation_business_scope.sql` uvodi restriktivni RLS i stupčane privilegije. Korekcija reference koristi namjensku funkciju koja zadržava prethodne ocjene, autora, vrijeme i razlog. Zajedničke rute i dalje blokiraju evaluacije utakmica i turnira.
+- Zadržani su postojeći sportski izračuni i podaci. Novi model ostaje zadano isključen.
+
 ## 2026-12-12 — Lokalni treninzi, prisutnost i disciplina 0B.4.3
 
 - Uveden je događajni PostgreSQL opseg kroz 0017. Potvrđeni popisi i skupni upisi zaštićeni su zajedničkim transakcijskim zaključavanjem.
