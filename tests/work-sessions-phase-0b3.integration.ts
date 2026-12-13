@@ -257,7 +257,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql', '0025_system_administration.sql', '0026_administration_consolidation.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -444,7 +444,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.deepEqual(new Set(schools.body.schools.map((school: { id: string }) => school.id)),
     new Set([schoolA, schoolB, schoolC]));
   error(await sys('/players'), 403, 'CONTEXT_NOT_AVAILABLE');
-  error(await sys('/schools', 'POST', { name: 'No administrator' }), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
+  error(await sys('/schools', 'POST', { name: 'No administrator' }), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
   await pool.query('UPDATE public.users SET active=false WHERE id=$1', [userId('inactiveSchool')]);
   error(await sys('/schools/' + schoolC + '/status', 'PATCH', { active: true }), 409, 'LAST_SCHOOL_ADMINISTRATOR');
   assert.equal((await sys('/schools/' + schoolB + '/status', 'PATCH', { active: false })).body.school.active, false);
@@ -1290,17 +1290,13 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
       if (enabled) for (const path of paths) mounted.add(method.toUpperCase() + ' ' + path);
     }
   }
-  const configured = documented('## Potpuno prilagođene poslovne rute (87)');
-  const blocked = documented('## Blokirano (2)');
-  assert.equal(configured.size, 87);
+  const configured = new Set([
+    ...documented('## Potpuno prilagođene poslovne rute (95)'),
+    ...documented('## Sistemska administracija 0B.5.3'),
+  ]);
+  assert.equal(configured.size, 95);
   assert.deepEqual(mounted, configured);
-  assert.equal(blocked.size, 2);
-  for (const route of blocked) {
-    assert.ok(!mounted.has(route));
-    const [method, path] = route.split(' ');
-    error(await inContext(path.replace(':id', userId('single')), semesterUser.token,
-      semesterUser.sessionId, semesterContext.contextVersion, method), 403, 'WORK_CONTEXT_MODULE_UNAVAILABLE');
-  }
+  assert.equal(documented('## Blokirane poslovne rute iz inventara (0)').size, 0);
 
   // A protected source with RLS disabled, or spurious grants on a private
   // relation, makes the application reject otherwise valid requests.

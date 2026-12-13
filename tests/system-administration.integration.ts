@@ -30,7 +30,7 @@ test('system administration on PostgreSQL 17.12', async (t) => {
            ($3,$4,'Other','Admin','other@example.invalid','SCHOOL_ADMIN')`,
      [randomUUID(), platformSchool, randomUUID(), otherSchool]);
   const migrations = new URL('../supabase/migrations/', import.meta.url);
-  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-5])_/.test(file))) {
+  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-6])_/.test(file))) {
     await pool.query('BEGIN;\n' + await readFile(new URL(name, migrations), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -57,6 +57,7 @@ test('system administration on PostgreSQL 17.12', async (t) => {
   };
   const accounts = new Map<string,{ id: string; password: string }>();
   let vendorFails = false;
+  let losePasswordResponse = false;
   const auth: SupabaseAuthProvider = {
     isEnabled: () => true, canProvisionUsers: () => true,
     verifyAccessToken: async (value) => tokens.get(value) ?? null,
@@ -75,7 +76,10 @@ test('system administration on PostgreSQL 17.12', async (t) => {
     updateAuthUser: async (id, params) => {
       if (vendorFails) throw new Error('test vendor outage');
       const account = [...accounts.values()].find((item) => item.id === id);
-      if (account && params.password) account.password = params.password;
+      if (account && params.password) {
+        account.password = params.password;
+        if (losePasswordResponse) throw new Error('test response lost after Auth update');
+      }
     },
     deleteAuthUser: async (id) => {
       for (const [email, account] of accounts) if (account.id === id) accounts.delete(email);
@@ -86,10 +90,10 @@ test('system administration on PostgreSQL 17.12', async (t) => {
   const server = app.listen(0,'127.0.0.1');
   t.after(() => { server.close(); });
   await once(server,'listening');
-  const request = async (path: string, body: object, proof?: string, actor: string = base) => {
+  const request = async (path: string, body: object, proof?: string, actor: string = base, session: string = appSession) => {
     const response = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + path, {
       method:'POST', body:JSON.stringify(body), headers:{
-        'X-Work-Session-Protocol':'1','X-Work-Session-Id':appSession,'X-Context-Version':'1',
+        'X-Work-Session-Protocol':'1','X-Work-Session-Id':session,'X-Context-Version':'1',
         'Content-Type':'application/json', Authorization:'Bearer '+actor,
         ...(proof ? { 'X-Work-Session-Reauth':proof } : {}),
       },
@@ -116,9 +120,17 @@ test('system administration on PostgreSQL 17.12', async (t) => {
   const pending = await new WorkSessions(pool).operate(tokens.get(actor)!,{action:'login'});
   assert.ok('mustChangePassword' in pending && pending.mustChangePassword);
   assert.ok('contexts' in pending && pending.contexts.schools.length === 0);
-  assert.equal((await request('/auth/change-initial-password',change,undefined,actor)).status,200);
+  losePasswordResponse = true;
+  assert.equal((await request('/auth/change-initial-password',change,undefined,actor)).status,500);
+  assert.equal((await pool.query('SELECT must_change_password FROM public.user_auth_security WHERE user_id=$1',[created.body.id])).rows[0].must_change_password,true);
+  losePasswordResponse = false;
+  assert.equal((await request('/auth/change-initial-password',{
+    currentPassword:change.newPassword,newPassword:'second-replacement-test-1234',
+  },undefined,actor)).status,200);
   assert.equal((await pool.query('SELECT active FROM public.schools WHERE id=$1',[createdSchool])).rows[0].active,true);
   assert.equal((await request('/system/users/'+created.body.id+'/deactivate',{},await stepUp())).body.error,'LAST_SCHOOL_ADMINISTRATOR');
+
+  assert.equal((await request('/system/users/'+global.id+'/revoke-global',{},await stepUp())).body.error,'LAST_GLOBAL_ADMINISTRATOR');
 
   const enrollment = { school_id:school,roles:['HEAD_COACH'] };
   const staff = { ...first,email:'staff@example.invalid',enrollments:[enrollment,{school_id:otherSchool,roles:['PARENT']}] };
@@ -152,4 +164,27 @@ test('system administration on PostgreSQL 17.12', async (t) => {
   assert.equal((await request('/auth/change-initial-password',{ ...change,currentPassword:'new-initial-test-1234' },undefined,memberToken)).status,200);
   assert.equal((await request('/system/users/'+member.body.id+'/deactivate',{},await stepUp())).status,200);
   assert.equal((await pool.query('SELECT active FROM public.users WHERE id=$1',[member.body.id])).rows[0].active,false);
+  assert.equal((await request('/system/users/'+member.body.id+'/deactivate',{},await stepUp())).status,200);
+
+  const ownerId = created.body.id;
+  assert.equal((await request('/system/users/'+ownerId+'/grant-global',{},await stepUp())).status,200);
+  const ownerSession = randomUUID(), ownerAuthSession = randomUUID(), ownerStepUp = randomUUID();
+  await delay(1050);
+  await pool.query(`INSERT INTO public.work_sessions(id,user_id,auth_session_id,credential_version,context_version,system_context,created_at,expires_at)
+    SELECT $1,user_id,$2,credential_version,1,true,now()-interval '10 seconds',now()+interval '1 hour'
+    FROM public.user_auth_security WHERE user_id=$3`, [ownerSession,ownerAuthSession,ownerId]);
+  await pool.query(`INSERT INTO public.work_sessions(user_id,auth_session_id,credential_version,expires_at)
+    SELECT user_id,$1,credential_version,now()+interval '1 hour' FROM public.user_auth_security WHERE user_id=$2`, [ownerStepUp,ownerId]);
+  token(subject,ownerAuthSession,first.email);
+  token(subject,ownerStepUp,first.email);
+  const [original, owner] = await Promise.all([
+    request('/system/users/'+global.id+'/revoke-global',{},await stepUp()),
+    request('/system/users/'+ownerId+'/revoke-global',{},ownerStepUp,ownerAuthSession,ownerSession),
+  ]);
+  assert.deepEqual([original.status,owner.status].sort(),[200,409],JSON.stringify({original,owner}));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM public.global_user_roles')).rows[0].n,1);
+  const denied = original.status === 200
+    ? await request('/users',staff)
+    : await request('/users',staff,undefined,ownerAuthSession,ownerSession);
+  assert.equal(denied.body.error,'STALE_CONTEXT');
 });

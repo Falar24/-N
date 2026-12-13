@@ -146,6 +146,8 @@ Za `POST /schools` pošalji `name`, `short_name` i `administrator` s podacima no
 
 Auth račun nastaje blokiran. Nakon potvrđenog transakcijskog upisa pokušavaju se ukloniti blokada i zatražiti e-mail potvrde. Kod potvrđenog rollbacka briše se novokreirani Auth račun. Kod prekida ili nejasnog ishoda provjeri vezu potvrđenog aplikacijskog identiteta s Auth računom prije ručnog uklanjanja blokade ili čišćenja nepotvrđenog računa. Za potvrđeni račun oznaku `pending_auth_activation` uklanja ovlašteni operater tek nakon potvrđenog uklanjanja Auth blokade i ponovne provjere da je isti identitet aktivan u aplikaciji. `AUTH_PROVISIONING_ACTIVATION_REQUIRED` označava uspješan PostgreSQL upis uz nedovršeno aktiviranje na Authu. `PASSWORD_RESET_INCOMPLETE` zadržava blokadu školskih podataka i dopušta novi pokušaj reseta uz novu ponovnu autentikaciju. `AUTH_DEACTIVATION_INCOMPLETE` znači da je pristup aplikaciji već opozvan i da se blokada na Authu može ponovno zatražiti. Dostavu potvrde i postupke oporavka treba potvrditi na odobrenom Supabase okruženju prije aktivacije.
 
+U 0B.5.4 prihvat pozivnice zaključava postojeći identitet prije dodjele članstva. Samoopoziv globalne ili školske administratorske uloge prolazi uz jednokratni dokaz nove prijave i drugog efektivnog administratora. Opozvani kontekst prestaje vrijediti pri sljedećem zahtjevu. Ako je Auth već promijenio lozinku, ali PostgreSQL nije dovršio operaciju, korisnik ponavlja obveznu promjenu s posljednjom prihvaćenom lozinkom kao trenutnom.
+
 ## Radna sesija (6)
 
 - `POST /auth/login`

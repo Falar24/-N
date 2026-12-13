@@ -110,6 +110,12 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
             role.rolreplication || role.can_create || role.has_membership || role.owns_tables || role.owns_functions || !role.rls_enabled || role.excess_grants) {
           throw new WorkSessionError(503, 'BUSINESS_RUNTIME_UNSAFE');
         }
+        // Acquire the system mutation lock before the binder takes a shared
+        // lock on the actor's global role. Concurrent self-revocations would
+        // otherwise contend while upgrading the role and invariant locks.
+        if (operation?.startsWith('system_')) {
+          await client.query('SELECT pg_advisory_xact_lock(62503, 1)');
+        }
         const proof = verified.workSession!;
         const { rows: [scope] } = await db.query<SchoolScope>(
           'SELECT * FROM public.bind_academy_business_scope($1, $2, $3, $4, $5, $6, $7)',

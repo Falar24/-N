@@ -205,10 +205,16 @@ test(
       });
       assert.deepEqual(adminBPlayers, [playerB1Id]);
     } finally {
-      if (cleanupIds.schools.length > 0) {
-        await pool.query('DELETE FROM public.schools WHERE id = ANY($1::uuid[])', [cleanupIds.schools]);
+      try {
+        if (cleanupIds.users.length > 0) {
+          await pool.query('DELETE FROM public.users WHERE id = ANY($1::uuid[])', [cleanupIds.users]);
+        }
+        if (cleanupIds.schools.length > 0) {
+          await pool.query('DELETE FROM public.schools WHERE id = ANY($1::uuid[])', [cleanupIds.schools]);
+        }
+      } finally {
+        await pool.end();
       }
-      await pool.end();
     }
   }
 );

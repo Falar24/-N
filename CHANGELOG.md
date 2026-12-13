@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-13 — Konsolidacija administracije 0B.5.4
+
+- Migracija `0026_administration_consolidation.sql` sinkronizira prihvat pozivnice s deaktivacijom i promjenama vjerodajnica. Samoopoziv administratorske uloge traži ponovnu autentikaciju i drugog efektivnog administratora.
+- Integracijske provjere pokrivaju paralelni opoziv, ponovljene zahtjeve, gubitak Auth odgovora i inventar od 95 poslovnih ruta. Stvarni Auth ostaje zaseban preduvjet aktivacije.
+
 ## 2026-12-13 — Lokalna sistemska administracija 0B.5.3
 
 - Migracija `0025_system_administration.sql` dodaje kreiranje škola i novih identiteta, zaštitu administratora, upravljanje ovlastima, deaktivaciju i reset lozinke uz ponovnu autentikaciju i audit.

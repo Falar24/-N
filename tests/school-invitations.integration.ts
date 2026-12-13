@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import test from 'node:test';
@@ -27,7 +28,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
            ($3,$4,'Other','Admin','other@example.invalid','SCHOOL_ADMIN')`,
      [randomUUID(), platformSchool, randomUUID(), otherSchool]);
   const migrations = new URL('../supabase/migrations/', import.meta.url);
-  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-4])_/.test(file))) {
+  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-6])_/.test(file))) {
     await pool.query('BEGIN;\n' + await readFile(new URL(name, migrations), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -124,6 +125,30 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
     request('/invitations/accept','new',{token:'Z'.repeat(43)})));
   assert.ok(limited.some((response) => response.status===429));
   assert.ok(limited.every((response) => [404,429].includes(response.status)));
+
+  const pending = await request('/invitations','admin',{email:'parent@example.invalid',roles:['HEAD_COACH']});
+  assert.equal(pending.status,201);
+  const deactivation = await pool.connect();
+  try {
+    await deactivation.query('BEGIN');
+    await deactivation.query('UPDATE public.users SET active=false WHERE id=$1',[existing]);
+    const acceptance = request('/invitations/accept','existing',{token:pending.body.token});
+    const { rows: [blocker] } = await deactivation.query('SELECT pg_backend_pid() AS pid');
+    let waiting = false;
+    for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+      const result = await pool.query(`SELECT 1 FROM pg_stat_activity
+        WHERE usename='academy_business_runtime' AND $1::integer=ANY(pg_blocking_pids(pid))`, [blocker.pid]);
+      waiting = Boolean(result.rowCount);
+      if (!waiting) await delay(10);
+    }
+    await deactivation.query('COMMIT');
+    assert.equal((await acceptance).status,404);
+    assert.ok(waiting,'Acceptance waits for the concurrent identity deactivation');
+    assert.equal((await pool.query('SELECT status FROM public.school_invitations WHERE id=$1',[pending.body.invitation.id])).rows[0].status,'pending');
+  } finally {
+    await deactivation.query('ROLLBACK');
+    deactivation.release();
+  }
 
   await assert.rejects(runtime.query('SELECT secret_hash FROM public.school_invitations'),{ code:'42501' });
 });
