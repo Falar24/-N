@@ -11,10 +11,10 @@ interface SchoolWithCounts extends School {
 }
 
 export function SchoolView() {
-  const { token, user, updateCurrentSchool, clearSession, t, language } = useAuth();
-  const isSuperadmin = user?.role === UserRole.SUPERADMIN;
+  const { token, user, updateCurrentSchool, clearSession, t, language, work } = useAuth();
+  const isSuperadmin = user?.role === UserRole.SUPERADMIN && (!work || work.snapshot?.context?.kind === 'system');
   const isSchoolAdmin = user?.role === UserRole.SCHOOL_ADMIN;
-  const canEditOwnSchool = isSchoolAdmin || isSuperadmin;
+  const canEditOwnSchool = isSchoolAdmin || isSuperadmin || work?.snapshot?.context?.kind === 'school_administration';
 
   const [schools, setSchools] = useState<SchoolWithCounts[]>([]);
   const [school, setSchool] = useState<School | null>(null);

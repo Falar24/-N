@@ -22,6 +22,7 @@ function message(code: string | null, hr: boolean) {
     INVALID_CREDENTIALS: ['Provjerite e-mail, potvrdu adrese i lozinku.', 'Check your email address, confirmation and password.'],
     IDENTITY_NOT_LINKED: ['Za povezivanje računa otvorite pozivnicu.', 'Open your invitation to link this account.'],
     PASSWORD_CHANGED: ['Lozinka je promijenjena. Prijavite se novom lozinkom.', 'Password changed. Sign in with your new password.'],
+    SESSION_RESTORE_FAILED: ['Obnova sesije nije uspjela. Osvježite stranicu ili se ponovno prijavite.', 'Could not restore the session. Reload the page or sign in again.'],
     LOGOUT_FAILED: ['Odjava nije potvrđena. Pokušajte ponovno.', 'Sign-out was not confirmed. Try again.'],
     SESSION_EXPIRED: ['Sesija je istekla. Prijavite se ponovno.', 'Your session expired. Sign in again.'],
     CONTEXT_NOT_AVAILABLE: ['Radni kontekst više nije dostupan. Provjerite dostupne uloge.', 'This workspace is no longer available. Check your available roles.'],

@@ -83,7 +83,12 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
-  if (work?.snapshot?.context?.kind === 'system') primaryNav.splice(3);
+  const contextKind = work?.snapshot?.context?.kind;
+  if (contextKind === 'system') primaryNav.splice(3);
+  if (contextKind === 'school_administration') {
+    primaryNav.splice(2);
+    primaryNav[1].label = t.nav.school;
+  }
   const contextButton = (sidebar: boolean) => work && (
     <button type="button" className={sidebar
       ? 'w-full min-h-11 rounded-lg bg-white/10 px-3 text-sm text-white hover:bg-white/15'
@@ -138,7 +143,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
       </div>
 
       {/* Primary Phase 1 Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Primary Navigation">
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label={language === 'hr' ? 'Glavna navigacija' : 'Primary navigation'}>
         {primaryNav.map((item) => {
           const Icon = item.icon;
           const isActive = activeSection === item.id;

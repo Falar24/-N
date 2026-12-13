@@ -10,7 +10,8 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
 
 export function CategoriesView() {
-  const { token, user, clearSession, t } = useAuth();
+  const { token, user, clearSession, t, work, language } = useAuth();
+  const workScoped = Boolean(work);
   const isAdmin = user?.role === UserRole.SCHOOL_ADMIN || user?.role === UserRole.SUPERADMIN;
 
   const [seasons, setSeasons] = useState<Season[]>([]);
@@ -58,7 +59,7 @@ export function CategoriesView() {
       setSeasons(seasonsRes.seasons);
       setCategories(categoriesRes.categories);
 
-      if (isAdmin) {
+      if (isAdmin && !workScoped) {
         const usersRes = await apiRequest<{ users: PublicUser[] }>('/api/users', {
           token,
           onUnauthorized: clearSession,
@@ -77,7 +78,7 @@ export function CategoriesView() {
     } finally {
       setLoading(false);
     }
-  }, [token, clearSession, isAdmin, t.common.errorGeneric]);
+  }, [token, clearSession, isAdmin, workScoped, t.common.errorGeneric]);
 
   useEffect(() => {
     loadData();
@@ -156,8 +157,10 @@ export function CategoriesView() {
         age_group: categoryForm.age_group,
         season_id: categoryForm.season_id,
         active: categoryForm.active,
-        head_coach_ids: categoryForm.head_coach_ids,
-        assistant_coach_ids: categoryForm.assistant_coach_ids,
+        ...(!work ? {
+          head_coach_ids: categoryForm.head_coach_ids,
+          assistant_coach_ids: categoryForm.assistant_coach_ids,
+        } : {}),
       };
       if (editingCategory) {
         await apiRequest(`/api/categories/${editingCategory.id}`, {
@@ -411,6 +414,10 @@ export function CategoriesView() {
                 </select>
               </div>
 
+              {work ? <p className="text-sm text-slate-600 dark:text-slate-300">
+                {language === 'hr' ? 'Za dodjelu trenera otvorite Korisnici → Članstva i pozivnice.'
+                  : 'To assign coaches, open Users → Memberships and invitations.'}
+              </p> : <>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
                   {t.categories.headCoaches}
@@ -456,6 +463,8 @@ export function CategoriesView() {
                     ))}
                 </div>
               </div>
+
+              </>}
 
               <div className="flex justify-end gap-2 pt-3">
                 <button

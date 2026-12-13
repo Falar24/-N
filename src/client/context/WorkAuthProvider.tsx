@@ -94,7 +94,11 @@ export function WorkAuthProvider({ children }: { children: React.ReactNode }) {
           await revalidate(reportInvalidation, false);
           return;
         }
-        clear(hadSession && error instanceof ApiError && error.status === 401 ? 'SESSION_EXPIRED' : null);
+        if (error instanceof ApiError && error.status === 401) {
+          clear(hadSession ? 'SESSION_EXPIRED' : null);
+        } else {
+          clear(error instanceof ApiError && error.message === 'IDENTITY_INACTIVE' ? 'IDENTITY_INACTIVE' : 'SESSION_RESTORE_FAILED');
+        }
       }
     }
   }
@@ -180,12 +184,13 @@ export function WorkAuthProvider({ children }: { children: React.ReactNode }) {
   async function logout() {
     const current = latest.current;
     if (!current) return;
-    invalidate();
+    const revision = invalidate();
     broadcast.current?.postMessage('pending');
     try {
       await request('/api/auth/logout', current.snapshot, 'POST', { expectedVersion: current.snapshot.contextVersion });
-      clear();
+      if (generation.current === revision) clear();
     } catch {
+      if (generation.current !== revision) return;
       await revalidate(true);
       if (latest.current) {
         setChoosing(true);

@@ -34,7 +34,9 @@ export async function apiFetch(path: string, options: RequestInit & { token?: st
   if (scope && [401, 403, 409].includes(response.status)) {
     const data = await response.clone().json().catch(() => ({}));
     if (getWorkspace(scope.handle) !== scope) throw new ApiError(409, 'STALE_CONTEXT');
-    if (response.status === 401 || ['STALE_CONTEXT', 'CONTEXT_NOT_AVAILABLE'].includes(data.error)) {
+    // A bound scope can deny a specific operation without revoking the workspace.
+    const rejectedBeforeBinding = data.error === 'CONTEXT_NOT_AVAILABLE' && !response.headers.has('X-Work-Scope');
+    if (response.status === 401 || data.error === 'STALE_CONTEXT' || rejectedBeforeBinding) {
       if (getWorkspace(scope.handle) === scope) scope.invalidated();
       throw new ApiError(409, 'STALE_CONTEXT');
     }
@@ -63,6 +65,9 @@ export async function apiRequest<T>(
 
   if (response.status === 401) options.onUnauthorized?.();
   const data = await response.json().catch(() => ({}));
+  if (options.token?.startsWith('workspace:') && !getWorkspace(options.token)) {
+    throw new ApiError(409, 'STALE_CONTEXT');
+  }
   if (!response.ok) {
     throw new ApiError(response.status, typeof data?.error === 'string' ? data.error : `Request failed (${response.status})`);
   }

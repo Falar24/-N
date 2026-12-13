@@ -118,4 +118,6 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Lokalno povezati prijavu, aktivaciju računa i odabir konteksta u podfazi 0B.6.1.
 - [x] Lokalno povezati promjenu i obnovu radnog konteksta te sinkronizaciju kartica u 0B.6.2.
 - [x] Lokalno povezati školsko i sistemsko administracijsko sučelje u 0B.6.3.
-- [ ] Potvrditi stvarni Supabase Auth, dostavu e-pošte i oporavak na odobrenom okruženju prije produkcijske aktivacije. Zasebno odobriti 0B.6. [Tehnički pregled spremnosti](docs/multi-school-multi-role-design.md#0b48--konsolidacija-i-spremnost-za-0b5)
+- [x] Lokalno konsolidirati fazu 0B.6, provjeriti izolaciju i administratorske tokove te izvršiti cjelovite provjere.
+- [ ] Zasebno odobriti 0B.7.
+- [ ] Potvrditi stvarni Supabase Auth, dostavu e-pošte i oporavak na odobrenom okruženju prije produkcijske aktivacije. [Tehnički pregled spremnosti](docs/multi-school-multi-role-design.md#0b48--konsolidacija-i-spremnost-za-0b5)

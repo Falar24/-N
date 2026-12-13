@@ -54,7 +54,8 @@ function AuthenticatedWorkspace() {
 
 function Workspace({ role }: { role: UserRole }) {
   const { language, work } = useAuth();
-  const system = work?.snapshot?.context?.kind === 'system';
+  const contextKind = work?.snapshot?.context?.kind;
+  const system = contextKind === 'system';
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
@@ -69,7 +70,9 @@ function Workspace({ role }: { role: UserRole }) {
   const resolvedSection: NavSection =
     system
       ? (activeSection === 'school' || activeSection === 'users' ? activeSection : 'dashboard')
-      : role === UserRole.PARENT
+      : contextKind === 'school_administration'
+        ? (activeSection === 'school' ? 'school' : 'dashboard')
+        : role === UserRole.PARENT
       ? activeSection === 'settings'
         ? 'settings'
         : 'dashboard'

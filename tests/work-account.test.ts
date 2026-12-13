@@ -90,3 +90,43 @@ test('changing context aborts old requests and rejects a late response from the 
   finish(Response.json({ school: 'previous school' }));
   await assert.rejects(request, { message: 'STALE_CONTEXT' });
 });
+
+test('denial inside a validated scope preserves the workspace and displays the operation error', async (t) => {
+  const previousWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    clearWorkspace();
+  });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'CONTEXT_NOT_AVAILABLE' }, {
+    status: 403, headers: { 'X-Work-Scope': 'validated' },
+  }));
+  const token = bindWorkspace(workHeaders('bearer', snapshot), () => assert.fail('an operation denial is not a revoked session'));
+  await assert.rejects(apiRequest('/api/players', { token }), { status: 403, message: 'CONTEXT_NOT_AVAILABLE' });
+});
+
+test('context changes during response decoding discard the old payload', async (t) => {
+  const previousWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    clearWorkspace();
+  });
+  let finish: (data: object) => void = () => undefined;
+  let decoding: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => { decoding = resolve; });
+  t.mock.method(globalThis, 'fetch', async () => {
+    const response = Response.json({});
+    response.json = () => {
+      decoding();
+      return new Promise<object>((resolve) => { finish = resolve; });
+    };
+    return response;
+  });
+  const token = bindWorkspace(workHeaders('old', snapshot), () => undefined);
+  const old = apiRequest('/api/players', { token });
+  await started;
+  clearWorkspace();
+  finish({ school: 'previous school' });
+  await assert.rejects(old, { message: 'STALE_CONTEXT' });
+});

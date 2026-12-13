@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-13 — Konsolidacija korisničkog sučelja 0B.6.4
+
+- Ispravljeno je uređivanje kategorija u novom kontekstu. Trenerska zaduženja i dalje se mijenjaju kroz članstva.
+- Odbijene radnje prikazuju pogrešku unutar važećeg konteksta. Zastarjeli se odgovori odbacuju i tijekom dekodiranja, a pogreške obnove sesije imaju lokalizirane poruke.
+
 ## 2026-12-13 — Konsolidacija administracije 0B.5.4
 
 - Migracija `0026_administration_consolidation.sql` sinkronizira prihvat pozivnice s deaktivacijom i promjenama vjerodajnica. Samoopoziv administratorske uloge traži ponovnu autentikaciju i drugog efektivnog administratora.
