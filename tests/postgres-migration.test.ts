@@ -142,6 +142,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0021_parent_business_scope.sql',
     '0022_business_authorization_consolidation.sql',
     '0023_school_membership_administration.sql',
+    '0024_school_invitation_lifecycle.sql',
   ]);
 
   const secondRun = await runMigrations(pool);

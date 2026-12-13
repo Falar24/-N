@@ -6,6 +6,7 @@ export interface VerifiedSupabaseToken {
   authUserId: string;
   email: string | null;
   tokenJti: string;
+  emailConfirmed?: boolean;
   workSession?: { id: string; passwordAuthenticatedAt: number; expiresAt: number };
 }
 
@@ -47,6 +48,7 @@ export interface SupabaseAuthProvider {
   createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }>;
   updateAuthUser(authUserId: string, params: UpdateSupabaseUserParams): Promise<void>;
   deleteAuthUser(authUserId: string): Promise<void>;
+  sendAccountInvitation?(email: string): Promise<'manual' | 'sent' | 'unavailable'>;
 }
 
 function extractJwtRevocationId(token: string): string {
@@ -102,6 +104,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   private readonly url: string;
   private readonly anonKey: string;
   private readonly serviceRoleKey: string;
+  private readonly invitationRedirect: string;
   private verifierClient: SupabaseClient | null = null;
   private adminClient: SupabaseClient | null = null;
 
@@ -109,6 +112,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     this.url = env.SUPABASE_URL?.trim() ?? '';
     this.anonKey = env.SUPABASE_ANON_KEY?.trim() ?? '';
     this.serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
+    this.invitationRedirect = env.SUPABASE_INVITATION_REDIRECT_URL?.trim() ?? '';
   }
 
   public isEnabled(): boolean {
@@ -160,6 +164,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
         authUserId: data.user.id,
         email: data.user.email ? data.user.email.trim().toLowerCase() : null,
         tokenJti: extractJwtRevocationId(token),
+        emailConfirmed: Boolean(data.user.email_confirmed_at),
         workSession: verifiedWorkSession(token, data.user.id),
       };
     } catch {
@@ -194,6 +199,13 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
       authUserId: data.user.id,
       email: data.user.email ? data.user.email.trim().toLowerCase() : null,
     };
+  }
+
+  public async sendAccountInvitation(email: string): Promise<'manual' | 'sent' | 'unavailable'> {
+    if (!this.invitationRedirect) return 'manual';
+    if (!this.canProvisionUsers() || new URL(this.invitationRedirect).protocol !== 'https:') return 'unavailable';
+    const { error } = await this.getAdminClient().auth.admin.inviteUserByEmail(email, { redirectTo: this.invitationRedirect });
+    return error ? 'unavailable' : 'sent';
   }
 
   public async createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }> {

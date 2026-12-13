@@ -2,6 +2,10 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-13 — Lokalne pozivnice 0B.5.2
+
+- Migracija `0024_school_invitation_lifecycle.sql` dodaje sedmodnevne pozivnice, zamjenu, opoziv, prihvat prema potvrđenom Auth identitetu, odbijanje i audit. Stvarna Auth dostava ostaje produkcijski preduvjet.
+
 ## 2026-12-12 — Lokalno upravljanje članstvima 0B.5.1
 
 - `GET /users` i ograničeni `PATCH /users/:id` koriste aktivni školski administrativni kontekst. Migracija `0023_school_membership_administration.sql` dodaje atomske operacije uloga, zaduženja i roditeljskih poveznica te audit promjena.

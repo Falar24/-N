@@ -257,7 +257,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -1290,9 +1290,9 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
       if (enabled) for (const path of paths) mounted.add(method.toUpperCase() + ' ' + path);
     }
   }
-  const configured = documented('## Potpuno prilagođene poslovne rute (81)');
+  const configured = documented('## Potpuno prilagođene poslovne rute (87)');
   const blocked = documented('## Blokirano (2)');
-  assert.equal(configured.size, 81);
+  assert.equal(configured.size, 87);
   assert.deepEqual(mounted, configured);
   assert.equal(blocked.size, 2);
   for (const route of blocked) {

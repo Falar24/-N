@@ -1,3 +1,4 @@
+import { InvitationIssued, registerInvitationRoutes } from './business-invitations.ts';
 import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
 import { registerMembershipRoutes } from './business-memberships.ts';
 import { parentContext, registerParentRoutes } from './business-parent.ts';
@@ -69,7 +70,9 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                SELECT 'public', name FROM facts UNION ALL VALUES
                ('public','global_user_roles'),('public','school_memberships'),('public','school_membership_roles'),
                ('public','school_coach_assignments'),('public','school_parent_links'),('public','membership_audit_events'),
-               ('public','work_sessions'),('public','user_auth_security'),
+               ('public','work_sessions'),('public','user_auth_security'),('public','school_invitations'),
+               ('public','school_invitation_roles'),('public','school_invitation_coach_assignments'),('public','school_invitation_parent_links'),
+               ('academy_business_private','invitation_resolution_limits'),('academy_business_private','invitation_resolution_audit'),
                ('academy_business_private','request_scope'),('academy_business_private','administration_events'),
                ('academy_business_private','administrator_invariants'),('academy_business_private','membership_step_up_receipts')
              )
@@ -141,6 +144,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         }
       });
       if ('error' in response) throw response.error;
+      if (response.result instanceof InvitationIssued) return response.result.send(res, auth);
       if (response.result instanceof ReportingResponse) return response.result.send(res);
       if (response.result instanceof EventResponse) return res.status(response.result.status).json(response.result.body);
       return res.status(req.method === 'POST' && ['season_create', 'category_create', 'player_create', 'training_create', 'scoring_rule',
@@ -151,15 +155,18 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       if (error instanceof WorkSessionError) return res.status(error.status).json({ error: error.code });
       if (error && typeof error === 'object' && 'code' in error) {
         if (error.code === '23514') return res.status(409).json({
-          error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR', 'SCHOOL_MEMBERSHIP_INACTIVE',
+          error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR', 'SCHOOL_MEMBERSHIP_INACTIVE', 'INVITATION_CLOSED',
             'ACTIVATION_REQUIRES_ADMIN_GUARD', 'TRAINING_HAS_PROTECTED_RECORDS', 'ROSTER_HAS_PLAYER_RECORDS', 'CANCELLED_TRAINING'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
         });
         if (error.code === 'P0002' && error instanceof Error &&
-          ['SCHOOL_MEMBER_NOT_FOUND', 'CATEGORY_NOT_FOUND', 'PLAYER_NOT_FOUND'].includes(error.message)) {
+          ['INVITATION_NOT_FOUND', 'SCHOOL_MEMBER_NOT_FOUND', 'CATEGORY_NOT_FOUND', 'PLAYER_NOT_FOUND'].includes(error.message)) {
           return res.status(404).json({ error: error.message });
         }
         if (error.code === '22023' && error instanceof Error && error.message === 'INVALID_MEMBERSHIP_CHANGE') {
           return res.status(400).json({ error: error.message });
+        }
+        if (error.code === 'P0001' && error instanceof Error && error.message === 'INVITATION_RATE_LIMIT') {
+          return res.status(429).json({ error: error.message });
         }
         if (error.code === '23505') return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
         if (error.code === '23503') return res.status(409).json({ error: 'INVALID_RESOURCE_LINK' });
@@ -238,6 +245,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
   registerMembershipRoutes(router, endpoint);
+  registerInvitationRoutes(router, endpoint, pool, auth);
   registerMatchBusinessRoutes(router, endpoint);
   registerReportingBusinessRoutes(router, endpoint);
   registerParentRoutes(router, endpoint);

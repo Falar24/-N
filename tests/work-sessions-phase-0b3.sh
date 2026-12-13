@@ -27,4 +27,4 @@ done
 port=$(docker port "$container" 5432/tcp)
 env -u DATABASE_URL -u TEST_DATABASE_URL -u VERCEL NODE_ENV=test \
   LOCAL_WORK_SESSION_TEST_URL="postgresql://postgres@$port/postgres" \
-  ./node_modules/.bin/tsx --test tests/work-sessions-phase-0b3.integration.ts
+  ./node_modules/.bin/tsx --test "${LOCAL_INTEGRATION_TEST:-tests/work-sessions-phase-0b3.integration.ts}"

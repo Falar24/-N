@@ -4,7 +4,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (81)
+## Potpuno prilagođene poslovne rute (87)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -94,6 +94,21 @@ Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim r
 
 - `GET /users`
 - `PATCH /users/:id`
+
+- `GET /invitations`
+- `POST /invitations`
+- `POST /invitations/:id/resend`
+- `POST /invitations/:id/revoke`
+- `POST /invitations/accept`
+- `POST /invitations/decline`
+
+### Pozivnice 0B.5.2
+
+Administrator izdaje poziv za aktivnu školu s poljima `email`, `roles`, opcionalnim `coaching_assignments` i `parent_links`. Poziv za ulogu školskog administratora traži isti jednokratni dokaz ponovne autentikacije kao promjene članstava. Izdavanje i ponovno izdavanje vraćaju jednokratni aplikacijski kod. Pregled ga ne vraća, a baza pohranjuje samo njegov sažetak. Ponovno izdavanje poništava prethodni važeći kod i pokreće novi rok od sedam dana.
+
+Primatelj se prijavljuje postojećim Supabase računom. Novi primatelj kroz Supabase poziv potvrđuje adresu, postavlja vlastitu lozinku kroz Supabase Auth i prijavljuje se lozinkom. Zatim poziva `accept` ili `decline` s potvrđenim Bearer tokenom, zaglavljem `X-Work-Session-Protocol: 1` i poljem `token`. Pri prvom prihvaćanju šalje i `first_name` te `last_name`. Valjano prihvaćanje atomski aktivira školsko članstvo i predložene ovlasti.
+
+Opcionalna Supabase Auth dostava za aktivaciju računa zahtijeva odobrenu HTTPS putanju `SUPABASE_INVITATION_REDIRECT_URL` i postojeću serversku Auth konfiguraciju. Pozivni kod se dostavlja odvojeno sigurnim ručnim kanalom, uključujući postojeće račune. Stvarna dostava, povratna Auth putanja i postavljanje lozinke preduvjeti su produkcijske aktivacije.
 
 ### Ugovor upravljanja članstvima 0B.5.1
 
