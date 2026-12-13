@@ -116,4 +116,5 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [x] Lokalno izvesti 0B.4.8 za završnu konsolidaciju poslovne autorizacije.
 - [x] Lokalno konsolidirati 0B.5.4 i potvrditi inventar, izolaciju i konkurentne administrativne operacije.
 - [x] Lokalno povezati prijavu, aktivaciju računa i odabir konteksta u podfazi 0B.6.1.
+- [x] Lokalno povezati promjenu i obnovu radnog konteksta te sinkronizaciju kartica u 0B.6.2.
 - [ ] Potvrditi stvarni Supabase Auth, dostavu e-pošte i oporavak na odobrenom okruženju prije produkcijske aktivacije. Zasebno odobriti 0B.6. [Tehnički pregled spremnosti](docs/multi-school-multi-role-design.md#0b48--konsolidacija-i-spremnost-za-0b5)

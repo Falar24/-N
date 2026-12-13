@@ -22,6 +22,7 @@ function message(code: string | null, hr: boolean) {
     INVALID_CREDENTIALS: ['Provjerite e-mail, potvrdu adrese i lozinku.', 'Check your email address, confirmation and password.'],
     IDENTITY_NOT_LINKED: ['Za povezivanje računa otvorite pozivnicu.', 'Open your invitation to link this account.'],
     PASSWORD_CHANGED: ['Lozinka je promijenjena. Prijavite se novom lozinkom.', 'Password changed. Sign in with your new password.'],
+    LOGOUT_FAILED: ['Odjava nije potvrđena. Pokušajte ponovno.', 'Sign-out was not confirmed. Try again.'],
     SESSION_EXPIRED: ['Sesija je istekla. Prijavite se ponovno.', 'Your session expired. Sign in again.'],
     CONTEXT_NOT_AVAILABLE: ['Radni kontekst više nije dostupan. Provjerite dostupne uloge.', 'This workspace is no longer available. Check your available roles.'],
     STALE_CONTEXT: ['Radni kontekst se promijenio. Odaberite ga ponovno.', 'Your workspace changed. Select it again.'],
@@ -47,7 +48,7 @@ function read(form: FormData, key: string) {
 }
 
 export function WorkAccountView({ children }: { children: React.ReactNode }) {
-  const { work, t, user, token, language, setLanguage, login, logout } = useAuth();
+  const { work, t, user, token, initializing, language, setLanguage, login, logout } = useAuth();
   const hr = language === 'hr';
   const l = (croatian: string, english: string) => hr ? croatian : english;
   const [invitationOpen, setInvitationOpen] = useState(false);
@@ -79,7 +80,7 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
     return () => { active = false; };
   }, [invitationOpen]);
 
-  if (!work) return children;
+  if (!work || initializing) return children;
   const { snapshot, choosing } = work;
   const passwordRequired = Boolean(snapshot?.mustChangePassword);
   if (user && token && !choosing && !invitationOpen && !passwordRequired) return children;

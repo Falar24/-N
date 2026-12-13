@@ -8,6 +8,7 @@ export interface WorkSnapshot {
   user: Pick<PublicUser, 'id' | 'email' | 'first_name' | 'last_name'>;
   sessionId: string;
   contextVersion: string;
+  expiresAt?: number;
   context: WorkContext | null;
   mustChangePassword: boolean;
   contexts: {
@@ -31,14 +32,24 @@ export function workHeaders(token: string | null, snapshot?: Pick<WorkSnapshot, 
   };
 }
 
+export function browserWorkHeaders(snapshot?: Pick<WorkSnapshot, 'sessionId' | 'contextVersion'>, scope?: string | null) {
+  return {
+    ...workHeaders(null, snapshot),
+    'X-Work-Session-Transport': 'cookie',
+    ...(scope ? { 'X-Work-Scope': scope } : {}),
+  };
+}
+
 // A mounted workspace can only send requests for its own server context.
-let workspace: { handle: string; headers: Record<string, string>; invalidated: () => void } | undefined;
+let workspace: { handle: string; headers: Record<string, string>; invalidated: () => void; controller: AbortController } | undefined;
 export function bindWorkspace(headers: Record<string, string>, invalidated: () => void) {
+  clearWorkspace();
   const handle = 'workspace:' + crypto.randomUUID();
-  workspace = { handle, headers, invalidated };
+  workspace = { handle, headers, invalidated, controller: new AbortController() };
   return handle;
 }
 export function clearWorkspace() {
+  workspace?.controller.abort();
   workspace = undefined;
 }
 export function getWorkspace(handle: string) {

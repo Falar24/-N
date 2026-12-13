@@ -164,6 +164,37 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     assert.equal(response.body.error, code);
   };
 
+  // The browser receives a short HttpOnly cookie and can restore from a fresh page
+  // with no stored identifiers. The bearer-only protocol remains available.
+  const browserHeaders = { 'X-Work-Session-Protocol': '1', 'X-Work-Session-Transport': 'cookie' };
+  const cookieLogin = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { ...browserHeaders, 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ email: email('single'), password: testPassword }),
+  });
+  assert.equal(cookieLogin.status, 200);
+  const cookieValue = cookieLogin.headers.get('set-cookie')!;
+  assert.match(cookieValue, /HttpOnly/i);
+  assert.match(cookieValue, /SameSite=Strict/i);
+  assert.match(cookieValue, /Max-Age=\d+/i);
+  const loginSnapshot = await cookieLogin.json();
+  assert.equal(loginSnapshot.token, undefined);
+  assert.equal(loginSnapshot.refreshToken, undefined);
+  const cookie = cookieValue.split(';')[0];
+  const browserMe = async (headers: Record<string, string> = {}) => {
+    const response = await fetch(base + '/api/auth/me', { headers: { ...browserHeaders, Cookie: cookie, ...headers } });
+    return { status: response.status, body: await response.json() };
+  };
+  assert.equal((await browserMe()).body.sessionId, loginSnapshot.sessionId);
+  error(await browserMe({ Origin: 'https://other.invalid' }), 403, 'BROWSER_SESSION_FORBIDDEN');
+  error(await browserMe({ 'X-Work-Session-Id': randomUUID() }), 409, 'STALE_CONTEXT');
+  const cookieLogout = await fetch(base + '/api/auth/logout', {
+    method: 'POST', headers: { ...browserHeaders, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedVersion: loginSnapshot.contextVersion }),
+  });
+  assert.equal(cookieLogout.status, 200);
+  assert.match(cookieLogout.headers.get('set-cookie') ?? '', /Expires=Thu, 01 Jan 1970/i);
+  error(await browserMe(), 401, 'SESSION_INVALID');
+
   const legacyLogin = await login('single', legacy);
   assert.equal(legacyLogin.status, 200);
   assert.ok(legacyLogin.body.school);
@@ -257,7 +288,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql', '0025_system_administration.sql', '0026_administration_consolidation.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql', '0025_system_administration.sql', '0026_administration_consolidation.sql', '0027_work_scope_revision.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -534,6 +565,26 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     `INSERT INTO public.school_coach_assignments (school_id,category_id,user_id,assignment_role)
      VALUES($1,$2,$3,'HEAD_COACH')`, [schoolA, categoryId, userId('global')],
   );
+  const cookieRuntimeLogin = await fetch(business + '/api/auth/login', {
+    method: 'POST', headers: { ...browserHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: email('global'), password: testPassword }),
+  });
+  const cookieRuntime = cookieRuntimeLogin.headers.get('set-cookie')!.split(';')[0];
+  const browserBusiness = { ...browserHeaders, Cookie: cookieRuntime, 'Content-Type': 'application/json' };
+  const before = await cookieRuntimeLogin.json();
+  const coachSelection = await fetch(business + '/api/me/context', {
+    method: 'PUT', headers: browserBusiness, body: JSON.stringify({
+      expectedVersion: before.contextVersion, kind: 'school', schoolId: schoolA, role: 'HEAD_COACH',
+    }),
+  });
+  assert.equal(coachSelection.status, 200);
+  const browserChosen = await coachSelection.json();
+  const coachBrowserHeaders = { ...browserBusiness, 'X-Work-Session-Id': browserChosen.sessionId, 'X-Context-Version': browserChosen.contextVersion };
+  const bootstrap = await fetch(business + '/api/schools/current', { headers: coachBrowserHeaders });
+  assert.equal(bootstrap.status, 200);
+  const scopeRevision = bootstrap.headers.get('X-Work-Scope');
+  assert.match(scopeRevision ?? '', /^[a-f0-9]{64}$/);
+
   const moved = await coachApi('/players/' + playerId + '/change-category', 'POST', {
     new_category_id: categoryId, effective_date: '2026-10-01',
   });
@@ -543,6 +594,14 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
     [item.category_id, item.valid_to]), [[categoryHead, '2026-10-01'], [categoryId, null]]);
   await pool.query("DELETE FROM public.school_coach_assignments WHERE user_id=$1 AND category_id=$2 AND assignment_role='HEAD_COACH'",
     [userId('global'), categoryHead]);
+  const oldScope = await fetch(business + '/api/categories', {
+    headers: { ...coachBrowserHeaders, 'X-Work-Scope': scopeRevision! },
+  });
+  assert.equal(oldScope.status, 409);
+  assert.equal((await oldScope.json()).error, 'STALE_CONTEXT');
+  const renewed = await fetch(business + '/api/schools/current', { headers: coachBrowserHeaders });
+  assert.equal(renewed.status, 200);
+  assert.notEqual(renewed.headers.get('X-Work-Scope'), scopeRevision);
   assert.deepEqual((await coachApi('/players/' + playerId)).body.player.history.map((item: { category_id: string }) =>
     item.category_id), [categoryId]);
   assert.equal((await coachApi('/players/' + playerId + '/scoring')).status, 200);

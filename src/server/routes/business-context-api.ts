@@ -1,3 +1,4 @@
+import { browserWorkTransport } from '../security/work-session-cookie.ts';
 import { AccountCreated, AccountDeactivated, PasswordReset, registerSystemAdministration } from './business-system-administration.ts';
 import { InvitationIssued, registerInvitationRoutes } from './business-invitations.ts';
 import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
@@ -124,6 +125,18 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         const requested = req.query.schoolId;
         if (!scope || (!scope.school_id && !allowGlobal) || (requested !== undefined && requested !== scope.school_id)) {
           throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+        }
+        if (browserWorkTransport(req)) {
+          const { rows: [bound] } = await db.query<{ revision: string | null }>(
+            'SELECT public.academy_work_scope_revision() AS revision',
+          );
+          const expected = req.get('X-Work-Scope');
+          const bootstrap = req.method === 'GET' && req.path === '/schools/current';
+          if (!bound?.revision || (scope.school_id && !bootstrap && expected !== bound.revision) ||
+              (expected && expected !== bound.revision)) {
+            throw new WorkSessionError(409, 'STALE_CONTEXT');
+          }
+          res.set('X-Work-Scope', bound.revision);
         }
         if (write) await db.query('SAVEPOINT business_mutation');
         const target = typeof req.params.id === 'string' && uuidPattern.test(req.params.id) ? req.params.id : null;

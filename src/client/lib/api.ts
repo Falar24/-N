@@ -20,10 +20,20 @@ export async function apiFetch(path: string, options: RequestInit & { token?: st
   } else if (token) {
     headers.set('Authorization', 'Bearer ' + token);
   }
-  const response = await fetch(path, { ...init, headers });
+  let response: Response;
+  try {
+    const signal = scope ? (init.signal ? AbortSignal.any([init.signal, scope.controller.signal]) : scope.controller.signal) : init.signal;
+    response = await fetch(path, { ...init, headers, signal,
+      ...(scope || headers.has('X-Work-Session-Transport') ? { cache: 'no-store', credentials: 'same-origin' } : {}),
+    });
+  } catch (error) {
+    if (scope && getWorkspace(scope.handle) !== scope) throw new ApiError(409, 'STALE_CONTEXT');
+    throw error;
+  }
   if (scope && getWorkspace(scope.handle) !== scope) throw new ApiError(409, 'STALE_CONTEXT');
   if (scope && [401, 403, 409].includes(response.status)) {
     const data = await response.clone().json().catch(() => ({}));
+    if (getWorkspace(scope.handle) !== scope) throw new ApiError(409, 'STALE_CONTEXT');
     if (response.status === 401 || ['STALE_CONTEXT', 'CONTEXT_NOT_AVAILABLE'].includes(data.error)) {
       if (getWorkspace(scope.handle) === scope) scope.invalidated();
       throw new ApiError(409, 'STALE_CONTEXT');

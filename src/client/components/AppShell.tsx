@@ -93,6 +93,9 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
       {language === 'hr' ? 'Radni kontekst i pozivnice' : 'Workspace and invitations'}
     </button>
   );
+  const workTitle = work?.snapshot?.context?.kind === 'system'
+    ? (language === 'hr' ? 'Sistemski kontekst' : 'System workspace')
+    : work && school?.name;
   const activeTitle = primaryNav.find((item) => item.id === activeSection)?.label ?? t.nav.dashboard;
 
   const handleNavClick = (section: NavSection) => {
@@ -128,7 +131,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         )}
         <div className="min-w-0">
           <p className="font-display font-bold text-sm text-white truncate">
-            {isSuperadmin ? t.appName : school?.name ?? t.appName}
+            {workTitle ?? (isSuperadmin ? t.appName : school?.name ?? t.appName)}
           </p>
           <p className="text-xs text-slate-300 truncate">{t.roles[user.role]}</p>
         </div>
@@ -220,7 +223,12 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{activeTitle}</h1>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{activeTitle}</h1>
+              {workTitle && <p className="truncate text-xs text-slate-600" title={workTitle + ' · ' + t.roles[user.role]}>
+                {workTitle} · {t.roles[user.role]}
+              </p>}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">

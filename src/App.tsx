@@ -33,8 +33,8 @@ function AuthenticatedWorkspace() {
   const { initializing, token, user, language, work } = useAuth();
   if (initializing) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm font-medium text-slate-600">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-900 flex items-center justify-center p-6">
+        <div role="status" className="text-sm font-medium text-slate-600 dark:text-slate-200">
           {language === 'hr' ? 'Provjera korisničke sesije...' : 'Verifying session...'}
         </div>
       </div>
@@ -46,7 +46,7 @@ function AuthenticatedWorkspace() {
   }
 
   const assignments = user.assigned_categories?.map((item) => item.category_id).sort().join(',') ?? '';
-  return <Workspace key={[user.id, user.school_id, user.role, assignments, work?.snapshot?.contextVersion].join(':')} role={user.role} />;
+  return <Workspace key={[user.id, user.school_id, user.role, assignments, work ? token : null, work?.snapshot?.contextVersion].join(':')} role={user.role} />;
 }
 
 function Workspace({ role }: { role: UserRole }) {

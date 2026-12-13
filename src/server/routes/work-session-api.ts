@@ -1,5 +1,6 @@
 import rateLimit from 'express-rate-limit';
 import { Router, type Request, type Response } from 'express';
+import { acceptsBrowserWorkSession, browserWorkTransport, clearWorkCookie, readWorkCookie, setWorkCookie } from '../security/work-session-cookie.ts';
 import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 import {
   administrationReasons, schoolRoles, uuidPattern, WorkSessionError, WorkSessions,
@@ -30,6 +31,20 @@ function readSelection(body: Record<string, unknown> | undefined): ContextSelect
 
 export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider, businessRouter?: Router) {
   const router = Router();
+  router.use((req, res, next) => {
+    if (!browserWorkTransport(req)) return next();
+    if (!acceptsBrowserWorkSession(req) || req.get('Authorization')) {
+      return res.status(403).json({ error: 'BROWSER_SESSION_FORBIDDEN' });
+    }
+    const cookie = readWorkCookie(req);
+    if (!cookie) return next();
+    const requested = req.get('X-Work-Session-Id');
+    if (requested && requested !== cookie.sessionId) {
+      return res.status(409).json({ error: 'STALE_CONTEXT' });
+    }
+    req.headers.authorization = 'Bearer ' + cookie.token;
+    return next();
+  });
   const endpoint = (action: WorkSessionAction) => async (req: Request, res: Response) => {
     let handedToService = false;
     let verifiedAuthUserId: string | undefined;
@@ -49,6 +64,11 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
         }
         handedToService = true;
         const result = await sessions.operate(verified, { action });
+        if (browserWorkTransport(req) && 'sessionId' in result && verified.workSession) {
+          const expiresAt = Math.min(verified.workSession.expiresAt, Math.floor(Date.now() / 1000) + 3600);
+          setWorkCookie(req, res, result.sessionId, signIn.accessToken, expiresAt);
+          return res.json({ ...result, expiresAt });
+        }
         return res.json({ ...result, token: signIn.accessToken, refreshToken: signIn.refreshToken });
       }
 
@@ -58,7 +78,9 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
       verifiedAuthUserId = verified.authUserId;
 
       if (action === 'change_initial_password') {
-        return res.json(await sessions.changeInitialPassword(verified, req.body?.currentPassword, req.body?.newPassword, auth));
+        const result = await sessions.changeInitialPassword(verified, req.body?.currentPassword, req.body?.newPassword, auth);
+        if (browserWorkTransport(req)) clearWorkCookie(req, res);
+        return res.json(result);
       }
 
       if (action === 'select_context') {
@@ -69,10 +91,16 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
       if (action === 'logout') {
         const expectedVersion = contextVersion(req.body?.expectedVersion);
         handedToService = true;
-        return res.json(await sessions.operate(verified, { action, expectedVersion }));
+        const result = await sessions.operate(verified, { action, expectedVersion });
+        if (browserWorkTransport(req)) clearWorkCookie(req, res);
+        return res.json(result);
       }
       handedToService = true;
-      return res.json(await sessions.operate(verified, { action }));
+      const result = await sessions.operate(verified, { action });
+      if (browserWorkTransport(req) && verified.workSession) {
+        return res.json({ ...result, expiresAt: verified.workSession.expiresAt });
+      }
+      return res.json(result);
     } catch (error) {
       if (error instanceof WorkSessionError) {
         if (!handedToService) {

@@ -55,3 +55,38 @@ test('work requests bind protocol headers and invalidate only their own context'
   assert.equal(fetchMock.mock.callCount(), 1);
   assert.equal(invalidated, 1);
 });
+
+test('browser revalidation needs no credentials accessible to JavaScript', async (t) => {
+  const { browserWorkHeaders } = await import('../src/client/lib/work-session.ts');
+  const headers = browserWorkHeaders();
+  assert.equal('Authorization' in headers, false);
+  assert.equal('X-Work-Session-Id' in headers, false);
+  assert.equal(headers['X-Work-Session-Transport'], 'cookie');
+  t.mock.method(globalThis, 'fetch', async (_path: string, init?: RequestInit) => {
+    assert.equal(init?.credentials, 'same-origin');
+    assert.equal(init?.cache, 'no-store');
+    return Response.json(snapshot);
+  });
+  assert.equal((await apiRequest<WorkSnapshot>('/api/auth/me', { headers })).sessionId, snapshot.sessionId);
+});
+
+test('changing context aborts old requests and rejects a late response from the old workspace', async (t) => {
+  const previousWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    clearWorkspace();
+  });
+  let finish: (value: Response) => void = () => undefined;
+  let signal: AbortSignal | undefined;
+  t.mock.method(globalThis, 'fetch', (_path: string, init?: RequestInit) => {
+    signal = init?.signal ?? undefined;
+    return new Promise<Response>((resolve) => { finish = resolve; });
+  });
+  const first = bindWorkspace(workHeaders('old', snapshot), () => assert.fail('superseded context must stay discarded'));
+  const request = apiRequest('/api/report', { token: first });
+  bindWorkspace(workHeaders('new', { ...snapshot, contextVersion: '8' }), () => undefined);
+  assert.equal(signal?.aborted, true);
+  finish(Response.json({ school: 'previous school' }));
+  await assert.rejects(request, { message: 'STALE_CONTEXT' });
+});
