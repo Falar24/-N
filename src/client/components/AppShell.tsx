@@ -44,7 +44,7 @@ interface AppShellProps {
 }
 
 export function AppShell({ activeSection, onSelectSection, children }: AppShellProps) {
-  const { user, school, language, setLanguage, logout, t } = useAuth();
+  const { user, school, language, setLanguage, logout, t, work } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   if (!user) return null;
@@ -83,6 +83,16 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
+  if (work?.snapshot?.context?.kind === 'system') primaryNav.splice(1);
+  const contextButton = (sidebar: boolean) => work && (
+    <button type="button" className={sidebar
+      ? 'w-full min-h-11 rounded-lg bg-white/10 px-3 text-sm text-white hover:bg-white/15'
+      : 'min-h-11 rounded-lg border border-slate-300 px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'}
+      onClick={work.open}
+    >
+      {language === 'hr' ? 'Radni kontekst i pozivnice' : 'Workspace and invitations'}
+    </button>
+  );
   const activeTitle = primaryNav.find((item) => item.id === activeSection)?.label ?? t.nav.dashboard;
 
   const handleNavClick = (section: NavSection) => {
@@ -155,6 +165,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
           </p>
           <p className="text-xs text-slate-400 truncate">{user.email}</p>
         </div>
+        {work && <div className="mb-2">{contextButton(true)}</div>}
         <button
           type="button"
           onClick={logout}
@@ -222,6 +233,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
               <span>{language.toUpperCase()}</span>
             </button>
 
+            {contextButton(false)}
             <button
               type="button"
               onClick={logout}

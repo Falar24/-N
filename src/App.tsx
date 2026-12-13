@@ -9,6 +9,9 @@ import { AppShell, type NavSection } from './client/components/AppShell.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
 import { LoginView } from './client/components/LoginView.tsx';
 import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
+import { WorkAuthProvider } from './client/context/WorkAuthProvider.tsx';
+import { WorkAccountView } from './client/components/WorkAccountView.tsx';
+import { workSessionsEnabled } from './client/lib/supabase.ts';
 import { initialDashboardFilters, type DashboardNavigate, type NavigationContext } from './client/lib/dashboard-navigation.ts';
 import { UserRole } from './shared/types.ts';
 
@@ -27,7 +30,7 @@ const TrainingsView = lazy(() => import('./client/components/TrainingsView.tsx')
 const UsersView = lazy(() => import('./client/components/UsersView.tsx').then((module) => ({ default: module.UsersView })));
 
 function AuthenticatedWorkspace() {
-  const { initializing, token, user, language } = useAuth();
+  const { initializing, token, user, language, work } = useAuth();
   if (initializing) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -43,11 +46,11 @@ function AuthenticatedWorkspace() {
   }
 
   const assignments = user.assigned_categories?.map((item) => item.category_id).sort().join(',') ?? '';
-  return <Workspace key={[user.id, user.school_id, user.role, assignments].join(':')} role={user.role} />;
+  return <Workspace key={[user.id, user.school_id, user.role, assignments, work?.snapshot?.contextVersion].join(':')} role={user.role} />;
 }
 
 function Workspace({ role }: { role: UserRole }) {
-  const { language } = useAuth();
+  const { language, work } = useAuth();
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
@@ -60,7 +63,9 @@ function Workspace({ role }: { role: UserRole }) {
   const { section: activeSection, context, sequence } = navigation;
   // Route-level role guard in client SPA (paired with strict server-side enforcement)
   const resolvedSection: NavSection =
-    role === UserRole.PARENT
+    work?.snapshot?.context?.kind === 'system'
+      ? 'dashboard'
+      : role === UserRole.PARENT
       ? activeSection === 'settings'
         ? 'settings'
         : 'dashboard'
@@ -115,6 +120,9 @@ function Workspace({ role }: { role: UserRole }) {
 }
 
 export default function App() {
+  if (workSessionsEnabled) {
+    return <WorkAuthProvider><WorkAccountView><AuthenticatedWorkspace /></WorkAccountView></WorkAuthProvider>;
+  }
   return (
     <AuthProvider>
       <AuthenticatedWorkspace />

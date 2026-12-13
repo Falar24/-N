@@ -3,6 +3,7 @@ import { createPortal, flushSync } from 'react-dom';
 import type { GeneratedReport } from '../../shared/reports.ts';
 import type { ActiveReportPreview } from '../lib/report-preview.ts';
 import { reportOutputName, reportPageStyle } from '../lib/report-output.ts';
+import { apiFetch } from '../lib/api.ts';
 import { ReportDocumentView } from './ReportDocumentView.tsx';
 
 export function useReportOutput({ active, token, base, exportSection, clearSession, invalidate, setError, l }: {
@@ -35,8 +36,8 @@ export function useReportOutput({ active, token, base, exportSection, clearSessi
         await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
       }
       if (currentOutput.current !== active) return;
-      const response = await fetch(`${base}/${kind === 'print' ? 'validate-print' : `generated-${kind}`}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      const response = await apiFetch(`${base}/${kind === 'print' ? 'validate-print' : `generated-${kind}`}`, {
+        method: 'POST', token, headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ configuration: JSON.parse(active.query), revision: active.document.revision, section }),
       });
       if (currentOutput.current !== active) return;

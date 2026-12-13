@@ -261,3 +261,9 @@ Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Nov
 - `getAnalyticsOverview`
 - `getParentChildrenProfiles`
 - `getParentChildProfileByPlayerId`
+
+### Lokalno sučelje 0B.6.1
+
+Za lokalni rad zajedno uključiti `ENABLE_LOCAL_WORK_SESSIONS` i `VITE_ENABLE_LOCAL_WORK_SESSIONS` te koristiti lokalne PostgreSQL i Supabase usluge. Radna sesija u pregledniku ostaje u memoriji. Nakon ponovnog učitavanja stranice potrebna je prijava. Postojeći način prijave koristi se dok je nova zastavica sučelja isključena.
+
+Korisnik može unijeti kod pozivnice ili otvoriti adresu s parametrom `invitation`. Kod se uklanja iz adresne trake i čuva u memoriji obrasca. Novi korisnik najprije otvara Supabase pozivnicu za potvrdu e-maila, zatim u otvorenom obrascu postavlja lozinku i potvrđuje zaseban kod škole. Izravno kreirani račun potvrđuje e-mail i prijavljuje se početnom lozinkom prije obvezne promjene. Dostavu e-pošte, povratne adrese, potvrdu identiteta i oporavak sa stvarnim Supabase Authom treba potvrditi prije produkcijske aktivacije.

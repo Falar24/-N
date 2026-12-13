@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ApiError, apiRequest } from '../src/client/lib/api.ts';
+import { bindWorkspace, clearWorkspace, invitationFromUrl, onlySchoolContext, workHeaders, type WorkSnapshot } from '../src/client/lib/work-session.ts';
+
+const school = { schoolId: 'school', name: 'School A', role: 'HEAD_COACH' } as const;
+const snapshot: WorkSnapshot = {
+  user: { id: 'user', email: 'user@example.invalid', first_name: 'Test', last_name: 'User' },
+  sessionId: 'session', contextVersion: '7', context: null, mustChangePassword: false,
+  contexts: { schools: [school], system: false },
+};
+
+test('only one eligible school and role can be selected automatically', () => {
+  assert.deepEqual(onlySchoolContext(snapshot), { kind: 'school', schoolId: 'school', role: 'HEAD_COACH' });
+  assert.equal(onlySchoolContext({ ...snapshot, mustChangePassword: true }), undefined);
+  assert.equal(onlySchoolContext({ ...snapshot, contexts: { schools: [school], system: true } }), undefined);
+  assert.equal(onlySchoolContext({ ...snapshot, contexts: { schools: [], system: false } }), undefined);
+  assert.equal(onlySchoolContext({
+    ...snapshot, contexts: { schools: [school, { ...school, role: 'PARENT' }], system: false },
+  }), undefined);
+});
+
+test('invitation is removed from the URL without consuming other callback fields', () => {
+  const url = new URL('http://localhost/?code=callback&invitation=secret#type=invite');
+  assert.equal(invitationFromUrl(url), 'secret');
+  assert.equal(url.search, '?code=callback');
+  assert.equal(url.hash, '#type=invite');
+});
+
+test('work requests bind protocol headers and invalidate only their own context', async (t) => {
+  const previousWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'http://localhost' } } });
+  t.after(() => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow });
+    clearWorkspace();
+  });
+
+  let invalidated = 0;
+  let sent: Headers | undefined;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (_path: string, init?: RequestInit) => {
+    sent = new Headers(init?.headers);
+    return Response.json({ error: 'CONTEXT_NOT_AVAILABLE' }, { status: 403 });
+  });
+  const first = bindWorkspace(workHeaders('bearer', snapshot), () => { invalidated++; });
+  await assert.rejects(apiRequest('/api/players', { token: first }), { message: 'STALE_CONTEXT' });
+  assert.equal(invalidated, 1);
+  assert.equal(sent?.get('Authorization'), 'Bearer bearer');
+  assert.equal(sent?.get('X-Work-Session-Protocol'), '1');
+  assert.equal(sent?.get('X-Work-Session-Id'), 'session');
+  assert.equal(sent?.get('X-Context-Version'), '7');
+
+  const next = bindWorkspace(workHeaders('other-bearer', { ...snapshot, contextVersion: '8' }), () => { invalidated++; });
+  await assert.rejects(apiRequest('/api/players', { token: first }), ApiError);
+  await assert.rejects(apiRequest('https://outside.invalid/api/players', { token: next }), ApiError);
+  assert.equal(fetchMock.mock.callCount(), 1);
+  assert.equal(invalidated, 1);
+});

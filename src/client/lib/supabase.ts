@@ -3,6 +3,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
 
+export const workSessionsEnabled = import.meta.env.VITE_ENABLE_LOCAL_WORK_SESSIONS === 'true';
+
 export const isSupabaseAuthEnabled = Boolean(supabaseUrl && supabaseAnonKey);
 
 export const isDemoLoginEnabled =
@@ -12,8 +14,8 @@ export const isDemoLoginEnabled =
 export const supabaseClient: SupabaseClient | null = isSupabaseAuthEnabled
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        persistSession: true,
-        autoRefreshToken: true,
+        persistSession: !workSessionsEnabled,
+        autoRefreshToken: !workSessionsEnabled,
         detectSessionInUrl: true,
       },
     })
