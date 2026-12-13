@@ -378,6 +378,7 @@ export interface AcademyRepository {
   findUserById(userId: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
   findUserByAuthUserId(authUserId: string): Promise<User | null>;
+  requiresPasswordChange?(userId: string): Promise<boolean>;
   linkAuthUserId(userId: string, authUserId: string): Promise<void>;
   toPublicUser(user: User, includeAssignments?: boolean): Promise<PublicUser>;
   getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>>;

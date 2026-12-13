@@ -1,10 +1,10 @@
 # Inventar poslovne autorizacije 0B.4
 
-Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju pet zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
+Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime pool. Sve poslovne rute izvan prilagođenog skupa odbija novi router. Brojevi isključuju šest zasebnih ruta radne sesije. Provjera zdravlja nije poslovna ruta.
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (87)
+## Potpuno prilagođene poslovne rute (95)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -125,22 +125,39 @@ Opcionalna Supabase Auth dostava za aktivaciju računa zahtijeva odobrenu HTTPS 
 
 Za stvarnu dodjelu ili opoziv `SCHOOL_ADMIN` te deaktivaciju članstva s tom ulogom potrebno je zasebno se prijaviti lozinkom kroz postojeći `POST /auth/login`. Izvorni Bearer token i zaglavlja radnog konteksta ostaju na zahtjevu, a pristupni token nove prijave iste osobe šalje se kroz `X-Work-Session-Reauth`. Dokaz vrijedi pet minuta od prijave i troši se jednom pri potvrđenoj mutaciji. Osvježavanje tokena ili slanje istog Bearer tokena ne zadovoljava taj uvjet.
 
-Opoziv ostavlja neaktivni red uloge zbog povijesti i referenci sesija. Uklonjena zaduženja i roditeljske poveznice bilježe se u auditu i ne vraćaju se automatski pri novoj dodjeli. Operacije nad globalnim identitetom, lozinkom ili drugim školama odbijaju se. `POST /users` i `POST /schools` ostaju blokirani.
+Opoziv ostavlja neaktivni red uloge zbog povijesti i referenci sesija. Uklonjena zaduženja i roditeljske poveznice bilježe se u auditu i ne vraćaju se automatski pri novoj dodjeli. Operacije nad globalnim identitetom, lozinkom ili drugim školama odbijaju se.
 
 ## Djelomično prilagođene poslovne rute (0)
 
-## Radna sesija (5)
+## Sistemska administracija 0B.5.3
+
+- `POST /schools`
+- `POST /users`
+- `POST /system/users/:id/deactivate`
+- `POST /system/users/:id/reset-password`
+- `POST /system/users/:id/grant-global`
+- `POST /system/users/:id/revoke-global`
+- `POST /system/users/:id/grant-school-admin`
+- `POST /system/users/:id/revoke-school-admin`
+
+Rute zahtijevaju sistemski kontekst i novi jednokratni dokaz zasebne prijave. `POST /users` prima `email`, `first_name`, `last_name`, `password` i `enrollments` sa školom, ulogama i opcionalnim trenerskim zaduženjima i roditeljskim poveznicama. Postojeći identitet koristi pozivnicu za novu školu. Dodjela ili opoziv školskog administratora traži `school_id` i postojeće aktivno članstvo. Reset prima `password`.
+
+Za `POST /schools` pošalji `name`, `short_name` i `administrator` s podacima novog računa. Škola postaje dostupna nakon uspješne promjene početne lozinke prvog administratora. Korisnik stvarno potvrđuje e-mail i šalje `currentPassword` i `newPassword` na `POST /auth/change-initial-password`, zatim se ponovno prijavljuje. Provjera pristupa koristi radnu sesiju i stanje vjerodajnica u bazi.
+
+Auth račun nastaje blokiran. Nakon potvrđenog transakcijskog upisa pokušavaju se ukloniti blokada i zatražiti e-mail potvrde. Kod potvrđenog rollbacka briše se novokreirani Auth račun. Kod prekida ili nejasnog ishoda provjeri vezu potvrđenog aplikacijskog identiteta s Auth računom prije ručnog uklanjanja blokade ili čišćenja nepotvrđenog računa. Za potvrđeni račun oznaku `pending_auth_activation` uklanja ovlašteni operater tek nakon potvrđenog uklanjanja Auth blokade i ponovne provjere da je isti identitet aktivan u aplikaciji. `AUTH_PROVISIONING_ACTIVATION_REQUIRED` označava uspješan PostgreSQL upis uz nedovršeno aktiviranje na Authu. `PASSWORD_RESET_INCOMPLETE` zadržava blokadu školskih podataka i dopušta novi pokušaj reseta uz novu ponovnu autentikaciju. `AUTH_DEACTIVATION_INCOMPLETE` znači da je pristup aplikaciji već opozvan i da se blokada na Authu može ponovno zatražiti. Dostavu potvrde i postupke oporavka treba potvrditi na odobrenom Supabase okruženju prije aktivacije.
+
+## Radna sesija (6)
 
 - `POST /auth/login`
 - `POST /auth/logout`
+- `POST /auth/change-initial-password`
 - `GET /auth/me`
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (2)
+## Blokirane poslovne rute iz inventara (0)
 
-- `POST /schools`
-- `POST /users`
+Trajno brisanje škole predviđeno je u fazi 0C.
 
 
 ## Inventar ugovora repozitorija (95)

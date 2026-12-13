@@ -435,6 +435,15 @@ export class PostgresRepository implements AcademyRepository {
     return res.rows[0] ? mapUser(res.rows[0]) : null;
   }
 
+  public async requiresPasswordChange(userId: string): Promise<boolean> {
+    const { rows: [schema] } = await this.pool.query("SELECT to_regclass('public.user_auth_security') AS security");
+    if (!schema?.security) return false;
+    const pending = await this.pool.query(
+      'SELECT 1 FROM public.user_auth_security WHERE user_id = $1 AND must_change_password', [userId],
+    );
+    return Boolean(pending.rowCount);
+  }
+
   public async linkAuthUserId(userId: string, authUserId: string): Promise<void> {
     if (!isUuid(userId) || !isUuid(authUserId)) return;
     await this.pool.query(

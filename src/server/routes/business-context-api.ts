@@ -1,3 +1,4 @@
+import { AccountCreated, AccountDeactivated, PasswordReset, registerSystemAdministration } from './business-system-administration.ts';
 import { InvitationIssued, registerInvitationRoutes } from './business-invitations.ts';
 import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
 import { registerMembershipRoutes } from './business-memberships.ts';
@@ -128,7 +129,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
           }
           if (write) {
             await client.query('SET CONSTRAINTS ALL IMMEDIATE');
-            await client.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'success', target]);
+            await client.query('SELECT public.audit_academy_administration($1,$2,$3)', [operation, 'success', req.systemAuditTarget ?? target]);
           }
           await client.query('SELECT public.seal_academy_business_scope()');
           return { result };
@@ -143,7 +144,28 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
           return { error };
         }
       });
-      if ('error' in response) throw response.error;
+      if ('error' in response) {
+        if (req.systemProvisionedAuthId) {
+          try {
+            await auth.deleteAuthUser(req.systemProvisionedAuthId);
+          } catch {
+            throw new WorkSessionError(503, 'AUTH_PROVISIONING_CLEANUP_REQUIRED');
+          }
+        }
+        throw response.error;
+      }
+      if (response.result instanceof PasswordReset) {
+        const result = await response.result.apply(auth, pool);
+        return res.status(result.status).json(result.body);
+      }
+      if (response.result instanceof AccountDeactivated) {
+        const result = await response.result.apply(auth);
+        return res.status(result.status).json(result.body);
+      }
+      if (response.result instanceof AccountCreated) {
+        const result = await response.result.confirm(auth, pool);
+        return res.status(result.status).json(result.body);
+      }
       if (response.result instanceof InvitationIssued) return response.result.send(res, auth);
       if (response.result instanceof ReportingResponse) return response.result.send(res);
       if (response.result instanceof EventResponse) return res.status(response.result.status).json(response.result.body);
@@ -159,7 +181,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
             'ACTIVATION_REQUIRES_ADMIN_GUARD', 'TRAINING_HAS_PROTECTED_RECORDS', 'ROSTER_HAS_PLAYER_RECORDS', 'CANCELLED_TRAINING'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
         });
         if (error.code === 'P0002' && error instanceof Error &&
-          ['INVITATION_NOT_FOUND', 'SCHOOL_MEMBER_NOT_FOUND', 'CATEGORY_NOT_FOUND', 'PLAYER_NOT_FOUND'].includes(error.message)) {
+          ['INVITATION_NOT_FOUND', 'SYSTEM_USER_NOT_FOUND', 'SCHOOL_MEMBER_NOT_FOUND', 'CATEGORY_NOT_FOUND', 'PLAYER_NOT_FOUND'].includes(error.message)) {
           return res.status(404).json({ error: error.message });
         }
         if (error.code === '22023' && error instanceof Error && error.message === 'INVALID_MEMBERSHIP_CHANGE') {
@@ -245,6 +267,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
   registerMembershipRoutes(router, endpoint);
+  registerSystemAdministration(router, endpoint, auth);
   registerInvitationRoutes(router, endpoint, pool, auth);
   registerMatchBusinessRoutes(router, endpoint);
   registerReportingBusinessRoutes(router, endpoint);

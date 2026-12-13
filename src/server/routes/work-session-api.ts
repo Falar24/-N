@@ -1,3 +1,4 @@
+import rateLimit from 'express-rate-limit';
 import { Router, type Request, type Response } from 'express';
 import type { SupabaseAuthProvider } from '../security/supabase-auth.ts';
 import {
@@ -56,6 +57,10 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
       if (!verified) throw new WorkSessionError(401, 'INVALID_ACCESS_TOKEN');
       verifiedAuthUserId = verified.authUserId;
 
+      if (action === 'change_initial_password') {
+        return res.json(await sessions.changeInitialPassword(verified, req.body?.currentPassword, req.body?.newPassword, auth));
+      }
+
       if (action === 'select_context') {
         const operation = { action, expectedVersion: contextVersion(req.body?.expectedVersion), selection: readSelection(req.body) };
         handedToService = true;
@@ -84,6 +89,10 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
   };
 
   router.post('/auth/login', endpoint('login'));
+  router.post('/auth/change-initial-password', rateLimit({
+    windowMs: 60_000, limit: 15, standardHeaders: true, legacyHeaders: false,
+    message: { error: 'PASSWORD_CHANGE_RATE_LIMIT' },
+  }), endpoint('change_initial_password'));
   router.get('/auth/me', endpoint('inspect'));
   router.post('/auth/logout', endpoint('logout'));
   router.get('/me/contexts', endpoint('contexts'));

@@ -17,6 +17,7 @@ export interface CreateSupabaseUserParams {
   lastName: string;
   schoolId: string;
   role: UserRole;
+  emailConfirmed?: boolean;
   active: boolean;
 }
 
@@ -48,6 +49,7 @@ export interface SupabaseAuthProvider {
   createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }>;
   updateAuthUser(authUserId: string, params: UpdateSupabaseUserParams): Promise<void>;
   deleteAuthUser(authUserId: string): Promise<void>;
+  sendAccountConfirmation?(email: string): Promise<void>;
   sendAccountInvitation?(email: string): Promise<'manual' | 'sent' | 'unavailable'>;
 }
 
@@ -208,21 +210,23 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     return error ? 'unavailable' : 'sent';
   }
 
+  public async sendAccountConfirmation(email: string): Promise<void> {
+    const { error } = await this.getVerifierClient().auth.resend({ type: 'signup', email });
+    if (error) throw new Error('Account confirmation unavailable');
+  }
+
   public async createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }> {
     const admin = this.getAdminClient();
     const { data, error } = await admin.auth.admin.createUser({
       email: params.email.trim().toLowerCase(),
       password: params.password,
-      email_confirm: true,
+      email_confirm: params.emailConfirmed ?? true,
       ban_duration: params.active ? 'none' : '876000h',
       user_metadata: {
         first_name: params.firstName,
         last_name: params.lastName,
       },
-      app_metadata: {
-        school_id: params.schoolId,
-        role: params.role,
-      },
+      ...(params.emailConfirmed === false ? {} : { app_metadata: { school_id: params.schoolId, role: params.role } }),
     });
 
     if (error || !data.user?.id) {
@@ -279,7 +283,8 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   public async deleteAuthUser(authUserId: string): Promise<void> {
     if (!this.canProvisionUsers() || !authUserId) return;
     const admin = this.getAdminClient();
-    await admin.auth.admin.deleteUser(authUserId);
+    const { error } = await admin.auth.admin.deleteUser(authUserId);
+    if (error) throw new Error('Auth identity cleanup unavailable');
   }
 }
 

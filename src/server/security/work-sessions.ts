@@ -1,5 +1,5 @@
 import { withPgTransaction, type PgConnectionLike, type QueryableDb } from '../db/postgres.ts';
-import type { VerifiedSupabaseToken } from './supabase-auth.ts';
+import type { SupabaseAuthProvider, VerifiedSupabaseToken } from './supabase-auth.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const schoolRoles = ['SCHOOL_ADMIN', 'HEAD_COACH', 'ASSISTANT_COACH', 'PARENT'] as const;
@@ -23,7 +23,14 @@ export class WorkSessionError extends Error {
   }
 }
 
-export type WorkSessionAction = 'login' | 'inspect' | 'contexts' | 'select_context' | 'logout';
+export function initialPassword(value: unknown): string {
+  if (typeof value !== 'string' || value.length < 12 || Buffer.byteLength(value) > 72) {
+    throw new WorkSessionError(400, 'INVALID_PASSWORD');
+  }
+  return value;
+}
+
+export type WorkSessionAction = 'login' | 'inspect' | 'contexts' | 'select_context' | 'logout' | 'change_initial_password';
 type AuditAction = WorkSessionAction | 'school_administration' | 'context_invalidated';
 
 type Operation =
@@ -124,6 +131,35 @@ async function audit(
 
 export class WorkSessions {
   constructor(private readonly pool: PgConnectionLike) {}
+
+  async changeInitialPassword(verified: VerifiedSupabaseToken, current: unknown, replacement: unknown, auth: SupabaseAuthProvider) {
+    if (!verified.emailConfirmed || !verified.email) throw new WorkSessionError(401, 'CONFIRMED_PASSWORD_LOGIN_REQUIRED');
+    if (!auth.canProvisionUsers()) throw new WorkSessionError(503, 'AUTH_PROVISIONING_UNAVAILABLE');
+    if (typeof current !== 'string' || Buffer.byteLength(current) > 72 || !current) {
+      throw new WorkSessionError(400, 'INVALID_PASSWORD');
+    }
+    const password = initialPassword(replacement);
+    if (current === password) throw new WorkSessionError(400, 'PASSWORD_MUST_DIFFER');
+    const email = verified.email;
+    return withPgTransaction(this.pool, async (db) => {
+      const { rows: [identity] } = await db.query<{ id: string }>(
+        'SELECT id FROM public.users WHERE auth_user_id = $1 AND active AND lower(email) = $2 FOR UPDATE',
+        [verified.authUserId, email.trim().toLowerCase()],
+      );
+      if (!identity) throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+      const pending = await db.query(
+        'SELECT 1 FROM public.user_auth_security WHERE user_id = $1 AND must_change_password AND pending_reset IS NULL AND pending_auth_activation IS NULL',
+        [identity.id],
+      );
+      if (!pending.rowCount) throw new WorkSessionError(409, 'PASSWORD_CHANGE_UNAVAILABLE');
+      const signIn = await auth.signInWithPassword(email, current);
+      if (signIn?.authUserId !== verified.authUserId) throw new WorkSessionError(401, 'INVALID_CREDENTIALS');
+      await auth.updateAuthUser(verified.authUserId, { password });
+      await db.query('SELECT public.advance_work_session_credentials($1,false)', [identity.id]);
+      await audit(db, 'change_initial_password', 'success', identity.id, null);
+      return { success: true };
+    });
+  }
 
   async auditDenied(action: WorkSessionAction, code: string, verifiedAuthUserId?: string) {
     const actor = verifiedAuthUserId && uuidPattern.test(verifiedAuthUserId)

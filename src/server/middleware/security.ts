@@ -72,6 +72,10 @@ export function requireAuth(repo: AcademyRepository, supabaseAuth?: SupabaseAuth
         return res.status(403).json({ error: 'Account is deactivated' });
       }
 
+      if (await repo.requiresPasswordChange?.(user.id)) {
+        return res.status(403).json({ error: 'PASSWORD_CHANGE_REQUIRED' });
+      }
+
       const school = await repo.getSchoolById(user.school_id);
       if (!school) {
         return res.status(403).json({ error: 'Assigned school does not exist' });

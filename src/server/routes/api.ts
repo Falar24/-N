@@ -207,6 +207,10 @@ export function createApiRouter(
           return res.status(403).json({ error: 'User account is deactivated' });
         }
 
+        if (await repo.requiresPasswordChange?.(user.id)) {
+          return res.status(403).json({ error: 'PASSWORD_CHANGE_REQUIRED' });
+        }
+
         const school = await repo.getSchoolById(user.school_id);
         if (!school) {
           return res.status(403).json({ error: 'Associated school was not found' });
@@ -229,6 +233,10 @@ export function createApiRouter(
 
       if (!user.active) {
         return res.status(403).json({ error: 'User account is deactivated' });
+      }
+
+      if (await repo.requiresPasswordChange?.(user.id)) {
+        return res.status(403).json({ error: 'PASSWORD_CHANGE_REQUIRED' });
       }
 
       const school = await repo.getSchoolById(user.school_id);
