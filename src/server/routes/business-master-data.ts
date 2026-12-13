@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
 import type { QueryableDb } from '../db/postgres.ts';
 import { PostgresRepository } from '../db/postgres-repository.ts';
+import type { VerifiedSupabaseToken } from '../security/supabase-auth.ts';
 import { WorkSessionError, uuidPattern } from '../security/work-sessions.ts';
 import { getTodayInZagreb } from '../../shared/training-dates.ts';
 import { semesterKinds } from '../../shared/semester.ts';
@@ -14,8 +15,9 @@ export interface SchoolScope {
   session_expires_at: string;
 }
 
-export type BusinessHandler = (db: QueryableDb, scope: SchoolScope, req: Request) => Promise<object>;
-export type Endpoint = (handler: BusinessHandler, operation?: string, allowGlobal?: boolean) =>
+export type BusinessHandler = (db: QueryableDb, scope: SchoolScope, req: Request,
+  reauth?: VerifiedSupabaseToken['workSession']) => Promise<object>;
+export type Endpoint = (handler: BusinessHandler, operation?: string, allowGlobal?: boolean, verifyReauth?: boolean) =>
   (req: Request, res: Response) => Promise<unknown>;
 
 const logoPattern = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;

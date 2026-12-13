@@ -257,7 +257,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
-  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql']) {
+  for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -1290,11 +1290,11 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
       if (enabled) for (const path of paths) mounted.add(method.toUpperCase() + ' ' + path);
     }
   }
-  const configured = documented('## Potpuno prilagođene poslovne rute (79)');
-  const blocked = documented('## Blokirano (4)');
-  assert.equal(configured.size, 79);
+  const configured = documented('## Potpuno prilagođene poslovne rute (81)');
+  const blocked = documented('## Blokirano (2)');
+  assert.equal(configured.size, 81);
   assert.deepEqual(mounted, configured);
-  assert.equal(blocked.size, 4);
+  assert.equal(blocked.size, 2);
   for (const route of blocked) {
     assert.ok(!mounted.has(route));
     const [method, path] = route.split(' ');
@@ -1375,5 +1375,137 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.equal((await pool.query('SELECT 1 FROM academy_business_private.request_scope WHERE backend_pid=-1')).rowCount, 0);
   assert.equal((await pool.query(`SELECT count(*)::int AS num FROM academy_business_private.administration_events
     WHERE actor_id=$1 AND action='player_move' AND outcome='denied'`, [userId('global')])).rows[0].num, 3);
+
+  // New requests use only the selected school; existing identities are reused.
+  const legacyUsersBefore = (await pool.query('SELECT id,school_id,role,active FROM public.users ORDER BY id')).rows;
+  await pool.query("INSERT INTO public.school_memberships(school_id,user_id,status) VALUES($1,$2,'active')", [schoolB, userId('global')]);
+  // A fresh local app instance gives this scenario an independent login
+  // rate-limit bucket while sharing the same real test database and Auth stub.
+  const membershipAuthOrigin = await serve(true, runtime);
+  const loginFor = async (person: Person) => {
+    const response = await request('/auth/login', 'POST', undefined,
+      { email: email(person), password: testPassword }, true, membershipAuthOrigin);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body;
+  };
+  const membershipSession = async (person: Person, school: string, role: string) => {
+    const session = await loginFor(person);
+    const selection = await switchTo(session.token, session.contextVersion, school, role);
+    assert.equal(selection.status, 200, JSON.stringify(selection.body));
+    return { ...session, contextVersion: selection.body.contextVersion };
+  };
+  const adminB = await membershipSession('multi', schoolB, 'SCHOOL_ADMIN');
+  const adminBGet = (route: string) => inContext(route, adminB.token, adminB.sessionId, adminB.contextVersion);
+  const patchMembership = async (who: typeof adminB, member: string, body: object, stepUp?: string) => {
+    const response = await fetch(business + '/api/users/' + member, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer ' + who.token, 'Content-Type': 'application/json',
+        'X-Work-Session-Protocol': '1', 'X-Work-Session-Id': who.sessionId, 'X-Context-Version': who.contextVersion,
+        ...(stepUp ? { 'X-Work-Session-Reauth': stepUp } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const usersB = await adminBGet('/users');
+  assert.equal(usersB.status, 200, JSON.stringify(usersB.body));
+  assert.deepEqual(new Set(usersB.body.users.map((user: { id: string }) => user.id)),
+    new Set([userId('multi'), userId('single'), userId('global')]));
+  assert.ok(usersB.body.users.every((user: { school_id: string }) => user.school_id === schoolB));
+  error(await inContext('/users', platformLogin.token, platformLogin.sessionId, platformContext.contextVersion), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await inContext('/users', separateAdmin.token, separateAdmin.sessionId, separateContext.contextVersion), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await patchMembership(adminB, userId('empty'), { action: 'grant_role', role: 'HEAD_COACH' }), 404, 'SCHOOL_MEMBER_NOT_FOUND');
+  error(await patchMembership(adminB, userId('global'), { action: 'grant_role', role: 'SUPERADMIN' }), 400, 'INVALID_SCHOOL_ROLE');
+  error(await patchMembership(adminB, userId('global'), { action: 'grant_role', role: 'HEAD_COACH', school_id: schoolA }),
+    400, 'INVALID_MEMBERSHIP_CHANGE');
+  error(await patchMembership(adminB, userId('global'), { password: 'synthetic', active: false }), 400, 'INVALID_MEMBERSHIP_CHANGE');
+
+  const target = userId('global');
+  for (const role of ['HEAD_COACH', 'ASSISTANT_COACH', 'PARENT']) {
+    assert.equal((await patchMembership(adminB, target, { action: 'grant_role', role })).status, 200);
+  }
+  const coachAssignment = { action: 'set_coach_assignment', role: 'HEAD_COACH', category_id: categoryOther, assigned: true };
+  error(await patchMembership(adminB, target, { ...coachAssignment, category_id: categoryHead }), 404, 'CATEGORY_NOT_FOUND');
+  assert.equal((await patchMembership(adminB, target, coachAssignment)).status, 200);
+  assert.equal((await patchMembership(adminB, target, { ...coachAssignment, role: 'ASSISTANT_COACH' })).status, 200);
+  assert.equal((await patchMembership(adminB, userId('single'), coachAssignment)).status, 200);
+  const coachCounts = await pool.query(`
+    SELECT count(*)::int AS num FROM public.school_coach_assignments
+    WHERE school_id=$1 AND category_id=$2 AND assignment_role='HEAD_COACH'
+  `, [schoolB, categoryOther]);
+  assert.equal(coachCounts.rows[0].num, 2);
+
+  const coachB = await membershipSession('global', schoolB, 'HEAD_COACH');
+  const memberGet = (who: typeof adminB, route: string) => inContext(route, who.token, who.sessionId, who.contextVersion);
+  assert.deepEqual((await memberGet(coachB, '/categories')).body.categories.map((row: { id: string }) => row.id), [categoryOther]);
+  error(await memberGet(coachB, '/users'), 403, 'CONTEXT_NOT_AVAILABLE');
+  error(await patchMembership(coachB, target, { action: 'grant_role', role: 'SCHOOL_ADMIN' }), 403, 'CONTEXT_NOT_AVAILABLE');
+  assert.equal((await patchMembership(adminB, target, { action: 'revoke_role', role: 'HEAD_COACH' })).status, 200);
+  error(await memberGet(coachB, '/categories'), 403, 'CONTEXT_NOT_AVAILABLE');
+  const assistantB = await membershipSession('global', schoolB, 'ASSISTANT_COACH');
+  assert.deepEqual((await memberGet(assistantB, '/categories')).body.categories.map((row: { id: string }) => row.id), [categoryOther]);
+  assert.equal((await patchMembership(adminB, target, { action: 'grant_role', role: 'HEAD_COACH' })).status, 200);
+  const regranted = await membershipSession('global', schoolB, 'HEAD_COACH');
+  assert.deepEqual((await memberGet(regranted, '/categories')).body.categories, []);
+  assert.equal((await patchMembership(adminB, target, coachAssignment)).status, 200);
+  assert.deepEqual((await memberGet(regranted, '/categories')).body.categories.map((row: { id: string }) => row.id), [categoryOther]);
+  assert.equal((await patchMembership(adminB, target, { ...coachAssignment, assigned: false })).status, 200);
+  assert.deepEqual((await memberGet(regranted, '/categories')).body.categories, []);
+
+  const setParent = { action: 'set_parent_link', player_id: otherChild, linked: true, relationship: 'guardian' };
+  error(await patchMembership(adminB, target, { ...setParent, player_id: playerId }), 404, 'PLAYER_NOT_FOUND');
+  const linkedParent = await patchMembership(adminB, target, setParent);
+  assert.equal(linkedParent.status, 200, JSON.stringify(linkedParent.body));
+  assert.deepEqual(linkedParent.body.user.parent_links, [{ player_id: otherChild, relationship: 'guardian' }]);
+  const parentB = await membershipSession('global', schoolB, 'PARENT');
+  assert.equal((await memberGet(parentB, '/parent/children/' + otherChild)).status, 200);
+  assert.equal((await patchMembership(adminB, target, { action: 'set_parent_link', player_id: otherChild, linked: false })).status, 200);
+  error(await memberGet(parentB, '/parent/children/' + otherChild), 403, 'CHILD_NOT_AVAILABLE');
+  const oldParentB = await membershipSession('single', schoolB, 'PARENT');
+  const parentsOtherSchool = await membershipSession('single', schoolA, 'PARENT');
+  assert.equal((await patchMembership(adminB, userId('single'), { action: 'deactivate_membership' })).status, 200);
+  error(await memberGet(oldParentB, '/parent/children'), 403, 'CONTEXT_NOT_AVAILABLE');
+  assert.equal((await memberGet(parentsOtherSchool, '/parent/children')).status, 200);
+  error(await patchMembership(adminB, userId('single'), { action: 'grant_role', role: 'PARENT' }), 409, 'SCHOOL_MEMBERSHIP_INACTIVE');
+
+  const grantAdmin = { action: 'grant_role', role: 'SCHOOL_ADMIN' };
+  error(await patchMembership(adminB, target, grantAdmin), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
+  error(await patchMembership(adminB, target, grantAdmin, adminB.token), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
+  error(await patchMembership(adminB, target, grantAdmin, (await loginFor('global')).token), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
+  const freshGrant = (await loginFor('multi')).token;
+  const grantedAdmin = await patchMembership(adminB, target, grantAdmin, freshGrant);
+  assert.equal(grantedAdmin.status, 200, JSON.stringify(grantedAdmin.body));
+  const revokeAdmin = { action: 'revoke_role', role: 'SCHOOL_ADMIN' };
+  error(await patchMembership(adminB, target, revokeAdmin, freshGrant), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
+  error(await patchMembership(adminB, target, { action: 'deactivate_membership' }), 403, 'MEMBERSHIP_REAUTH_REQUIRED');
+
+  // The new route protects the last administrator even while the older global
+  // activation guard is deliberately dormant.
+  await pool.query('UPDATE academy_business_private.administrator_invariants SET enabled=false');
+  const peerB = await membershipSession('global', schoolB, 'SCHOOL_ADMIN');
+  const leftProof = (await loginFor('multi')).token;
+  const rightProof = (await loginFor('global')).token;
+  const race = await Promise.all([
+    patchMembership(adminB, userId('multi'), revokeAdmin, leftProof),
+    patchMembership(peerB, target, revokeAdmin, rightProof),
+  ]);
+  assert.deepEqual(race.map((response) => response.status).sort(), [200, 409], JSON.stringify(race));
+  assert.equal(race.find((response) => response.status === 409)?.body.error, 'LAST_SCHOOL_ADMINISTRATOR');
+  const demoted = race[0].status === 200 ? adminB : peerB;
+  const survivor = race[0].status === 200 ? peerB : adminB;
+  error(await memberGet(demoted, '/users'), 403, 'CONTEXT_NOT_AVAILABLE');
+  assert.equal((await memberGet(survivor, '/users')).status, 200);
+  const winner = race[0].status === 200 ? target : userId('multi');
+  error(await patchMembership(survivor, winner, { action: 'deactivate_membership' },
+    (await loginFor(winner === target ? 'global' : 'multi')).token), 409, 'LAST_SCHOOL_ADMINISTRATOR');
+  assert.deepEqual((await pool.query('SELECT id,school_id,role,active FROM public.users ORDER BY id')).rows, legacyUsersBefore);
+
+  const membershipAudit = (await pool.query(`
+    SELECT target_id,action,change FROM public.membership_audit_events WHERE school_id=$1 ORDER BY id
+  `, [schoolB])).rows;
+  assert.ok(membershipAudit.some((event) => event.target_id === target && event.action === 'set_parent_link'
+    && event.change.after.parent_links.some((link: { relationship: string }) => link.relationship === 'guardian')));
+  assert.ok(membershipAudit.some((event) => event.action === 'deactivate_membership' && event.change.after.membership_status === 'inactive'));
+  assert.doesNotMatch(JSON.stringify(membershipAudit), /example\.invalid|access_token|password|auth_session/);
+
 
 });

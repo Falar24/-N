@@ -4,7 +4,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (79)
+## Potpuno prilagođene poslovne rute (81)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -92,6 +92,26 @@ Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim r
 - `GET /parent/children`
 - `GET /parent/children/:playerId`
 
+- `GET /users`
+- `PATCH /users/:id`
+
+### Ugovor upravljanja članstvima 0B.5.1
+
+`GET /users` vraća `users` za aktivnu školu, sa statusom članstva, popisom školskih uloga, zaduženjima i roditeljskim poveznicama. Dopušten je samo aktivni kontekst `SCHOOL_ADMIN`. Vraćeni status `active` opisuje aktivno članstvo i aktivan identitet. Polje `roles` predstavlja više mogućih uloga.
+
+`PATCH /users/:id` prima jedan objekt s poljem `action` i vraća `user` s aktualnim školskim stanjem.
+
+| `action` | Dodatna polja |
+| --- | --- |
+| `grant_role`, `revoke_role` | `role` (`SCHOOL_ADMIN`, `HEAD_COACH`, `ASSISTANT_COACH` ili `PARENT`) |
+| `deactivate_membership` | Bez dodatnih polja |
+| `set_coach_assignment` | Trenerski `role`, `category_id`, logičko `assigned` |
+| `set_parent_link` | `player_id`, logičko `linked`, pri povezivanju `relationship` (`parent` ili `guardian`) |
+
+Za stvarnu dodjelu ili opoziv `SCHOOL_ADMIN` te deaktivaciju članstva s tom ulogom potrebno je zasebno se prijaviti lozinkom kroz postojeći `POST /auth/login`. Izvorni Bearer token i zaglavlja radnog konteksta ostaju na zahtjevu, a pristupni token nove prijave iste osobe šalje se kroz `X-Work-Session-Reauth`. Dokaz vrijedi pet minuta od prijave i troši se jednom pri potvrđenoj mutaciji. Osvježavanje tokena ili slanje istog Bearer tokena ne zadovoljava taj uvjet.
+
+Opoziv ostavlja neaktivni red uloge zbog povijesti i referenci sesija. Uklonjena zaduženja i roditeljske poveznice bilježe se u auditu i ne vraćaju se automatski pri novoj dodjeli. Operacije nad globalnim identitetom, lozinkom ili drugim školama odbijaju se. `POST /users` i `POST /schools` ostaju blokirani.
+
 ## Djelomično prilagođene poslovne rute (0)
 
 ## Radna sesija (5)
@@ -102,12 +122,10 @@ Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim r
 - `GET /me/contexts`
 - `PUT /me/context`
 
-## Blokirano (4)
+## Blokirano (2)
 
 - `POST /schools`
-- `GET /users`
 - `POST /users`
-- `PATCH /users/:id`
 
 
 ## Inventar ugovora repozitorija (95)

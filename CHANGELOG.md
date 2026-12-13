@@ -2,6 +2,11 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-12 — Lokalno upravljanje članstvima 0B.5.1
+
+- `GET /users` i ograničeni `PATCH /users/:id` koriste aktivni školski administrativni kontekst. Migracija `0023_school_membership_administration.sql` dodaje atomske operacije uloga, zaduženja i roditeljskih poveznica te audit promjena.
+- Za promjenu administratorske uloge traži se zasebna prijava lozinkom s jednokratnim dokazom. Zaključavanje škole štiti posljednjeg aktivnog administratora. Kreiranje računa i škola ostaje blokirano.
+
 ## 2026-12-12 — Konsolidacija poslovne autorizacije 0B.4.8
 
 - Migracija `0022_business_authorization_consolidation.sql` štiti razloge opravdanja, povijest discipline i roditeljske projekcije. Runtime provjerava RLS izvornih tablica autorizacije, privatne privilegije i sigurnosne barijere roditeljskih prikaza.

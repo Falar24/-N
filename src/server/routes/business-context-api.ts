@@ -1,4 +1,5 @@
 import { ReportingResponse, registerReportingBusinessRoutes } from './business-reporting.ts';
+import { registerMembershipRoutes } from './business-memberships.ts';
 import { parentContext, registerParentRoutes } from './business-parent.ts';
 import { EventResponse, registerMatchBusinessRoutes } from './business-events.ts';
 import { Router, type Request, type Response } from 'express';
@@ -38,6 +39,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
     handler: BusinessHandler,
     operation?: string,
     allowGlobal = false,
+    verifyReauth = false,
   ) => async (req: Request, res: Response) => {
     try {
       if (req.get('X-Work-Session-Protocol') !== '1') throw new WorkSessionError(426, 'WORK_SESSION_PROTOCOL_REQUIRED');
@@ -47,6 +49,9 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       const token = req.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
       const verified = token ? await auth.verifyAccessToken(token) : null;
       if (!verified?.workSession) throw new WorkSessionError(401, 'INVALID_ACCESS_TOKEN');
+      const reauthToken = verifyReauth ? req.get('X-Work-Session-Reauth') : undefined;
+      const reauth = reauthToken ? await auth.verifyAccessToken(reauthToken) : null;
+      const reauthProof = reauth?.authUserId === verified.authUserId ? reauth.workSession : undefined;
 
       const write = operation !== undefined;
       const response = await withPgTransaction(pool, async (client) => {
@@ -63,9 +68,10 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
              ), protected_relations(schema_name, name) AS (
                SELECT 'public', name FROM facts UNION ALL VALUES
                ('public','global_user_roles'),('public','school_memberships'),('public','school_membership_roles'),
-               ('public','school_coach_assignments'),('public','school_parent_links'),
+               ('public','school_coach_assignments'),('public','school_parent_links'),('public','membership_audit_events'),
+               ('public','work_sessions'),('public','user_auth_security'),
                ('academy_business_private','request_scope'),('academy_business_private','administration_events'),
-               ('academy_business_private','administrator_invariants')
+               ('academy_business_private','administrator_invariants'),('academy_business_private','membership_step_up_receipts')
              )
              SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
                   r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication,
@@ -112,7 +118,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         if (write) await db.query('SAVEPOINT business_mutation');
         const target = typeof req.params.id === 'string' && uuidPattern.test(req.params.id) ? req.params.id : null;
         try {
-          const result = await handler(db, scope, req);
+          const result = await handler(db, scope, req, reauthProof);
           await db.close();
           if (proof.expiresAt * 1000 <= Date.now() || Date.parse(scope.session_expires_at) <= Date.now()) {
             throw new WorkSessionError(401, 'SESSION_EXPIRED');
@@ -145,13 +151,20 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       if (error instanceof WorkSessionError) return res.status(error.status).json({ error: error.code });
       if (error && typeof error === 'object' && 'code' in error) {
         if (error.code === '23514') return res.status(409).json({
-          error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR',
+          error: error instanceof Error && ['LAST_SCHOOL_ADMINISTRATOR', 'LAST_GLOBAL_ADMINISTRATOR', 'SCHOOL_MEMBERSHIP_INACTIVE',
             'ACTIVATION_REQUIRES_ADMIN_GUARD', 'TRAINING_HAS_PROTECTED_RECORDS', 'ROSTER_HAS_PLAYER_RECORDS', 'CANCELLED_TRAINING'].includes(error.message) ? error.message : 'INVALID_RESOURCE_STATE',
         });
+        if (error.code === 'P0002' && error instanceof Error &&
+          ['SCHOOL_MEMBER_NOT_FOUND', 'CATEGORY_NOT_FOUND', 'PLAYER_NOT_FOUND'].includes(error.message)) {
+          return res.status(404).json({ error: error.message });
+        }
+        if (error.code === '22023' && error instanceof Error && error.message === 'INVALID_MEMBERSHIP_CHANGE') {
+          return res.status(400).json({ error: error.message });
+        }
         if (error.code === '23505') return res.status(409).json({ error: 'DUPLICATE_RESOURCE' });
         if (error.code === '23503') return res.status(409).json({ error: 'INVALID_RESOURCE_LINK' });
         if (error.code === '42501') return res.status(403).json({
-          error: error instanceof Error && error.message === 'EXCUSED_CLASSIFICATION_FORBIDDEN'
+          error: error instanceof Error && ['EXCUSED_CLASSIFICATION_FORBIDDEN', 'MEMBERSHIP_REAUTH_REQUIRED'].includes(error.message)
             ? error.message : 'CONTEXT_NOT_AVAILABLE',
         });
         if (error.code === '40001' || error.code === '40P01') return res.status(409).json({
@@ -224,6 +237,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   router.get('/categories', getCategories);
   router.get('/categories/:id', getCategories);
   registerMasterDataRoutes(router, endpoint);
+  registerMembershipRoutes(router, endpoint);
   registerMatchBusinessRoutes(router, endpoint);
   registerReportingBusinessRoutes(router, endpoint);
   registerParentRoutes(router, endpoint);
