@@ -83,7 +83,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
-  if (work?.snapshot?.context?.kind === 'system') primaryNav.splice(1);
+  if (work?.snapshot?.context?.kind === 'system') primaryNav.splice(3);
   const contextButton = (sidebar: boolean) => work && (
     <button type="button" className={sidebar
       ? 'w-full min-h-11 rounded-lg bg-white/10 px-3 text-sm text-white hover:bg-white/15'

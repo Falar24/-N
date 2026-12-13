@@ -47,6 +47,15 @@ function enrollments(value: unknown) {
 }
 
 export function registerSystemAdministration(router: Router, endpoint: Endpoint, auth: SupabaseAuthProvider) {
+  for (const [resource, field] of [['users', 'users'], ['enrollment-categories', 'categories']] as const) {
+    router.get('/system/' + resource, endpoint(async (db, scope) => {
+      if (scope.effective_role !== 'SYSTEM_GLOBAL') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');
+      const { rows } = await db.query<{ entry: object }>(
+        'SELECT public.academy_system_administration_directory($1) AS entry', [resource],
+      );
+      return { [field]: rows.map(({ entry }) => entry) };
+    }, undefined, true));
+  }
   for (const resource of ['users', 'schools'] as const) {
     router.post('/' + resource, endpoint(async (db, scope, req, proof) => {
       if (scope.effective_role !== 'SYSTEM_GLOBAL') throw new WorkSessionError(403, 'CONTEXT_NOT_AVAILABLE');

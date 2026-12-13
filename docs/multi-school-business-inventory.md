@@ -4,7 +4,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (95)
+## Potpuno prilagođene poslovne rute (97)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -131,6 +131,8 @@ Opoziv ostavlja neaktivni red uloge zbog povijesti i referenci sesija. Uklonjena
 
 ## Sistemska administracija 0B.5.3
 
+- `GET /system/users`
+- `GET /system/enrollment-categories`
 - `POST /schools`
 - `POST /users`
 - `POST /system/users/:id/deactivate`
@@ -269,3 +271,5 @@ Za lokalni rad zajedno uključiti `ENABLE_LOCAL_WORK_SESSIONS` i `VITE_ENABLE_LO
 Korisnik može unijeti kod pozivnice ili otvoriti adresu s parametrom `invitation`. Kod se uklanja iz adresne trake i čuva u memoriji obrasca. Novi korisnik najprije otvara Supabase pozivnicu za potvrdu e-maila, zatim u otvorenom obrascu postavlja lozinku i potvrđuje zaseban kod škole. Izravno kreirani račun potvrđuje e-mail i prijavljuje se početnom lozinkom prije obvezne promjene. Dostavu e-pošte, povratne adrese, potvrdu identiteta i oporavak sa stvarnim Supabase Authom treba potvrditi prije produkcijske aktivacije.
 
 Podfaza 0B.6.2 sinkronizira kartice istog preglednika signalima bez vjerodajnica. Svaki je uređaj zasebna radna sesija. Pri promjeni konteksta sučelje uklanja prethodne module, filtre i izvješća te prekida stare zahtjeve. Migracija `0027_work_scope_revision.sql` omogućuje provjeru promjene trenerskih zaduženja i roditeljskih poveznica pri sljedećem poslovnom zahtjevu.
+
+Podfaza 0B.6.3 povezuje školska članstva, pozivnice i sistemsku administraciju s postojećim operacijama. Migracija `0028_system_administration_directory.sql` dodaje sistemske projekcije računa, članstava i naziva kategorija za dodjelu zaduženja. Projekcije ne sadrže sportske podatke pojedinaca ni Auth vjerodajnice. Aktivacijski status prikazuje stanje aplikacijskog računa. Auth potvrda e-pošte ostaje zaseban produkcijski preduvjet.

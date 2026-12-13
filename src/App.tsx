@@ -29,6 +29,9 @@ const SettingsView = lazy(() => import('./client/components/SettingsView.tsx').t
 const TrainingsView = lazy(() => import('./client/components/TrainingsView.tsx').then((module) => ({ default: module.TrainingsView })));
 const UsersView = lazy(() => import('./client/components/UsersView.tsx').then((module) => ({ default: module.UsersView })));
 
+const SchoolAdministration = lazy(() => import('./client/components/administration/SchoolAdministration.tsx').then((module) => ({ default: module.SchoolAdministration })));
+const SystemAdministration = lazy(() => import('./client/components/administration/SystemAdministration.tsx').then((module) => ({ default: module.SystemAdministration })));
+
 function AuthenticatedWorkspace() {
   const { initializing, token, user, language, work } = useAuth();
   if (initializing) {
@@ -51,6 +54,7 @@ function AuthenticatedWorkspace() {
 
 function Workspace({ role }: { role: UserRole }) {
   const { language, work } = useAuth();
+  const system = work?.snapshot?.context?.kind === 'system';
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
@@ -63,8 +67,8 @@ function Workspace({ role }: { role: UserRole }) {
   const { section: activeSection, context, sequence } = navigation;
   // Route-level role guard in client SPA (paired with strict server-side enforcement)
   const resolvedSection: NavSection =
-    work?.snapshot?.context?.kind === 'system'
-      ? 'dashboard'
+    system
+      ? (activeSection === 'school' || activeSection === 'users' ? activeSection : 'dashboard')
       : role === UserRole.PARENT
       ? activeSection === 'settings'
         ? 'settings'
@@ -94,8 +98,8 @@ function Workspace({ role }: { role: UserRole }) {
             ) : (
               <DashboardView filters={filters} onFilters={setFilters} onNavigate={navigate} />
             ))}
-          {resolvedSection === 'school' && <SchoolView />}
-          {resolvedSection === 'users' && <UsersView />}
+          {resolvedSection === 'school' && (system ? <SystemAdministration section="schools" /> : <SchoolView />)}
+          {resolvedSection === 'users' && (system ? <SystemAdministration section="users" /> : work && role === UserRole.SCHOOL_ADMIN ? <SchoolAdministration /> : <UsersView />)}
           {resolvedSection === 'categories' && <CategoriesView />}
           {resolvedSection === 'players' && <PlayersView key={sequence} context={context} />}
           {resolvedSection === 'trainings' && <TrainingsView key={sequence} context={context} onOpenAttendance={(trainingId) => navigate('attendance', { trainingId })} />}

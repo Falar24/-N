@@ -30,7 +30,7 @@ test('system administration on PostgreSQL 17.12', async (t) => {
            ($3,$4,'Other','Admin','other@example.invalid','SCHOOL_ADMIN')`,
      [randomUUID(), platformSchool, randomUUID(), otherSchool]);
   const migrations = new URL('../supabase/migrations/', import.meta.url);
-  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-6])_/.test(file))) {
+  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-8])_/.test(file))) {
     await pool.query('BEGIN;\n' + await readFile(new URL(name, migrations), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -100,6 +100,34 @@ test('system administration on PostgreSQL 17.12', async (t) => {
     });
     return { status:response.status, body:await response.json() };
   };
+  const read = async (path: string, subject: string = base, session: string = appSession) => {
+    const response = await fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + path, { headers: {
+      'X-Work-Session-Protocol':'1','X-Work-Session-Id':session,'X-Context-Version':'1', Authorization:'Bearer '+subject,
+    }});
+    return { status:response.status, body:await response.json() };
+  };
+  const directory = await read('/system/users');
+  assert.equal(directory.status,200);
+  assert.ok(directory.body.users.some((entry: { email: string; memberships: unknown[] }) =>
+    entry.email === 'admin@example.invalid' && entry.memberships.length === 1));
+  assert.doesNotMatch(JSON.stringify(directory.body), /auth_user_id|password_hash|player_id|date_of_birth/);
+  const category = randomUUID(), season = randomUUID();
+  await pool.query("INSERT INTO public.seasons(id,school_id,name,start_date,end_date) VALUES($1,$2,'Synthetic season','2026-01-01','2026-12-31')", [season,school]);
+  await pool.query("INSERT INTO public.categories(id,school_id,season_id,name,age_group) VALUES($1,$2,$3,'Synthetic category','U12')", [category,school,season]);
+  const assignmentOptions = await read('/system/enrollment-categories');
+  assert.equal(assignmentOptions.status,200);
+  assert.deepEqual(assignmentOptions.body.categories,[{id:category,school_id:school,name:'Synthetic category',season_name:'Synthetic season'}]);
+  assert.equal((await read('/players')).status,403);
+  const localSession = randomUUID(), localAuthSession = randomUUID();
+  await pool.query(`INSERT INTO public.work_sessions(id,user_id,auth_session_id,credential_version,context_version,school_id,school_role,expires_at)
+    VALUES($1,$2,$3,0,1,$4,'SCHOOL_ADMIN',now()+interval '1 hour')`, [localSession,admin,localAuthSession,school]);
+  const localToken = token(adminAuth,localAuthSession,'admin@example.invalid');
+  assert.equal((await read('/system/users',localToken,localSession)).status,403);
+  assert.equal((await read('/system/enrollment-categories',localToken,localSession)).status,403);
+  const localMembers = await read('/users',localToken,localSession);
+  assert.equal(localMembers.status,200);
+  assert.ok(localMembers.body.users.every((member: { school_id: string }) => member.school_id===school));
+  await assert.rejects(runtime.query("SELECT public.academy_system_administration_directory('users')"), {code:'42501'});
   const first = { first_name:'Test', last_name:'Owner', email:'new-owner@example.invalid', password:'temporary-test-1234' };
   const newSchool = { name:'Synthetic School',short_name:'Synthetic',administrator:first };
   assert.equal((await request('/schools',newSchool)).status,403);
@@ -107,6 +135,8 @@ test('system administration on PostgreSQL 17.12', async (t) => {
   const created = await request('/schools',newSchool,proof);
   assert.equal(created.status,201,JSON.stringify(created.body));
   const createdSchool = created.body.school_id;
+  assert.equal((await read('/system/users')).body.users.find((entry: { id: string }) => entry.id === created.body.id).account_status,
+    'password_change_required');
   assert.equal((await request('/schools',newSchool,proof)).status,403);
   assert.equal((await pool.query('SELECT active FROM public.schools WHERE id=$1',[createdSchool])).rows[0].active,false);
 
