@@ -82,7 +82,16 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                   r.rolcreaterole, r.rolcreatedb, r.rolinherit, r.rolreplication,
                   EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname IN ('public','academy_parent','academy_business_private')
                     AND has_schema_privilege(r.oid, n.oid, 'CREATE')) AS can_create,
-                  EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid) AS has_membership,
+                  EXISTS (
+                    SELECT 1 FROM pg_auth_members m
+                    WHERE (m.member = r.oid OR m.roleid = r.oid)
+                      AND NOT EXISTS (
+                        SELECT 1 FROM pg_roles administrator, pg_roles grantor
+                        WHERE m.roleid = r.oid AND m.member = administrator.oid AND administrator.rolname = 'postgres'
+                          AND m.grantor = grantor.oid AND grantor.rolname = 'supabase_admin'
+                          AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+                      )
+                  ) AS has_membership,
                   EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                     WHERE c.relowner = r.oid AND n.nspname IN ('public','academy_parent','academy_business_private')) AS owns_tables,
                   EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace

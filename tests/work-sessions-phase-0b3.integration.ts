@@ -288,6 +288,15 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   assert.ok(!JSON.stringify(events).includes(testPassword));
   if (!process.env.PHASE_0B4_HISTORY) return;
 
+  // Plain PostgreSQL records the bootstrap superuser as grantor. Model the
+  // Supabase catalog row only in this disposable local test database.
+  await pool.query(`
+    CREATE ROLE academy_business_runtime NOLOGIN NOINHERIT;
+    CREATE ROLE supabase_admin NOLOGIN;
+    GRANT academy_business_runtime TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+    UPDATE pg_auth_members SET grantor='supabase_admin'::regrole
+    WHERE roleid='academy_business_runtime'::regrole AND member='postgres'::regrole;
+  `);
   for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql', '0025_system_administration.sql', '0026_administration_consolidation.sql', '0027_work_scope_revision.sql', '0028_system_administration_directory.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
@@ -1365,6 +1374,19 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   } finally {
     await pool.query('ALTER TABLE public.school_parent_links ENABLE ROW LEVEL SECURITY');
   }
+  const toggleSupabaseSetOption = (enabled: boolean) => pool.query(`
+    UPDATE pg_auth_members SET set_option=$1
+    WHERE roleid='academy_business_runtime'::regrole AND member='postgres'::regrole
+      AND grantor='supabase_admin'::regrole
+  `, [enabled]);
+  await toggleSupabaseSetOption(true);
+  try {
+    error(await assistantApi('/players'), 503, 'BUSINESS_RUNTIME_UNSAFE');
+  } finally {
+    await toggleSupabaseSetOption(false);
+  }
+  assert.equal((await assistantApi('/players')).status, 200);
+
   await pool.query('GRANT SELECT ON academy_business_private.request_scope TO academy_business_runtime');
   try {
     error(await assistantApi('/players'), 503, 'BUSINESS_RUNTIME_UNSAFE');

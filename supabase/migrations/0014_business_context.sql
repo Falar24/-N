@@ -8,7 +8,16 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = 'academy_business_runtime'
     AND (r.rolinherit OR r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
-      OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid))
+      OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members m
+        WHERE (m.member = r.oid OR m.roleid = r.oid)
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles administrator, pg_catalog.pg_roles grantor
+            WHERE m.roleid = r.oid AND m.member = administrator.oid AND administrator.rolname = 'postgres'
+              AND m.grantor = grantor.oid AND grantor.rolname = 'supabase_admin'
+              AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option
+          )
+      ))
   ) THEN RAISE EXCEPTION 'Invalid business runtime role'; END IF;
 END;
 $$;
