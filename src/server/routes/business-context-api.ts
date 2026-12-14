@@ -36,7 +36,7 @@ export function sequentialBusinessClient(client: QueryableDb) {
   };
 }
 
-export function createBusinessContextRouter(pool: PgConnectionLike, auth: SupabaseAuthProvider) {
+export function createBusinessContextRouter(pool: PgConnectionLike, auth: SupabaseAuthProvider, distributedLimits = false) {
   const router = Router();
   const endpoint = (
     handler: BusinessHandler,
@@ -287,7 +287,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
   registerMasterDataRoutes(router, endpoint);
   registerMembershipRoutes(router, endpoint);
   registerSystemAdministration(router, endpoint, auth);
-  registerInvitationRoutes(router, endpoint, pool, auth);
+  registerInvitationRoutes(router, endpoint, pool, auth, distributedLimits);
   registerMatchBusinessRoutes(router, endpoint);
   registerReportingBusinessRoutes(router, endpoint);
   registerParentRoutes(router, endpoint);

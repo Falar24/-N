@@ -130,7 +130,7 @@ async function audit(
 }
 
 export class WorkSessions {
-  constructor(private readonly pool: PgConnectionLike) {}
+  constructor(private readonly pool: PgConnectionLike, private readonly production = false) {}
 
   async changeInitialPassword(verified: VerifiedSupabaseToken, current: unknown, replacement: unknown, auth: SupabaseAuthProvider) {
     if (!verified.emailConfirmed || !verified.email) throw new WorkSessionError(401, 'CONFIRMED_PASSWORD_LOGIN_REQUIRED');
@@ -155,7 +155,8 @@ export class WorkSessions {
       const signIn = await auth.signInWithPassword(email, current);
       if (signIn?.authUserId !== verified.authUserId) throw new WorkSessionError(401, 'INVALID_CREDENTIALS');
       await auth.updateAuthUser(verified.authUserId, { password });
-      await db.query('SELECT public.advance_work_session_credentials($1,false)', [identity.id]);
+      await db.query(this.production ? 'SELECT public.academy_finish_initial_password($1)'
+        : 'SELECT public.advance_work_session_credentials($1,false)', [identity.id]);
       await audit(db, 'change_initial_password', 'success', identity.id, null);
       return { success: true };
     });

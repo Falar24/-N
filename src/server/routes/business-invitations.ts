@@ -51,7 +51,7 @@ function draft(req: Request) {
   };
 }
 
-export function registerInvitationRoutes(router: Router, endpoint: Endpoint, pool: PgConnectionLike, auth: SupabaseAuthProvider) {
+export function registerInvitationRoutes(router: Router, endpoint: Endpoint, pool: PgConnectionLike, auth: SupabaseAuthProvider, distributedLimits = false) {
   router.get('/invitations', endpoint(async (db, scope) => {
     schoolFor(scope, [UserRole.SCHOOL_ADMIN]);
     const { rows } = await db.query('SELECT public.academy_list_invitations() AS invitation');
@@ -76,12 +76,12 @@ export function registerInvitationRoutes(router: Router, endpoint: Endpoint, poo
     }, 'invitation_change', false, true));
   }
 
-  const limiter = rateLimit({
+  const limiter = distributedLimits ? [] : [rateLimit({
     windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
     message: { error: 'INVITATION_RATE_LIMIT' },
-  });
+  })];
   for (const decision of ['accept', 'decline'] as const) {
-    router.post('/invitations/' + decision, limiter, async (req, res) => {
+    router.post('/invitations/' + decision, ...limiter, async (req, res) => {
       try {
         if (req.get('X-Work-Session-Protocol') !== '1') return res.status(426).json({ error: 'WORK_SESSION_PROTOCOL_REQUIRED' });
         const bearer = req.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];

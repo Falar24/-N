@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { WorkspaceModuleBoundary, WorkspaceModuleLoading } from './client/components/WorkspaceModuleBoundary.tsx';
 import { AppShell, type NavSection } from './client/components/AppShell.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
@@ -11,7 +11,7 @@ import { LoginView } from './client/components/LoginView.tsx';
 import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
 import { WorkAuthProvider } from './client/context/WorkAuthProvider.tsx';
 import { WorkAccountView } from './client/components/WorkAccountView.tsx';
-import { workSessionsEnabled } from './client/lib/supabase.ts';
+import { expectedRuntime, workSessionsEnabled } from './client/lib/supabase.ts';
 import { initialDashboardFilters, type DashboardNavigate, type NavigationContext } from './client/lib/dashboard-navigation.ts';
 import { UserRole } from './shared/types.ts';
 
@@ -127,6 +127,24 @@ function Workspace({ role }: { role: UserRole }) {
 }
 
 export default function App() {
+  const checkRuntime = import.meta.env.PROD || expectedRuntime === 'production-work';
+  const [runtime, setRuntime] = useState(!checkRuntime ? 'ready' : 'pending');
+  useEffect(() => {
+    if (!checkRuntime) return;
+    const controller = new AbortController();
+    void fetch('/api/runtime-mode', { cache: 'no-store', signal: controller.signal }).then(async (response) => {
+      if (response.status === 404 && expectedRuntime === 'legacy') return 'legacy';
+      if (!response.ok) throw new Error('Runtime unavailable');
+      return (await response.json()).mode;
+    }).then((mode) => {
+      if (!controller.signal.aborted) setRuntime(mode === expectedRuntime ? 'ready' : 'failed');
+    }).catch(() => { if (!controller.signal.aborted) setRuntime('failed'); });
+    return () => controller.abort();
+  }, [checkRuntime]);
+  if (runtime !== 'ready') return <main className="p-6 dark:text-slate-100" role="status">
+    {runtime === 'pending' ? 'Provjera sustava… / Checking configuration…'
+      : 'Konfiguracija aplikacije nije dostupna ili usklađena. / Application configuration is unavailable or mismatched.'}
+  </main>;
   if (workSessionsEnabled) {
     return <WorkAuthProvider><WorkAccountView><AuthenticatedWorkspace /></WorkAccountView></WorkAuthProvider>;
   }

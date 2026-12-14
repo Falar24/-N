@@ -29,7 +29,7 @@ function readSelection(body: Record<string, unknown> | undefined): ContextSelect
   throw new WorkSessionError(400, 'INVALID_CONTEXT_SELECTION');
 }
 
-export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider, businessRouter?: Router) {
+export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAuthProvider, businessRouter?: Router, distributedLimits = false) {
   const router = Router();
   router.use((req, res, next) => {
     if (!browserWorkTransport(req)) return next();
@@ -117,10 +117,11 @@ export function createWorkSessionRouter(sessions: WorkSessions, auth: SupabaseAu
   };
 
   router.post('/auth/login', endpoint('login'));
-  router.post('/auth/change-initial-password', rateLimit({
+  const passwordLimit = distributedLimits ? [] : [rateLimit({
     windowMs: 60_000, limit: 15, standardHeaders: true, legacyHeaders: false,
     message: { error: 'PASSWORD_CHANGE_RATE_LIMIT' },
-  }), endpoint('change_initial_password'));
+  })];
+  router.post('/auth/change-initial-password', ...passwordLimit, endpoint('change_initial_password'));
   router.get('/auth/me', endpoint('inspect'));
   router.post('/auth/logout', endpoint('logout'));
   router.get('/me/contexts', endpoint('contexts'));
