@@ -4,14 +4,17 @@ import type { Player, TrainingSession } from '../shared/types.ts';
 import type { AcademyRepository } from './db/repository.ts';
 import { playerScoring, rulesForEvent } from './scoring.ts';
 
-export async function trainingPresence(repo: AcademyRepository, training: TrainingSession) {
+type PresencePlayer = Pick<Player, 'id' | 'school_id' | 'first_name' | 'last_name' | 'position' | 'status'>;
+type LoadPresencePlayer = (id: string) => Promise<PresencePlayer | null>;
+
+export async function trainingPresence(repo: AcademyRepository, training: TrainingSession, loadPlayer: LoadPresencePlayer = (id) => repo.getPlayerById(id)) {
   const [attendance, discipline] = await Promise.all([
     repo.getTrainingAttendance(training.id), repo.listEventDiscipline(training.school_id, { eventId: training.id }),
   ]);
   const records = new Map(discipline.filter((item) => item.event_type === 'training').map((item) => [item.player_id, item]));
   const roster = [...(attendance?.roster ?? [])];
   const rosterIds = new Set(roster.map((item) => item.player_id));
-  const historical = await Promise.all([...records.keys()].filter((id) => !rosterIds.has(id)).map((id) => repo.getPlayerById(id)));
+  const historical = await Promise.all([...records.keys()].filter((id) => !rosterIds.has(id)).map(loadPlayer));
   for (const player of historical) {
     if (player?.school_id === training.school_id) roster.push({
       player_id: player.id, first_name: player.first_name, last_name: player.last_name,
@@ -26,9 +29,11 @@ export async function trainingPresence(repo: AcademyRepository, training: Traini
   });
 }
 
-export async function trainingEvaluationEditor(repo: AcademyRepository, training: TrainingSession, canCorrect: boolean): Promise<TrainingEvaluationEditor> {
+export async function trainingEvaluationEditor(
+  repo: AcademyRepository, training: TrainingSession, canCorrect: boolean, loadPlayer?: LoadPresencePlayer,
+): Promise<TrainingEvaluationEditor> {
   const [roster, semesters, evaluations, rules] = await Promise.all([
-    trainingPresence(repo, training), repo.listSemesters(training.school_id, training.season_id),
+    trainingPresence(repo, training, loadPlayer), repo.listSemesters(training.school_id, training.season_id),
     repo.listEvaluations(training.school_id, {
       assignedCatIds: null, categoryId: training.category_id, seasonId: training.season_id, trainingId: training.id,
     }),
@@ -58,7 +63,7 @@ export async function trainingEvaluationEditor(repo: AcademyRepository, training
 }
 
 export async function playerSemesterProgress(
-  repo: AcademyRepository, player: Player, seasonId: string | undefined, categoryIds: Set<string> | undefined,
+  repo: AcademyRepository, player: Pick<Player, 'id' | 'school_id'>, seasonId: string | undefined, categoryIds: Set<string> | undefined,
 ): Promise<SemesterProgress[]> {
   const [baselines, scoring, evaluations] = await Promise.all([
     repo.listSemesterBaselines(player.school_id, { playerId: player.id, seasonId }),

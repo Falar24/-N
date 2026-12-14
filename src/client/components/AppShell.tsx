@@ -44,7 +44,7 @@ interface AppShellProps {
 }
 
 export function AppShell({ activeSection, onSelectSection, children }: AppShellProps) {
-  const { user, school, language, setLanguage, logout, t } = useAuth();
+  const { user, school, language, setLanguage, logout, t, work } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   if (!user) return null;
@@ -83,6 +83,24 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
+  const contextKind = work?.snapshot?.context?.kind;
+  if (contextKind === 'system') primaryNav.splice(3);
+  if (contextKind === 'school_administration') {
+    primaryNav.splice(2);
+    primaryNav[1].label = t.nav.school;
+  }
+  const contextButton = (sidebar: boolean) => work && (
+    <button type="button" className={sidebar
+      ? 'w-full min-h-11 rounded-lg bg-white/10 px-3 text-sm text-white hover:bg-white/15'
+      : 'min-h-11 rounded-lg border border-slate-300 px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100'}
+      onClick={work.open}
+    >
+      {language === 'hr' ? 'Radni kontekst i pozivnice' : 'Workspace and invitations'}
+    </button>
+  );
+  const workTitle = work?.snapshot?.context?.kind === 'system'
+    ? (language === 'hr' ? 'Sistemski kontekst' : 'System workspace')
+    : work && school?.name;
   const activeTitle = primaryNav.find((item) => item.id === activeSection)?.label ?? t.nav.dashboard;
 
   const handleNavClick = (section: NavSection) => {
@@ -118,14 +136,14 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         )}
         <div className="min-w-0">
           <p className="font-display font-bold text-sm text-white truncate">
-            {isSuperadmin ? t.appName : school?.name ?? t.appName}
+            {workTitle ?? (isSuperadmin ? t.appName : school?.name ?? t.appName)}
           </p>
           <p className="text-xs text-slate-300 truncate">{t.roles[user.role]}</p>
         </div>
       </div>
 
       {/* Primary Phase 1 Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label="Primary Navigation">
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1" aria-label={language === 'hr' ? 'Glavna navigacija' : 'Primary navigation'}>
         {primaryNav.map((item) => {
           const Icon = item.icon;
           const isActive = activeSection === item.id;
@@ -155,6 +173,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
           </p>
           <p className="text-xs text-slate-400 truncate">{user.email}</p>
         </div>
+        {work && <div className="mb-2">{contextButton(true)}</div>}
         <button
           type="button"
           onClick={logout}
@@ -209,7 +228,12 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{activeTitle}</h1>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">{activeTitle}</h1>
+              {workTitle && <p className="truncate text-xs text-slate-600" title={workTitle + ' · ' + t.roles[user.role]}>
+                {workTitle} · {t.roles[user.role]}
+              </p>}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -222,6 +246,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
               <span>{language.toUpperCase()}</span>
             </button>
 
+            {contextButton(false)}
             <button
               type="button"
               onClick={logout}

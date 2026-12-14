@@ -2,6 +2,85 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## 2026-12-13 — Konsolidacija korisničkog sučelja 0B.6.4
+
+- Ispravljeno je uređivanje kategorija u novom kontekstu. Trenerska zaduženja i dalje se mijenjaju kroz članstva.
+- Odbijene radnje prikazuju pogrešku unutar važećeg konteksta. Zastarjeli se odgovori odbacuju i tijekom dekodiranja, a pogreške obnove sesije imaju lokalizirane poruke.
+
+## 2026-12-13 — Konsolidacija administracije 0B.5.4
+
+- Migracija `0026_administration_consolidation.sql` sinkronizira prihvat pozivnice s deaktivacijom i promjenama vjerodajnica. Samoopoziv administratorske uloge traži ponovnu autentikaciju i drugog efektivnog administratora.
+- Integracijske provjere pokrivaju paralelni opoziv, ponovljene zahtjeve, gubitak Auth odgovora i inventar od 95 poslovnih ruta. Stvarni Auth ostaje zaseban preduvjet aktivacije.
+
+## 2026-12-13 — Lokalna sistemska administracija 0B.5.3
+
+- Migracija `0025_system_administration.sql` dodaje kreiranje škola i novih identiteta, zaštitu administratora, upravljanje ovlastima, deaktivaciju i reset lozinke uz ponovnu autentikaciju i audit.
+- Početna lozinka mora se promijeniti prije pristupa školskim podacima. Stvarna Supabase potvrda e-maila i postupci oporavka ostaju preduvjeti aktivacije.
+
+## 2026-12-13 — Lokalne pozivnice 0B.5.2
+
+- Migracija `0024_school_invitation_lifecycle.sql` dodaje sedmodnevne pozivnice, zamjenu, opoziv, prihvat prema potvrđenom Auth identitetu, odbijanje i audit. Stvarna Auth dostava ostaje produkcijski preduvjet.
+
+## 2026-12-12 — Lokalno upravljanje članstvima 0B.5.1
+
+- `GET /users` i ograničeni `PATCH /users/:id` koriste aktivni školski administrativni kontekst. Migracija `0023_school_membership_administration.sql` dodaje atomske operacije uloga, zaduženja i roditeljskih poveznica te audit promjena.
+- Za promjenu administratorske uloge traži se zasebna prijava lozinkom s jednokratnim dokazom. Zaključavanje škole štiti posljednjeg aktivnog administratora. Kreiranje računa i škola ostaje blokirano.
+
+## 2026-12-12 — Konsolidacija poslovne autorizacije 0B.4.8
+
+- Migracija `0022_business_authorization_consolidation.sql` štiti razloge opravdanja, povijest discipline i roditeljske projekcije. Runtime provjerava RLS izvornih tablica autorizacije, privatne privilegije i sigurnosne barijere roditeljskih prikaza.
+- Integracijska provjera uspoređuje stvarne registracije s inventarom svih 79 ruta. Upravljanje školama i korisnicima ostaje blokirano do 0B.5.
+
+## 2026-12-12 — Lokalni roditeljski portal 0B.4.7
+
+- Migracija `0021_parent_business_scope.sql` uvodi roditeljske projekcije vezane uz aktivni kontekst i novu poveznicu te ispravlja zbirno brojanje korisnika, trenera i školskih uloga.
+- Portal, povezane zajedničke rute i roditeljski izvozi koriste dopuštena polja i ponovno provjeravaju ovlasti. Interna izvješća ostaju zaseban ugovor.
+
+## 2026-12-12 — Lokalni Dashboard, analitika i izvješća 0B.4.6
+
+- Postojeći izračuni, pregledi i izvozi koriste autorizirane retke poslovnog konteksta. Migracija `0020_reporting_business_scope.sql` dodaje uske povijesne projekcije i zbirne brojače bez novih izravnih ovlasti na tablicama.
+
+## 2026-12-12 — Lokalne utakmice i turniri 0B.4.5
+
+- Dodani su ograničeni poslovni pristup utakmicama, turnirima i povezanim evidencijama te migracija `0019_competition_business_scope.sql`. Zadržani su postojeći izračuni i zadano isključena aktivacija.
+
+## 2026-12-12 — Lokalne evaluacije i individualni razvoj 0B.4.4
+
+- Dodana je autorizacija prema školi, aktivnoj ulozi i povijesnoj kategoriji za samostalne i trening evaluacije, pregled napretka, početne reference, periodične i završne evaluacije te individualne razvojne planove.
+- Migracija `0018_evaluation_business_scope.sql` uvodi restriktivni RLS i stupčane privilegije. Korekcija reference koristi namjensku funkciju koja zadržava prethodne ocjene, autora, vrijeme i razlog. Zajedničke rute i dalje blokiraju evaluacije utakmica i turnira.
+- Zadržani su postojeći sportski izračuni i podaci. Novi model ostaje zadano isključen.
+
+## 2026-12-12 — Lokalni treninzi, prisutnost i disciplina 0B.4.3
+
+- Uveden je događajni PostgreSQL opseg kroz 0017. Potvrđeni popisi i skupni upisi zaštićeni su zajedničkim transakcijskim zaključavanjem.
+- Disciplinske rute dopuštaju samo treninge. Datumski zadani premještaj igrača koristi Europe/Zagreb, a pogrešne eksplicitne vrijednosti vraćaju pogrešku.
+
+## 2026-12-12 — Lokalna administracija i matični podaci 0B.4.2
+
+- Prošireni su lokalni poslovni kontekst, RLS i audit za administraciju škola te sezone, polugodišta, kategorije i igrače.
+- Inventar uključuje obje rute potvrđenog popisa treninga. Zadržane su blokade za buduće podfaze i ovisnosti 0B.5.
+
+## 2026-12-12 — Lokalni autorizacijski pilot 0B.4
+
+- Dodani su 0014 i 0015 za zasebni PostgreSQL poslovni runtime, ograničeni RLS i odgođenu provjeru posljednjeg administratora.
+- Lokalni pilot obuhvaća profil škole, sezone i kategorije. Preostale poslovne rute ostaju blokirane u novom načinu rada.
+
+## 2026-12-12 — Lokalna autentifikacija i radni kontekst
+
+- Dodani su 0013 i lokalni, zadano isključeni model radnih sesija s provjerenim Auth identitetom, verzioniranim kontekstom, opozivom i auditom.
+- Dodane su PostgreSQL 17 integracijske provjere uz simulirani Supabase Auth. Poslovne rute ostaju nedostupne u 0B.3 modelu.
+
+## 2026-12-12 — Lokalna struktura višestrukih škola i uloga
+
+- Dodane su migracije 0011 i 0012 s pripremnim tablicama, restriktivnim ovlastima i transakcijskim prijenosom. Naslijeđeni model ostaje aktivan.
+- Dodane su izolirane PostgreSQL 17 provjere obaju migracijskih nizova, očuvanja postojećih redaka, rollbacka i konkurentnosti. Dokumentiran je postupak kompatibilnosti NK Demo.
+
+## 2026-12-12 — Priprema višestrukih škola i uloga
+
+- Zaključen je migracijski presjek 0B.1. Izvorna 0005 arhivirana je uz provjeru Git bloba. Razdvojeni su povijesno izvršenje, stanje produkcijske sheme, uvjeti migracije i uvjeti aktivacije.
+- Evidentirani su dostavljeni produkcijski nalazi, povijesni izvor migracije 0005 i preostali preduvjeti. Dodan je zaseban audit kataloga za NK MARSA samo za čitanje.
+- Faza 0B.1 donosi tehnički inventar, prijelazni nacrt i skriptu za budući ručni audit samo za čitanje. Migracije i funkcionalnosti aplikacije ostaju u postojećem stanju.
+
 ## 2026-12-11 — Završna dorada Analitike i PDF-a
 
 - Podijeljene tablice ponavljaju identifikacijske stupce prema strukturi odjeljka. Napredak ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije. U ispisu se zaglavlja i opisi drže uz početak sadržaja, uz prijelome unutar duljih tablica.

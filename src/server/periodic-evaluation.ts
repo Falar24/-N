@@ -1,10 +1,15 @@
 import { assessmentPeriods, suggestTrainingRating, type AssessmentKind, type AssessmentPeriod, type AssessmentWorkspace, type PeriodicAssessment } from '../shared/periodic-evaluation.ts';
-import { semesterOnDate, type SemesterKind } from '../shared/semester.ts';
+import { semesterOnDate, type SeasonSemester, type SemesterKind } from '../shared/semester.ts';
 import { getTodayInZagreb } from '../shared/training-dates.ts';
 import type { Category, PlayerWithDetails, TrainingSession } from '../shared/types.ts';
 import type { AcademyRepository } from './db/repository.ts';
 
-export function playerInAssessmentPeriod(player: PlayerWithDetails, categoryId: string, period: AssessmentPeriod) {
+export type AssessmentPlayer = Pick<PlayerWithDetails, 'id' | 'first_name' | 'last_name' | 'joined_date' | 'status'> & {
+  category_id: string | null;
+  history: Pick<PlayerWithDetails['history'][number], 'category_id' | 'valid_from' | 'valid_to'>[];
+};
+
+export function playerInAssessmentPeriod(player: AssessmentPlayer, categoryId: string, period: AssessmentPeriod) {
   if (player.joined_date > period.period_end) return false;
   const allocations = player.history.filter((entry) => entry.category_id === categoryId);
   return allocations.some((entry) => entry.valid_from <= period.period_end && (!entry.valid_to || entry.valid_to >= period.period_start)) ||
@@ -43,6 +48,7 @@ function periodKey(period: AssessmentPeriod) {
 
 export async function assessmentWorkspace(repo: AcademyRepository, category: Category, filters: {
   kind: AssessmentKind; semesterKind?: SemesterKind; period?: AssessmentPeriod; categoryIds?: Set<string>;
+  loadPlayers?: (semester: SeasonSemester) => Promise<AssessmentPlayer[]>;
 }): Promise<AssessmentWorkspace> {
   const { school_id: schoolId, season_id: seasonId, id: categoryId } = category;
   const [semesters, frequency] = await Promise.all([
@@ -55,7 +61,7 @@ export async function assessmentWorkspace(repo: AcademyRepository, category: Cat
   const fullPeriod = { period_start: semester.start_date, period_end: semester.end_date };
   const fixedPeriodDate = today >= semester.start_date && today <= semester.end_date ? today : semester.end_date;
   const [allPlayers, baselines, allEvaluations, trainings] = await Promise.all([
-    repo.listPlayers(schoolId, { assignedCatIds: null }),
+    filters.loadPlayers ? filters.loadPlayers(semester) : repo.listPlayers(schoolId, { assignedCatIds: null }),
     repo.listSemesterBaselines(schoolId, { seasonId, kind: semester.kind }),
     repo.listPeriodicAssessments(schoolId, { seasonId, semesterKind: semester.kind }),
     frequency === 'training' ? repo.listTrainings(schoolId, {
@@ -64,7 +70,7 @@ export async function assessmentWorkspace(repo: AcademyRepository, category: Cat
   ]);
   const categoryEvaluations = allEvaluations.filter((item) => item.category_id === categoryId);
   const confirmedCategoryPlayers = new Set(categoryEvaluations.map((item) => item.player_id));
-  const active = (player: PlayerWithDetails) => player.status === 'active' || player.status === 'injured';
+  const active = (player: AssessmentPlayer) => player.status === 'active' || player.status === 'injured';
   const players = allPlayers.filter((player) => confirmedCategoryPlayers.has(player.id) ||
     (active(player) && playerInAssessmentPeriod(player, categoryId, fullPeriod)));
   const playerIds = new Set(players.map((player) => player.id));

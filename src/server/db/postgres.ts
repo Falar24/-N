@@ -42,7 +42,7 @@ function shouldUseSsl(connectionString: string): boolean {
   }
 }
 
-export function createPgPool(connectionString = process.env.DATABASE_URL): Pool {
+export function createPgPool(connectionString = process.env.DATABASE_URL, verifyTls = false): Pool {
   if (!connectionString || !connectionString.trim()) {
     throw new Error('DATABASE_URL environment variable is required to initialize PostgreSQL pool');
   }
@@ -55,7 +55,7 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
     max: Number(process.env.PG_POOL_MAX) || defaultPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: useSsl ? { rejectUnauthorized: false } : false,
+    ssl: useSsl ? { rejectUnauthorized: verifyTls } : false,
   });
   pool.on('error', (err) => {
     console.error('[PostgreSQL Pool Error]', err.message);
@@ -63,9 +63,27 @@ export function createPgPool(connectionString = process.env.DATABASE_URL): Pool 
   return pool;
 }
 
+export function createVerifiedPgPool(connectionString: string, ca?: string): Pool {
+  let url: URL;
+  try { url = new URL(connectionString); }
+  catch { throw new Error('Invalid PostgreSQL connection URI for verified TLS'); }
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname ||
+      [...url.searchParams].length || url.hash) {
+    throw new Error('Use a PostgreSQL connection URI without options for verified TLS');
+  }
+  configurePgTypeParsers();
+  return new pg.Pool({
+    connectionString, max: 3, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000,
+    ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
+  }).on('error', () => console.error('[Verified PostgreSQL Pool Error]'));
+}
+
 export function getPgPool(): Pool {
   if (!sharedPool) {
-    sharedPool = createPgPool();
+    const url = process.env.DATABASE_URL?.trim();
+    sharedPool = process.env.DATABASE_LEGACY_VERIFY_TLS === 'true' && url
+      ? createVerifiedPgPool(url, process.env.DATABASE_TLS_CA_PEM?.replace(/\\n/g, '\n'))
+      : createPgPool();
   }
   return sharedPool;
 }

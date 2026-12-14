@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { accounts, makeManifest } from '../scripts/demo-school-data.ts';
 import { makePackages, readIdentity } from '../scripts/generate-demo-school-sql.ts';
@@ -100,6 +101,14 @@ test('static package contract keeps guards before writes, rejects row drift, and
   }
 });
 
+// The package writes only manifest tables and the schools anchor. Identity
+// tables can be locked and read without making their write triggers executable.
+function demoWritableTriggers(sql: string, tables: string[]) {
+  const writable = new Set([...tables, 'schools']);
+  return [...sql.matchAll(/CREATE TRIGGER (\w+)\s+[^;]+?\bON public\.(\w+)\s+[^;]+?EXECUTE FUNCTION public\.(\w+)\(\)/g)]
+    .filter(([, , relation]) => writable.has(relation));
+}
+
 test('all generated tables and required roster/evaluation triggers are present in checked-in migrations', async () => {
   const dir = new URL('../supabase/migrations/', import.meta.url);
   const filenames = (await readdir(dir)).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
@@ -108,9 +117,21 @@ test('all generated tables and required roster/evaluation triggers are present i
   for (const table of manifest.orderedTables) {
     assert.match(migrations, new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?public\\.${table}\\s*\\(`, 'i'));
   }
-  for (const match of migrations.matchAll(/CREATE TRIGGER (\w+)\b/g)) {
-    assert.match(seed, new RegExp(`'${match[1]}'`));
+  const triggers = demoWritableTriggers(migrations, manifest.orderedTables);
+  assert.ok(triggers.some(([, name]) => name === 'validate_confirmed_training_attendance'));
+  const fingerprints = /trigger_fingerprints CONSTANT jsonb := '([^']+)'/.exec(seed)?.[1];
+  assert.ok(fingerprints);
+  const knownFunctions = JSON.parse(fingerprints);
+  for (const [, trigger, , routine] of triggers) {
+    assert.match(knownFunctions[routine], /^[a-f0-9]{32}$/);
+    if (trigger !== routine) assert.match(seed, new RegExp(`'${trigger}'`));
   }
+  assert.match(seed, /ELSE t\.tgname/);
+  const individualBody = [...migrations.matchAll(/CREATE (?:OR REPLACE )?FUNCTION public\.academy_lock_individual_write\(\)[^$]*\$\$([\s\S]*?)\$\$/g)].at(-1)?.[1];
+  assert.ok(individualBody);
+  assert.equal(knownFunctions.academy_lock_individual_write, createHash('md5').update(individualBody.trim()).digest('hex'));
+  assert.match(migrations, /CREATE TRIGGER invalidate_changed_work_session_identity/);
+  assert.doesNotMatch(seed, /'invalidate_changed_work_session_identity'/);
   assert.match(migrations, /training_roster_members[\s\S]+REFERENCES public.training_roster_revisions/);
 });
 
@@ -204,7 +225,7 @@ test('each application trigger keeps the function binding defined in the migrati
   const dir = new URL('../supabase/migrations/', import.meta.url);
   const filenames = (await readdir(dir)).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
   const migrations = (await Promise.all(filenames.map(name => readFile(new URL(name, dir), 'utf8')))).join('\n');
-  const { seedTransactionTest } = await makePackages(fixture);
+  const { seedTransactionTest, manifest } = await makePackages(fixture);
   const binding = /p\.proname <> CASE\s+([\s\S]*?)END\s+OR l\.lanname/.exec(seedTransactionTest)?.[1];
   assert.ok(binding);
   assert.match(binding, /WHEN t\.tgname = 'trg_' \|\| c\.relname \|\| '_updated_at' THEN 'set_updated_at'/);
@@ -214,7 +235,7 @@ test('each application trigger keeps the function binding defined in the migrati
     const triggers = names ? [...names.matchAll(/'(\w+)'/g)].map(([, trigger]) => trigger) : [name];
     for (const trigger of triggers) aliases.set(trigger, fn);
   }
-  for (const [, trigger, fn] of migrations.matchAll(/CREATE TRIGGER (\w+)\s+[^;]+?EXECUTE FUNCTION public\.(\w+)\(\)/g)) {
+  for (const [, trigger, , fn] of demoWritableTriggers(migrations, manifest.orderedTables)) {
     assert.equal(aliases.get(trigger) ?? trigger, fn, trigger);
   }
 });

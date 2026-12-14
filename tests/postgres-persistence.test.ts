@@ -76,6 +76,8 @@ function createStatefulPgPool(): PgConnectionLike {
 
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
       rows = [];
+    } else if (sql === "SELECT to_regclass('public.user_auth_security') AS security") {
+      rows = [{ security: null }];
     } else if (sql === 'SELECT 1') {
       rows = [{ '?column?': 1 }];
     } else if (sql.startsWith('SELECT 1 FROM public.revoked_tokens WHERE jti = $1')) {

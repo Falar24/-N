@@ -91,3 +91,35 @@ Codex primarni agent, Gemini alternativni agent prema kvoti, ChatGPT za koordina
 - [ ] Vlasnički pregled i odobrenje Pull Requesta. Provjera RLS-a na stvarnoj bazi ostaje izvan ovog zadatka.
 
 - [x] Završna dorada skupina stupaca, prijeloma A4, čitljivosti razvojne matrice, lokalizacije napretka i zadanog sortiranja pregleda igrača.
+
+## Višestruke škole i korisničke uloge
+
+- [x] Faza 0B.1. Inventar repozitorija, priprema audita samo za čitanje i plan prijelaza.
+- [ ] Potvrditi stvarne migracije i ovlasti, Auth ponašanje, dostavu poruka i kompatibilnost manifesta NK Demo.
+- [ ] Nakon odobrenja provesti Etapu A s proširenom shemom i novom autorizacijom uz postojeći opseg računa. Zasebno odobriti Etapu B za višestruke uloge, članstva, promjenu konteksta i pozive.
+- [ ] Faza 0C. Zasebno definirati trajno brisanje prethodno deaktivirane škole uz očuvanje globalnih računa.
+
+- [x] Zaključiti migracijsku analizu 0B.1 za dostupne dokaze, arhivirati 0005 i popisati zasebne produkcijske uvjete.
+- [ ] Prije produkcijske migracije razriješiti preostale razlike sheme, uspostaviti pouzdanu početnu evidenciju i provjeriti očuvanje NK Demo.
+- [ ] U 0B.4 potvrditi efektivnu aplikacijsku ulogu i autentificirani Data API te otkloniti preširoke zadane privilegije. Prije aktivacije potvrditi i održivu vanjsku Auth dostavu.
+- [x] Lokalno izvesti odobrenu fazu 0B.2. Aditivna struktura, transakcijski prijenos i sintetičke PostgreSQL 17 provjere.
+- [x] Lokalno izvesti 0B.3. Globalni Auth identitet, verzionirani kontekst, opoziv i audit. Zadržati isključenu produkcijsku aktivaciju.
+- [x] Lokalni pilot 0B.4 za profil škole, sezone i kategorije te provjere PostgreSQL runtimea i zaštite administratora.
+- [ ] Dovršiti 0B.4 za sve ostale poslovne module, povijesne podatke, skupne mutacije i izvoze. Razriješiti legacy RLS, Data API, završno usklađivanje i NK Demo prije aktivacije.
+
+- [x] Lokalno izvesti 0B.4.2 za administraciju postojećih škola i matične podatke. Kreiranje škole i dodjele trenera čekaju 0B.5.
+- [x] Lokalno izvesti 0B.4.3 za treninge, potvrđene popise, prisutnost, pravila i disciplinu treninga.
+- [x] Lokalno izvesti 0B.4.4 za performanse, početne, periodične i završne evaluacije te individualni razvoj.
+- [x] Lokalno izvesti 0B.4.5 za utakmice, turnire, nastupe, disciplinu i evaluacije.
+- [x] Lokalno izvesti 0B.4.6 za Dashboard, analitiku i izvješća.
+- [x] Lokalno izvesti 0B.4.7 za roditeljski portal i izvješća te ispraviti zbirne brojače.
+- [x] Lokalno izvesti 0B.4.8 za završnu konsolidaciju poslovne autorizacije.
+- [x] Lokalno konsolidirati 0B.5.4 i potvrditi inventar, izolaciju i konkurentne administrativne operacije.
+- [x] Lokalno povezati prijavu, aktivaciju računa i odabir konteksta u podfazi 0B.6.1.
+- [x] Lokalno povezati promjenu i obnovu radnog konteksta te sinkronizaciju kartica u 0B.6.2.
+- [x] Lokalno povezati školsko i sistemsko administracijsko sučelje u 0B.6.3.
+- [x] Lokalno konsolidirati fazu 0B.6, provjeriti izolaciju i administratorske tokove te izvršiti cjelovite provjere.
+- Zasebna faza 0B.7 ukinuta je. Zadržani su rezultati provjera iz 0B.6.4.
+- [x] Pripremiti [operativni plan 0B.8](docs/0B.8-production-cutover.md).
+- [ ] Zasebno odobriti izvršavanje migracije, objavu i produkcijsku aktivaciju prema planu 0B.8.
+- [ ] Potvrditi stvarni Supabase Auth, dostavu e-pošte i oporavak na odobrenom okruženju prije produkcijske aktivacije. [Tehnički pregled spremnosti](docs/multi-school-multi-role-design.md#0b48--konsolidacija-i-spremnost-za-0b5)

@@ -7,10 +7,12 @@ import { abilityFields } from '../shared/scoring.ts';
 import { UserRole, type PublicUser } from '../shared/types.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
 
+type ParentReportActor = Pick<PublicUser, 'id' | 'school_id' | 'role' | 'first_name' | 'last_name'>;
+
 function deny(): never { throw new RepositoryError(403, 'Child is outside the authorized report scope'); }
 function invalid(message: string): never { throw new RepositoryError(400, message); }
 
-export async function listReportChildren(repo: AcademyRepository, user: PublicUser) {
+export async function listReportChildren(repo: AcademyRepository, user: ParentReportActor) {
   if (user.role !== UserRole.PARENT) return deny();
   const ids = await repo.getLinkedPlayerIdsForParent(user.id, user.school_id);
   const players = await Promise.all([...ids].map((id) => repo.getPlayerById(id)));
@@ -18,7 +20,7 @@ export async function listReportChildren(repo: AcademyRepository, user: PublicUs
     ? [{ id: player.id, name: `${player.first_name} ${player.last_name}` }] : []);
 }
 
-export async function parentReportScope(repo: AcademyRepository, schoolId: string, user: PublicUser, playerId: string, categoryId?: string) {
+export async function parentReportScope(repo: AcademyRepository, schoolId: string, user: ParentReportActor, playerId: string, categoryId?: string) {
   if (user.role === UserRole.PARENT) {
     if (user.school_id !== schoolId || !(await repo.getLinkedPlayerIdsForParent(user.id, schoolId)).has(playerId)) return deny();
   } else if (user.role !== UserRole.SUPERADMIN && user.school_id !== schoolId) return deny();
@@ -33,14 +35,15 @@ export async function parentReportScope(repo: AcademyRepository, schoolId: strin
   const categories = (await Promise.all(categoryIds.map((id) => repo.getCategoryById(id))))
     .filter((category) => category !== null).filter((category) => category.school_id === schoolId);
   if (!categories.length) return deny();
-  const player = await repo.getPlayerById(playerId);
+  const player = repo.getPlayerForParentReport ? await repo.getPlayerForParentReport(schoolId, playerId, categoryIds)
+    : await repo.getPlayerById(playerId);
   if (!player || player.school_id !== schoolId) return deny();
   const seasons = (await repo.listSeasons(schoolId)).filter((season) => categories.some((category) => category.season_id === season.id));
   const semesters = (await Promise.all(seasons.map((season) => repo.listSemesters(schoolId, season.id)))).flat();
   return { school, player, categories, seasons, semesters };
 }
 
-export async function buildParentReport(repo: AcademyRepository, schoolId: string, user: PublicUser, config: ReportConfiguration): Promise<GeneratedReport> {
+export async function buildParentReport(repo: AcademyRepository, schoolId: string, user: ParentReportActor, config: ReportConfiguration): Promise<GeneratedReport> {
   const parent = user.role === UserRole.PARENT;
   const { playerId, categoryId, language } = config;
   if (config.template !== 'parent' || !playerId || config.source || config.tournamentId || config.trainingStatus) {

@@ -6,6 +6,8 @@ export interface VerifiedSupabaseToken {
   authUserId: string;
   email: string | null;
   tokenJti: string;
+  emailConfirmed?: boolean;
+  workSession?: { id: string; passwordAuthenticatedAt: number; expiresAt: number };
 }
 
 export interface CreateSupabaseUserParams {
@@ -15,6 +17,7 @@ export interface CreateSupabaseUserParams {
   lastName: string;
   schoolId: string;
   role: UserRole;
+  emailConfirmed?: boolean;
   active: boolean;
 }
 
@@ -28,6 +31,13 @@ export interface UpdateSupabaseUserParams {
   active?: boolean;
 }
 
+interface SupabasePasswordSignIn {
+  accessToken: string;
+  refreshToken?: string;
+  authUserId: string;
+  email: string | null;
+}
+
 export interface SupabaseAuthProvider {
   isEnabled(): boolean;
   canProvisionUsers(): boolean;
@@ -35,10 +45,12 @@ export interface SupabaseAuthProvider {
   signInWithPassword(
     email: string,
     password: string
-  ): Promise<{ accessToken: string; authUserId: string; email: string | null } | null>;
+  ): Promise<SupabasePasswordSignIn | null>;
   createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }>;
   updateAuthUser(authUserId: string, params: UpdateSupabaseUserParams): Promise<void>;
   deleteAuthUser(authUserId: string): Promise<void>;
+  sendAccountConfirmation?(email: string): Promise<void>;
+  sendAccountInvitation?(email: string): Promise<'manual' | 'sent' | 'unavailable'>;
 }
 
 function extractJwtRevocationId(token: string): string {
@@ -62,10 +74,39 @@ function extractJwtRevocationId(token: string): string {
   return `sb-tok:${crypto.createHash('sha256').update(token).digest('hex')}`;
 }
 
+// Called only after Supabase has verified this exact token and returned its user.
+function verifiedWorkSession(token: string, authUserId: string): VerifiedSupabaseToken['workSession'] {
+  const segments = token.split('.');
+  if (segments.length !== 3 || !segments[1]) return;
+  try {
+    const claims = JSON.parse(Buffer.from(segments[1], 'base64url').toString('utf8'));
+    if (claims.sub !== authUserId || claims.role !== 'authenticated' ||
+      typeof claims.session_id !== 'string' ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(claims.session_id) ||
+      !Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+      claims.exp <= Math.floor(Date.now() / 1000) || !Array.isArray(claims.amr)) return;
+
+    const passwordTimes = claims.amr
+      .filter((entry: { method?: string; timestamp?: number } | null) =>
+        entry?.method === 'password' && typeof entry.timestamp === 'number' &&
+        Number.isSafeInteger(entry.timestamp) && entry.timestamp > 0 && entry.timestamp <= claims.iat)
+      .map((entry: { timestamp: number }) => entry.timestamp);
+    if (!passwordTimes.length) return;
+    return {
+      id: claims.session_id,
+      passwordAuthenticatedAt: Math.min(...passwordTimes),
+      expiresAt: claims.exp,
+    };
+  } catch {
+    return;
+  }
+}
+
 export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   private readonly url: string;
   private readonly anonKey: string;
   private readonly serviceRoleKey: string;
+  private readonly invitationRedirect: string;
   private verifierClient: SupabaseClient | null = null;
   private adminClient: SupabaseClient | null = null;
 
@@ -73,6 +114,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     this.url = env.SUPABASE_URL?.trim() ?? '';
     this.anonKey = env.SUPABASE_ANON_KEY?.trim() ?? '';
     this.serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
+    this.invitationRedirect = env.SUPABASE_INVITATION_REDIRECT_URL?.trim() ?? '';
   }
 
   public isEnabled(): boolean {
@@ -124,6 +166,8 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
         authUserId: data.user.id,
         email: data.user.email ? data.user.email.trim().toLowerCase() : null,
         tokenJti: extractJwtRevocationId(token),
+        emailConfirmed: Boolean(data.user.email_confirmed_at),
+        workSession: verifiedWorkSession(token, data.user.id),
       };
     } catch {
       return null;
@@ -133,7 +177,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   public async signInWithPassword(
     email: string,
     password: string
-  ): Promise<{ accessToken: string; authUserId: string; email: string | null } | null> {
+  ): Promise<SupabasePasswordSignIn | null> {
     if (!this.isEnabled()) return null;
     // Create a short-lived stateless client per password sign-in so auth state never leaks across requests
     const key = this.anonKey || this.serviceRoleKey;
@@ -153,9 +197,22 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     }
     return {
       accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token,
       authUserId: data.user.id,
       email: data.user.email ? data.user.email.trim().toLowerCase() : null,
     };
+  }
+
+  public async sendAccountInvitation(email: string): Promise<'manual' | 'sent' | 'unavailable'> {
+    if (!this.invitationRedirect) return 'manual';
+    if (!this.canProvisionUsers() || new URL(this.invitationRedirect).protocol !== 'https:') return 'unavailable';
+    const { error } = await this.getAdminClient().auth.admin.inviteUserByEmail(email, { redirectTo: this.invitationRedirect });
+    return error ? 'unavailable' : 'sent';
+  }
+
+  public async sendAccountConfirmation(email: string): Promise<void> {
+    const { error } = await this.getVerifierClient().auth.resend({ type: 'signup', email });
+    if (error) throw new Error('Account confirmation unavailable');
   }
 
   public async createAuthUser(params: CreateSupabaseUserParams): Promise<{ authUserId: string }> {
@@ -163,16 +220,13 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     const { data, error } = await admin.auth.admin.createUser({
       email: params.email.trim().toLowerCase(),
       password: params.password,
-      email_confirm: true,
+      email_confirm: params.emailConfirmed ?? true,
       ban_duration: params.active ? 'none' : '876000h',
       user_metadata: {
         first_name: params.firstName,
         last_name: params.lastName,
       },
-      app_metadata: {
-        school_id: params.schoolId,
-        role: params.role,
-      },
+      ...(params.emailConfirmed === false ? {} : { app_metadata: { school_id: params.schoolId, role: params.role } }),
     });
 
     if (error || !data.user?.id) {
@@ -229,7 +283,8 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
   public async deleteAuthUser(authUserId: string): Promise<void> {
     if (!this.canProvisionUsers() || !authUserId) return;
     const admin = this.getAdminClient();
-    await admin.auth.admin.deleteUser(authUserId);
+    const { error } = await admin.auth.admin.deleteUser(authUserId);
+    if (error) throw new Error('Auth identity cleanup unavailable');
   }
 }
 

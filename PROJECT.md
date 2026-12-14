@@ -39,3 +39,31 @@ Arhiva taga `stable-2026-12-03` pregledana je pri izradi dokumentacije, kao i pa
 
 - Portretni ispis napretka ponavlja kategoriju, sezonu, polusezonu i izvor evaluacije u svakoj skupini stupaca. Ako se identifikacijske vrijednosti ponavljaju, ispis dodaje redni broj retka u svakoj skupini. Zaglavlja sekcija ostaju s opisom i početkom sadržaja, a dugačke tablice nastavljaju se preko stranica.
 - Dashboard i osnovni pregled Analitike prikazuju predznak i najviše dvije decimale napretka. Oznaka opisuje prosjek promjena od početne do posljednje usporedive evaluacije po igraču među svim izvorima.
+
+## Višestruke škole i korisničke uloge
+
+Faza 0B.1 priprema inventar, ručni audit i plan prijelaza na jedan globalni račun s više članstava i uloga. Aplikacija još koristi postojeći model jedne škole i uloge po računu. Planirane ovlasti, pozivi, sesije, dvije etape objave i preduvjeti dokumentirani su u [tehničkom nacrtu](docs/multi-school-multi-role-design.md).
+
+Završni nalazi 0B.1 bilježe PostgreSQL 17.12, uredne veze identiteta, ručno primijenjene migracije bez evidencije te pronađeni izvornik 0005 izvan aktivnog niza. [Tehnički nacrt](docs/multi-school-multi-role-design.md#završni-produkcijski-nalazi-faze-0b1) razdvaja potvrđene postavke od provjera koje još blokiraju zatvaranje faze.
+
+Završni migracijski presjek potvrđuje povijesno izvršenje 0005 prema potvrdi vlasnika, uz zaseban status današnje sheme. Izvorna 0005 arhivirana je izvan aktivnih migracija. Lokalna 0B.2 tehnički je spremna za početak nakon odobrenja. Uspostava produkcijske evidencije i aktivacija imaju odvojene uvjete. [Migracijski presjek](docs/multi-school-multi-role-design.md#završni-migracijski-presjek-0b1)
+
+Faza 0B.2 lokalno dodaje pripremne tablice i transakcijski prijenos u migracijama 0011 i 0012. Naslijeđena aplikacija i dalje određuje ovlasti. Aktivacija, konačno usklađivanje izvora, produkcijska migracijska evidencija i kompatibilnost paketa za uklanjanje NK Demo zahtijevaju zasebne provjere. [Implementacija 0B.2](docs/multi-school-multi-role-design.md#implementirana-lokalna-faza-0b2)
+
+Faza 0B.3 lokalno uvodi Supabase autentifikaciju povezanu preko Auth UUID-a i jedan verzionirani kontekst po radnoj sesiji. Ovaj način rada zahtijeva serversku lokalnu aktivaciju. Poslovni moduli ostaju na postojećem načinu rada do njihove zasebne prilagodbe. [Implementacija 0B.3](docs/multi-school-multi-role-design.md#implementirana-lokalna-faza-0b3)
+
+Faza 0B.4 djelomično je izvedena kao lokalni pilot za profil škole, sezone i kategorije, uz transakcijski kontekst i zasebnu PostgreSQL ulogu. Ostali poslovni putovi ostaju blokirani u novom načinu rada. [Inventar ruta i repozitorija](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.2 proširuje novo sučelje API-ja na administraciju škola, sezone, polugodišta, kategorije i matične podatke igrača. Kreiranje škole i dodjele trenera čekaju 0B.5. Ostale sportske rute ostaju blokirane prema podfazama u [tehničkom nacrtu](docs/multi-school-multi-role-design.md#0b4--redoslijed-lokalnih-podfaza).
+
+Lokalna podfaza 0B.4.3 prilagođava treninge, potvrđene popise, prisutnost i verzije pravila. Disciplinske rute dopuštaju samo treninge. [Aktualni inventar](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.4 obuhvaća performanse, početne i periodične evaluacije te individualne razvojne planove. Pregled napretka filtrira zapise prema njihovoj školi, sezoni i povijesnoj kategoriji. Rute za evaluaciju utakmica i turnira te zbirni pregled ocjena čekaju 0B.4.5. [Aktualni inventar](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.5 uključuje utakmice, turnire, evaluacije događaja i zbirnu evidenciju ocjena. [Aktualni inventar](docs/multi-school-business-inventory.md)
+
+Podfaza 0B.4.6 lokalno primjenjuje poslovni kontekst na Dashboard, analitiku i izvješća. Svaki izvoz ponovno provjerava ovlasti. SUPERADMIN vidi zbirni Dashboard. [Inventar ruta](docs/multi-school-business-inventory.md)
+
+Lokalna podfaza 0B.4.7 veže roditeljski portal i izvoze uz aktivnu roditeljsku ulogu i poveznice u odabranoj školi. Zbirni brojači koriste globalne uloge i školska članstva. [Inventar ruta](docs/multi-school-business-inventory.md)
+
+Podfaza 0B.4.8 lokalno učvršćuje runtime provjere, povijest discipline i roditeljske projekcije. Četiri rute upravljanja školama i korisnicima čekaju 0B.5. [Tehnički pregled](docs/multi-school-multi-role-design.md#0b48--konsolidacija-i-spremnost-za-0b5)

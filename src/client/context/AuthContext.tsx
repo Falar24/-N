@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { WorkSelection, WorkSnapshot } from '../lib/work-session.ts';
 import type { PublicUser, School } from '../../shared/types.ts';
 import { translations, type Language } from '../i18n/translations.ts';
 import { ApiError, apiRequest } from '../lib/api.ts';
@@ -10,8 +11,17 @@ interface AuthState {
   school: School | null;
 }
 
-interface AuthContextValue extends AuthState {
+export interface AuthContextValue extends AuthState {
   initializing: boolean;
+  work?: {
+    snapshot: WorkSnapshot | null;
+    choosing: boolean;
+    notice: string | null;
+    open: () => void;
+    close: () => void;
+    select: (selection: WorkSelection) => Promise<void>;
+    changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  };
   language: Language;
   setLanguage: (lang: Language) => void;
   t: (typeof translations)['hr'] | (typeof translations)['en'];
@@ -22,7 +32,7 @@ interface AuthContextValue extends AuthState {
   clearSession: () => void;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguage] = useState<Language>('hr');

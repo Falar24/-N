@@ -378,6 +378,7 @@ export interface AcademyRepository {
   findUserById(userId: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
   findUserByAuthUserId(authUserId: string): Promise<User | null>;
+  requiresPasswordChange?(userId: string): Promise<boolean>;
   linkAuthUserId(userId: string, authUserId: string): Promise<void>;
   toPublicUser(user: User, includeAssignments?: boolean): Promise<PublicUser>;
   getAssignedCategoryIdsForCoach(userId: string, schoolId: string): Promise<Set<string>>;
@@ -443,6 +444,7 @@ export interface AcademyRepository {
       status?: string;
     }
   ): Promise<PlayerWithDetails[]>;
+  getPlayerForParentReport?(schoolId: string, playerId: string, categories: string[]): Promise<Player | null>;
   getPlayerCategoryIdsForReport(schoolId: string, playerId: string): Promise<Set<string>>;
   getPlayerById(playerId: string): Promise<Player | null>;
   getPlayerDetailsById(playerId: string): Promise<PlayerWithDetails | null>;
@@ -527,6 +529,8 @@ export interface AcademyRepository {
   ): Promise<DevelopmentPlanWithDetails | null>;
 
   // Matches & Appearances
+  getCompetitionPlayer?(kind: 'match' | 'tournament', event: string, player: string):
+    Promise<Pick<Player, 'id' | 'school_id' | 'first_name' | 'last_name'> & { category_id: string | null } | null>;
   getPlayerMatchHistory(
     playerId: string,
     schoolId: string,

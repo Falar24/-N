@@ -3,12 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { WorkspaceModuleBoundary, WorkspaceModuleLoading } from './client/components/WorkspaceModuleBoundary.tsx';
 import { AppShell, type NavSection } from './client/components/AppShell.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
 import { LoginView } from './client/components/LoginView.tsx';
 import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
+import { WorkAuthProvider } from './client/context/WorkAuthProvider.tsx';
+import { WorkAccountView } from './client/components/WorkAccountView.tsx';
+import { expectedRuntime, workSessionsEnabled } from './client/lib/supabase.ts';
 import { initialDashboardFilters, type DashboardNavigate, type NavigationContext } from './client/lib/dashboard-navigation.ts';
 import { UserRole } from './shared/types.ts';
 
@@ -26,12 +29,15 @@ const SettingsView = lazy(() => import('./client/components/SettingsView.tsx').t
 const TrainingsView = lazy(() => import('./client/components/TrainingsView.tsx').then((module) => ({ default: module.TrainingsView })));
 const UsersView = lazy(() => import('./client/components/UsersView.tsx').then((module) => ({ default: module.UsersView })));
 
+const SchoolAdministration = lazy(() => import('./client/components/administration/SchoolAdministration.tsx').then((module) => ({ default: module.SchoolAdministration })));
+const SystemAdministration = lazy(() => import('./client/components/administration/SystemAdministration.tsx').then((module) => ({ default: module.SystemAdministration })));
+
 function AuthenticatedWorkspace() {
-  const { initializing, token, user, language } = useAuth();
+  const { initializing, token, user, language, work } = useAuth();
   if (initializing) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm font-medium text-slate-600">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-900 flex items-center justify-center p-6">
+        <div role="status" className="text-sm font-medium text-slate-600 dark:text-slate-200">
           {language === 'hr' ? 'Provjera korisničke sesije...' : 'Verifying session...'}
         </div>
       </div>
@@ -43,11 +49,13 @@ function AuthenticatedWorkspace() {
   }
 
   const assignments = user.assigned_categories?.map((item) => item.category_id).sort().join(',') ?? '';
-  return <Workspace key={[user.id, user.school_id, user.role, assignments].join(':')} role={user.role} />;
+  return <Workspace key={[user.id, user.school_id, user.role, assignments, work ? token : null, work?.snapshot?.contextVersion].join(':')} role={user.role} />;
 }
 
 function Workspace({ role }: { role: UserRole }) {
-  const { language } = useAuth();
+  const { language, work } = useAuth();
+  const contextKind = work?.snapshot?.context?.kind;
+  const system = contextKind === 'system';
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
@@ -60,7 +68,11 @@ function Workspace({ role }: { role: UserRole }) {
   const { section: activeSection, context, sequence } = navigation;
   // Route-level role guard in client SPA (paired with strict server-side enforcement)
   const resolvedSection: NavSection =
-    role === UserRole.PARENT
+    system
+      ? (activeSection === 'school' || activeSection === 'users' ? activeSection : 'dashboard')
+      : contextKind === 'school_administration'
+        ? (activeSection === 'school' ? 'school' : 'dashboard')
+        : role === UserRole.PARENT
       ? activeSection === 'settings'
         ? 'settings'
         : 'dashboard'
@@ -89,8 +101,8 @@ function Workspace({ role }: { role: UserRole }) {
             ) : (
               <DashboardView filters={filters} onFilters={setFilters} onNavigate={navigate} />
             ))}
-          {resolvedSection === 'school' && <SchoolView />}
-          {resolvedSection === 'users' && <UsersView />}
+          {resolvedSection === 'school' && (system ? <SystemAdministration section="schools" /> : <SchoolView />)}
+          {resolvedSection === 'users' && (system ? <SystemAdministration section="users" /> : work && role === UserRole.SCHOOL_ADMIN ? <SchoolAdministration /> : <UsersView />)}
           {resolvedSection === 'categories' && <CategoriesView />}
           {resolvedSection === 'players' && <PlayersView key={sequence} context={context} />}
           {resolvedSection === 'trainings' && <TrainingsView key={sequence} context={context} onOpenAttendance={(trainingId) => navigate('attendance', { trainingId })} />}
@@ -115,6 +127,27 @@ function Workspace({ role }: { role: UserRole }) {
 }
 
 export default function App() {
+  const checkRuntime = import.meta.env.PROD || expectedRuntime === 'production-work';
+  const [runtime, setRuntime] = useState(!checkRuntime ? 'ready' : 'pending');
+  useEffect(() => {
+    if (!checkRuntime) return;
+    const controller = new AbortController();
+    void fetch('/api/runtime-mode', { cache: 'no-store', signal: controller.signal }).then(async (response) => {
+      if (response.status === 404 && expectedRuntime === 'legacy') return 'legacy';
+      if (!response.ok) throw new Error('Runtime unavailable');
+      return (await response.json()).mode;
+    }).then((mode) => {
+      if (!controller.signal.aborted) setRuntime(mode === expectedRuntime ? 'ready' : 'failed');
+    }).catch(() => { if (!controller.signal.aborted) setRuntime('failed'); });
+    return () => controller.abort();
+  }, [checkRuntime]);
+  if (runtime !== 'ready') return <main className="p-6 dark:text-slate-100" role="status">
+    {runtime === 'pending' ? 'Provjera sustava… / Checking configuration…'
+      : 'Konfiguracija aplikacije nije dostupna ili usklađena. / Application configuration is unavailable or mismatched.'}
+  </main>;
+  if (workSessionsEnabled) {
+    return <WorkAuthProvider><WorkAccountView><AuthenticatedWorkspace /></WorkAccountView></WorkAuthProvider>;
+  }
   return (
     <AuthProvider>
       <AuthenticatedWorkspace />

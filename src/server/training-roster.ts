@@ -5,10 +5,10 @@ import { attendanceCoverageForRecords } from './training-attendance-coverage.ts'
 import { attendanceStatus } from './analytics.ts';
 import { RepositoryError, type AcademyRepository } from './db/repository.ts';
 
-export const canConfirmTrainingRoster = (user: PublicUser) =>
+export const canConfirmTrainingRoster = (user: Pick<PublicUser, 'role' | 'id'>) =>
   user.role === 'SCHOOL_ADMIN' || user.role === 'HEAD_COACH';
 
-export async function trainingRosterDetails(repo: AcademyRepository, training: TrainingSession, user: PublicUser): Promise<TrainingRosterDetails> {
+export async function trainingRosterDetails(repo: AcademyRepository, training: TrainingSession, user: Pick<PublicUser, 'role' | 'id'>): Promise<TrainingRosterDetails> {
   const assigned = user.role === 'HEAD_COACH' || user.role === 'ASSISTANT_COACH'
     ? await repo.getAssignedCategoryIdsForCoach(user.id, training.school_id) : null;
   const [revisions, membership, data, evidence, discipline, available] = await Promise.all([
@@ -60,7 +60,7 @@ export async function trainingRosterDetails(repo: AcademyRepository, training: T
   };
 }
 
-export async function confirmTrainingRoster(repo: AcademyRepository, training: TrainingSession, user: PublicUser, body: unknown) {
+export async function confirmTrainingRoster(repo: AcademyRepository, training: TrainingSession, user: Pick<PublicUser, 'role' | 'id'>, body: unknown) {
   if (!canConfirmTrainingRoster(user)) throw new RepositoryError(403, 'Only school administrators and assigned head coaches can confirm rosters');
   if (training.status === 'cancelled') throw new RepositoryError(409, 'A cancelled training cannot be confirmed');
   const { version, playerIds, reason } = (body ?? {}) as Record<string, unknown>;
