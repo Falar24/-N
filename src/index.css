@@ -28,3 +28,57 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+.academy-shell {
+  padding-inline: env(safe-area-inset-left, 0) env(safe-area-inset-right, 0);
+}
+
+.academy-shell > div > header {
+  padding-top: env(safe-area-inset-top, 0);
+  overflow-wrap: anywhere;
+}
+
+.academy-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+.academy-content :where(input, select, textarea) {
+  max-inline-size: 100%;
+}
+
+.academy-content :where(.overflow-x-auto, .overflow-auto) {
+  max-inline-size: 100%;
+  overscroll-behavior-inline: contain;
+}
+
+@media (max-width: 639px) {
+  .academy-shell > div > header {
+    flex-wrap: wrap;
+  }
+  .academy-content {
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .academy-content :where(.fixed.inset-0:not(.pointer-events-none)) {
+    max-height: 100dvh;
+    overflow-y: auto;
+  }
+  .academy-content :where(.fixed.inset-0) > :where(div, section, form) {
+    max-inline-size: 100%;
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+  }
+  .academy-content :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: 1rem;
+  }
+}
+
+@media print {
+  .academy-content {
+    padding: 0;
+  }
+}
+
+#root {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}

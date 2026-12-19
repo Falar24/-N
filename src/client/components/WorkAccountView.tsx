@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Building2, ShieldCheck } from 'lucide-react';
+import { InstallApp } from './InstallApp.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError, apiRequest } from '../lib/api.ts';
 import { supabaseClient } from '../lib/supabase.ts';
@@ -218,6 +219,7 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
           </form>
         )}
         <footer className="mt-4 flex flex-wrap gap-2">
+          {!snapshot && !invitationOpen && <InstallApp hr={hr} />}
           {!invitationOpen && !passwordRequired && <button className={secondary} disabled={busy} onClick={() => { setFeedback(null); setInvitationOpen(true); }}>{l('Otvori pozivnicu', 'Open invitation')}</button>}
           {choosing && token && !invitationOpen && !passwordRequired &&
             <button className={secondary} disabled={busy} onClick={work.close}>{l('Povratak u radni kontekst', 'Return to workspace')}</button>}
