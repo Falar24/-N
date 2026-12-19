@@ -62,7 +62,9 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
-  const [displayMode, setDisplayMode] = useState(() => readWorkspaceDisplay(userId));
+  const canChooseDisplay = role !== UserRole.PARENT;
+  const [displayMode, setDisplayMode] = useState(() => canChooseDisplay ? readWorkspaceDisplay(userId) : 'full');
+  const quickDisplay = canChooseDisplay && displayMode === 'quick';
   const [showQuick, setShowQuick] = useState(true);
   const edited = useRef(false);
   function changeDisplay(next: WorkspaceDisplay) {
@@ -73,7 +75,7 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
   const [filters, setFilters] = useState(initialDashboardFilters);
   const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(null);
   const navigate: DashboardNavigate = (section, context) => {
-    if (displayMode === 'quick' && showQuick && edited.current && !window.confirm(language === 'hr'
+    if (quickDisplay && showQuick && edited.current && !window.confirm(language === 'hr'
       ? 'Neke izmjene možda nisu spremljene. Želite li napustiti ovaj prikaz?'
       : 'Some changes may be unsaved. Leave this view?')) return;
     edited.current = false;
@@ -108,19 +110,19 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
 
   return (
     <AppShell activeSection={resolvedSection} onSelectSection={navigate}>
-      <div className="mb-4 flex flex-wrap gap-2 print:hidden">
+      {canChooseDisplay && <div className="mb-4 flex flex-wrap gap-2 print:hidden">
         {(['full', 'quick'] as const).map((mode) => <button key={mode} type="button" aria-pressed={displayMode === mode}
           className={`min-h-11 rounded-lg border px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-navy-900 ${displayMode === mode
             ? 'border-[#15803D] bg-[#15803D] text-[#FFFFFF]'
             : 'border-[#D1D5DB] bg-[#FFFFFF] text-[#000000]'}`}
           onClick={() => changeDisplay(mode)}>{mode === 'quick' ? (language === 'hr' ? 'Brzi pristup' : 'Quick access')
             : (language === 'hr' ? 'Cjeloviti prikaz' : 'Full view')}</button>)}
-      </div>
-      {displayMode === 'quick' && showQuick && <QuickAccess onNavigate={navigate} categoryId={filters.query.categoryId}
+      </div>}
+      {quickDisplay && showQuick && <QuickAccess onNavigate={navigate} categoryId={filters.query.categoryId}
         selectCategory={(categoryId) => setFilters((previous) => ({
           ...previous, query: { ...previous.query, categoryId, seasonId: undefined },
         }))} />}
-      <div hidden={displayMode === 'quick' && showQuick} onChangeCapture={(event) => {
+      <div hidden={quickDisplay && showQuick} onChangeCapture={(event) => {
         if ((event.target as HTMLElement).closest('form,[data-editable-workspace]')) edited.current = true;
       }} onClickCapture={(event) => {
         if ((event.target as HTMLElement).closest('[data-draft-action]')) edited.current = true;
