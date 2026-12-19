@@ -110,7 +110,9 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
     <AppShell activeSection={resolvedSection} onSelectSection={navigate}>
       <div className="mb-4 flex flex-wrap gap-2 print:hidden">
         {(['full', 'quick'] as const).map((mode) => <button key={mode} type="button" aria-pressed={displayMode === mode}
-          className="min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-medium aria-pressed:bg-[#0B1D39] aria-pressed:text-white dark:text-slate-100"
+          className={`min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-medium ${displayMode === mode
+            ? 'bg-navy-900 text-white'
+            : 'bg-slate-50 text-slate-900 dark:bg-navy-800 dark:text-slate-100'}`}
           onClick={() => changeDisplay(mode)}>{mode === 'quick' ? (language === 'hr' ? 'Brzi pristup' : 'Quick access')
             : (language === 'hr' ? 'Cjeloviti prikaz' : 'Full view')}</button>)}
       </div>
