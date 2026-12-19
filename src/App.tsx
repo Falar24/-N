@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { WorkspaceModuleBoundary, WorkspaceModuleLoading } from './client/components/WorkspaceModuleBoundary.tsx';
 import { AppShell, type NavSection } from './client/components/AppShell.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
@@ -14,6 +14,9 @@ import { WorkAccountView } from './client/components/WorkAccountView.tsx';
 import { expectedRuntime, workSessionsEnabled } from './client/lib/supabase.ts';
 import { initialDashboardFilters, type DashboardNavigate, type NavigationContext } from './client/lib/dashboard-navigation.ts';
 import { UserRole } from './shared/types.ts';
+
+import { QuickAccess } from './client/components/QuickAccess.tsx';
+import { readWorkspaceDisplay, saveWorkspaceDisplay, type WorkspaceDisplay } from './client/lib/workspace-display.ts';
 
 const AnalyticsView = lazy(() => import('./client/components/AnalyticsView.tsx').then((module) => ({ default: module.AnalyticsView })));
 const AttendanceView = lazy(() => import('./client/components/AttendanceView.tsx').then((module) => ({ default: module.AttendanceView })));
@@ -49,19 +52,32 @@ function AuthenticatedWorkspace() {
   }
 
   const assignments = user.assigned_categories?.map((item) => item.category_id).sort().join(',') ?? '';
-  return <Workspace key={[user.id, user.school_id, user.role, assignments, work ? token : null, work?.snapshot?.contextVersion].join(':')} role={user.role} />;
+  return <Workspace key={[user.id, user.school_id, user.role, assignments, work ? token : null, work?.snapshot?.contextVersion].join(':')} role={user.role} userId={user.id} />;
 }
 
-function Workspace({ role }: { role: UserRole }) {
+function Workspace({ role, userId }: { role: UserRole; userId: string }) {
   const { language, work } = useAuth();
   const contextKind = work?.snapshot?.context?.kind;
   const system = contextKind === 'system';
   const [navigation, setNavigation] = useState<{ section: NavSection; context?: NavigationContext; sequence: number }>({
     section: 'dashboard', sequence: 0,
   });
+  const [displayMode, setDisplayMode] = useState(() => readWorkspaceDisplay(userId));
+  const [showQuick, setShowQuick] = useState(true);
+  const edited = useRef(false);
+  function changeDisplay(next: WorkspaceDisplay) {
+    setDisplayMode(next);
+    saveWorkspaceDisplay(userId, next);
+    setShowQuick(next === 'quick');
+  }
   const [filters, setFilters] = useState(initialDashboardFilters);
   const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(null);
   const navigate: DashboardNavigate = (section, context) => {
+    if (displayMode === 'quick' && showQuick && edited.current && !window.confirm(language === 'hr'
+      ? 'Neke izmjene možda nisu spremljene. Želite li napustiti ovaj prikaz?'
+      : 'Some changes may be unsaved. Leave this view?')) return;
+    edited.current = false;
+    setShowQuick(false);
     setSelectedTrainingId(section === 'attendance' ? context?.trainingId ?? null : null);
     setNavigation((previous) => ({ section, context, sequence: previous.sequence + 1 }));
   };
@@ -92,6 +108,21 @@ function Workspace({ role }: { role: UserRole }) {
 
   return (
     <AppShell activeSection={resolvedSection} onSelectSection={navigate}>
+      <div className="mb-4 flex flex-wrap gap-2 print:hidden">
+        {(['full', 'quick'] as const).map((mode) => <button key={mode} type="button" aria-pressed={displayMode === mode}
+          className="min-h-11 rounded-lg border border-slate-300 px-3 text-sm font-medium aria-pressed:bg-[#0B1D39] aria-pressed:text-white dark:text-slate-100"
+          onClick={() => changeDisplay(mode)}>{mode === 'quick' ? (language === 'hr' ? 'Brzi pristup' : 'Quick access')
+            : (language === 'hr' ? 'Cjeloviti prikaz' : 'Full view')}</button>)}
+      </div>
+      {displayMode === 'quick' && showQuick && <QuickAccess onNavigate={navigate} categoryId={filters.query.categoryId}
+        selectCategory={(categoryId) => setFilters((previous) => ({
+          ...previous, query: { ...previous.query, categoryId, seasonId: undefined },
+        }))} />}
+      <div hidden={displayMode === 'quick' && showQuick} onChangeCapture={(event) => {
+        if ((event.target as HTMLElement).closest('form,[data-editable-workspace]')) edited.current = true;
+      }} onClickCapture={(event) => {
+        if ((event.target as HTMLElement).closest('[data-draft-action]')) edited.current = true;
+      }}>
       <WorkspaceModuleBoundary key={resolvedSection + ':' + sequence} language={language}
         onBack={resolvedSection !== 'dashboard' ? () => navigate('dashboard') : undefined}>
         <Suspense fallback={<WorkspaceModuleLoading language={language} />}>
@@ -122,8 +153,25 @@ function Workspace({ role }: { role: UserRole }) {
           {resolvedSection === 'settings' && <SettingsView />}
         </Suspense>
       </WorkspaceModuleBoundary>
+      </div>
     </AppShell>
   );
+}
+
+function ConnectivityNotice() {
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+  return online ? null : <p role="status" className="bg-amber-100 px-4 py-2 text-sm text-amber-950 print:hidden">
+    Nema internetske veze. Funkcije poslužitelja trenutačno nisu dostupne. / You are offline. Server features are unavailable.
+  </p>;
 }
 
 export default function App() {
@@ -146,10 +194,11 @@ export default function App() {
       : 'Konfiguracija aplikacije nije dostupna ili usklađena. / Application configuration is unavailable or mismatched.'}
   </main>;
   if (workSessionsEnabled) {
-    return <WorkAuthProvider><WorkAccountView><AuthenticatedWorkspace /></WorkAccountView></WorkAuthProvider>;
+    return <WorkAuthProvider><ConnectivityNotice /><WorkAccountView><AuthenticatedWorkspace /></WorkAccountView></WorkAuthProvider>;
   }
   return (
     <AuthProvider>
+      <ConnectivityNotice />
       <AuthenticatedWorkspace />
     </AuthProvider>
   );

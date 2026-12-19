@@ -6,7 +6,7 @@ import { EventDisciplinePanel } from './ScoringPanels.tsx';
 import { isSportsRating } from '../../shared/scoring.ts';
 import type { TrainingRatingSuggestion } from '../../shared/periodic-evaluation.ts';
 import { eventButton, eventInput } from './MatchEventForms.tsx';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -259,8 +259,9 @@ export function TrainingDetailPanel({
       (!classifiedAbsent.includes(item.player_id) || status !== item.record?.status);
   }
 
+  const saveInProgress = useRef(false);
   const handleSave = async (markCompleted: boolean, selection?: string[]) => {
-    if (!training) return;
+    if (!training || saveInProgress.current) return;
     const entries = roster
       .map((item) => {
         const d = drafts[item.player_id];
@@ -283,6 +284,7 @@ export function TrainingDetailPanel({
 
     if (entries.length === 0) return;
 
+    saveInProgress.current = true;
     setSaving(true);
     setError(null);
     setSuccessMessage(null);
@@ -325,6 +327,7 @@ export function TrainingDetailPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
+      saveInProgress.current = false;
       setSaving(false);
     }
   };
@@ -677,6 +680,7 @@ export function TrainingDetailPanel({
                           key={st}
                           type="button"
                           disabled={!canRecord}
+                          data-draft-action aria-pressed={draft.status === st}
                           onClick={() => updatePlayerDraft(item.player_id, { status: st })}
                           className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${statusButtonClass(
                             draft.status === st,
@@ -704,7 +708,7 @@ export function TrainingDetailPanel({
                             <button type="button" className={eventButton} disabled={!canRecord || reference <= 1}
                               aria-label={`− ${item.first_name} ${item.last_name}`} onClick={() => changeRating(Math.ceil(reference) - 1)}>−</button>
                             <input id={`quick-rating-${item.player_id}`} className={`${eventInput} text-center`} type="number"
-                              inputMode="numeric" min={1} max={10} step={1} disabled={!canRecord} value={draft.training_rating ?? ''}
+                              inputMode="numeric" min={1} max={10} step={1} disabled={!canRecord} data-editable-workspace value={draft.training_rating ?? ''}
                               placeholder={suggestion ? String(suggestion.rating) : undefined}
                               onChange={(e) => changeRating(e.target.value === '' ? null : e.target.valueAsNumber)} />
                             <button type="button" className={eventButton} disabled={!canRecord || reference >= 10}
@@ -734,7 +738,7 @@ export function TrainingDetailPanel({
                           </label>
                           <select
                             disabled={!canRecord}
-                            value={draft.absence_reason}
+                            data-editable-workspace value={draft.absence_reason}
                             onChange={(e) =>
                               updatePlayerDraft(item.player_id, {
                                 absence_reason: e.target.value as AbsenceReason,
@@ -759,7 +763,7 @@ export function TrainingDetailPanel({
                         </label>
                         <input
                           disabled={!canRecord}
-                          value={draft.notes}
+                          data-editable-workspace value={draft.notes}
                           onChange={(e) =>
                             updatePlayerDraft(item.player_id, { notes: e.target.value })
                           }
@@ -776,6 +780,24 @@ export function TrainingDetailPanel({
 
           {canRecord && (
             <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3">
+              <button type="button" data-draft-action
+                disabled={saving || !roster.some((item) => !item.record && !drafts[item.player_id]?.status)}
+                onClick={() => {
+                  setSuccessMessage(null);
+                  setDrafts((current) => {
+                    const next = { ...current };
+                    for (const item of roster) {
+                      if (item.record || next[item.player_id]?.status) continue;
+                      next[item.player_id] = {
+                        ...(next[item.player_id] ?? { absence_reason: AbsenceReason.NONE, training_rating: null, notes: '' }),
+                        status: AttendanceStatus.PRESENT,
+                      };
+                    }
+                    return next;
+                  });
+                }} className="min-h-11 rounded-lg border border-slate-300 px-3 text-sm disabled:opacity-50">
+                {language === 'hr' ? 'Prazne označi prisutnima' : 'Mark blank entries present'}
+              </button>
               <button
                 type="button"
                 disabled={saving || draftStats.recorded === 0}

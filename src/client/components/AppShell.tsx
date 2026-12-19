@@ -19,6 +19,7 @@ import {
   UserSquare2,
   X,
 } from 'lucide-react';
+import { InstallApp } from './InstallApp.tsx';
 import { UserRole } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 
@@ -165,6 +166,8 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         })}
       </nav>
 
+      <div className="px-4 pb-2"><InstallApp hr={language === 'hr'} /></div>
+
       {/* User Footer */}
       <div className="p-4 border-t border-white/10 bg-[#071327]">
         <div className="mb-3 min-w-0">
@@ -187,9 +190,9 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="academy-shell min-h-dvh bg-slate-50 flex flex-col lg:flex-row">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen print:hidden">
+      <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-dvh print:hidden">
         {renderSidebarContent()}
       </aside>
 
@@ -201,7 +204,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-xl">
+          <div className="relative w-72 max-w-[85vw] h-dvh z-10 shadow-xl">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -218,7 +221,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar (Compact 3-zone contract) */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 print:hidden">
+        <header className="sticky top-0 z-30 min-h-14 lg:min-h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-2 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -259,14 +262,14 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto print:p-0 print:pb-0">
+        <main className="academy-content min-w-0 flex-1 p-3 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto print:p-0 print:pb-0">
           {children}
         </main>
       </div>
 
       {/* Mobile Bottom Touch Bar (Large touch targets >= 44px, under 15% sticky height) */}
       <nav
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0B1D39] border-t border-white/10 grid grid-cols-5 items-center px-1 print:hidden"
+        className="academy-bottom-nav lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-16 bg-[#0B1D39] border-t border-white/10 grid grid-cols-5 items-center px-1 print:hidden"
         aria-label="Mobile Navigation"
       >
         {mobileBottomItems.map((item) => {
