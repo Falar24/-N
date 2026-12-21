@@ -1,6 +1,6 @@
 import { isSportsRating, ratingChoices } from '../../shared/scoring.ts';
 import { useEffect, useState, type FormEvent } from 'react';
-import { tournamentStatuses, type Tournament } from '../../shared/match-events.ts';
+import { placements, tournamentStatuses, type TournamentTeam, type TournamentMember, type Tournament } from '../../shared/match-events.ts';
 import type { CategoryWithDetails, PlayerEvaluationWithDetails, PlayerWithDetails } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import { apiRequest } from '../lib/api.ts';
@@ -17,20 +17,28 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
   onSaved: (tournament: Tournament) => void;
   onClose: () => void;
 }) {
-  const { t, token, clearSession } = useAuth();
+  const { t, language, token, clearSession } = useAuth();
   const labels = t.matchEvents;
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     name: tournament?.name ?? '', organizer: tournament?.organizer ?? '', location: tournament?.location ?? '',
     start_date: tournament?.start_date ?? today, end_date: tournament?.end_date ?? today,
     category_id: tournament?.category_id ?? categories.find((item) => item.id === preferredCategoryId)?.id ?? categories[0]?.id ?? '',
-    participant_count: tournament?.participant_count ?? 1, duration_minutes: tournament?.duration_minutes ?? 20,
-    placement: tournament?.placement ?? '', status: tournament?.status ?? 'scheduled',
-    notes: tournament?.notes ?? '', player_ids: tournament?.player_ids ?? [],
+    status: tournament?.status ?? 'scheduled',
+    notes: tournament?.notes ?? '',
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const candidates = players.filter((player) => player.category_id === form.category_id || form.player_ids.includes(player.id));
+  const l = (hr: string, en: string) => language === 'hr' ? hr : en;
+  const newTeam = (): TournamentTeam => ({ id: crypto.randomUUID(), name: '', placement: null });
+  const [teams, setTeams] = useState(() => tournament?.teams ?? [newTeam()]);
+  const [members, setMembers] = useState<TournamentMember[]>(tournament?.members ?? []);
+  const roster = new Map(members.map(m => [m.player_id, m]));
+  const updateTeam = (team: TournamentTeam, patch: Partial<TournamentTeam>) =>
+    setTeams(teams.map(t => t === team ? { ...t, ...patch } : t));
+  const update = (member: TournamentMember, patch: Partial<TournamentMember>) =>
+    setMembers(members.map(m => m === member ? { ...m, ...patch } : m));
+  const candidates = players.filter((player) => player.category_id === form.category_id || roster.has(player.id));
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -39,7 +47,7 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
     try {
       const result = await apiRequest<{ tournament: Tournament }>(tournament ? `/api/tournaments/${tournament.id}` : '/api/tournaments', {
         method: tournament ? 'PATCH' : 'POST', token, onUnauthorized: clearSession,
-        body: { ...form, placement: form.placement === '' ? null : Number(form.placement) },
+        body: { ...form, teams, members, revision: tournament?.revision },
       });
       onSaved(result.tournament);
     } catch (err) {
@@ -51,20 +59,19 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
 
   return <form className={panel} onSubmit={save}>
     <h3 className="font-bold">{tournament ? tournament.name : labels.newTournament}</h3>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {([
-        ['name', labels.tournamentName], ['organizer', labels.organizer], ['location', t.matches.location],
-        ['start_date', labels.from, 'date'], ['end_date', labels.to, 'date'],
-        ['participant_count', labels.participants, 'number'], ['duration_minutes', labels.duration, 'number'],
-        ['placement', labels.placement, 'number'],
-      ] as const).map(([field, label, type]) => <label key={field} className="text-sm">{label}
-        <input className={eventInput} type={type ?? 'text'} value={form[field]} min={type === 'number' ? 1 : undefined}
-          required={field !== 'placement' && field !== 'organizer' && field !== 'location'}
-          onChange={(e) => setForm({ ...form, [field]: type === 'number' && e.target.value !== '' ? Number(e.target.value) : e.target.value })} />
-      </label>)}
+    <h4 className="font-semibold">1 · {l('Osnovni podaci', 'Event details')}</h4>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {([['name', labels.tournamentName], ['location', t.matches.location],
+        ['start_date', labels.from], ['end_date', labels.to]] as const).map(([field, label]) =>
+        <label key={field} className="min-w-0 text-sm">{label}
+          <input required className={eventInput} type={field.endsWith('_date') ? 'date' : 'text'}
+            min={field === 'end_date' ? form.start_date : undefined} value={form[field]}
+            onChange={({ target: { value } }) => setForm({ ...form, [field]: value,
+              ...(field === 'start_date' && (form.start_date === form.end_date || value > form.end_date) && { end_date: value }) })} />
+        </label>)}
       <label className="text-sm">{t.matches.category}
-        <select className={eventInput} value={form.category_id} disabled={!!tournament}
-          onChange={(e) => setForm({ ...form, category_id: e.target.value, player_ids: [] })}>
+        <select className={eventInput} value={form.category_id} disabled={!!tournament || !!members.length}
+          onChange={(e) => setForm({ ...form, category_id: e.target.value })}>
           {categories.map((category) => <option key={category.id} value={category.id}>{category.name} ({category.season_name})</option>)}
         </select>
       </label>
@@ -75,23 +82,65 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
         </select>
       </label>
     </div>
-    <label className="block text-sm">{t.matches.notes}
-      <textarea className={eventInput} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
-    </label>
-    <fieldset className="space-y-2">
-      <legend className="font-semibold">{labels.invited}</legend>
+
+    <h4 className="font-semibold">2 · {l('Momčadi i sastavi', 'Teams and squads')}</h4>
+    {teams.map((team, i) => <div key={team.id} className="flex items-center gap-2">
+      <input required className={eventInput} aria-label={l('Momčad ', 'Team ') + (i + 1)}
+        placeholder={l('Naziv momčadi', 'Team name')} value={team.name}
+        onChange={e => updateTeam(team, { name: e.target.value })} />
+      <button type="button" className={eventButton} disabled={teams.length === 1 || !!team.placement ||
+        members.some(m => m.team_id === team.id) || !!tournament?.teams?.find(t => t.id === team.id)?.placement}
+        onClick={() => setTeams(teams.filter(t => t !== team))}>{l('Ukloni', 'Remove')}</button>
+    </div>)}
+    <button className={eventButton} type="button" onClick={() => setTeams([...teams, newTeam()])}>
+      + {l('Dodaj momčad', 'Add team')}</button>
+    <div className="grid gap-2 lg:grid-cols-2">
+      {candidates.map(player => {
+        const m = roster.get(player.id);
+        return <label key={player.id} className="grid grid-cols-2 items-center gap-2 text-sm">
+          {player.first_name} {player.last_name}
+          <select className={eventInput} value={m?.team_id ?? ''} onChange={e => {
+            const team_id = e.target.value;
+            if (!team_id) setMembers(members.filter(item => item !== m));
+            else if (m) update(m, { team_id });
+            else setMembers([...members, { team_id, player_id: player.id, invited: false, played: false, rating: null }]);
+          }}>
+            <option value="" disabled={m?.invited || tournament?.player_ids.includes(player.id)}>—</option>
+            {teams.map((team, i) => <option key={team.id} value={team.id}>{team.name || i + 1}</option>)}
+          </select>
+        </label>;
+      })}
+    </div>
+    <h4 className="font-semibold">3 · {l('Nastupi, ocjene i plasmani', 'Appearances, ratings and placements')}</h4>
+    {teams.map((team, i) => <fieldset key={team.id} className="min-w-0 space-y-2 rounded-xl border p-3">
+      <legend className="font-semibold">{team.name || i + 1}</legend>
+      <label className="text-sm">{labels.placement}
+        <select className={eventInput} value={team.placement ?? ''}
+          onChange={e => updateTeam(team, { placement: e.target.value || null })}>
+          <option value="">—</option>{placements.map(p => <option key={p}>{p}</option>)}
+        </select>
+      </label>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={eventButton} onClick={() => setForm({ ...form, player_ids: [...new Set([...form.player_ids, ...candidates.map((player) => player.id)])] })}>{labels.selectAll}</button>
-        <button type="button" className={eventButton} onClick={() => setForm({ ...form, player_ids: [] })}>{labels.clearSelection}</button>
+        <button type="button" className={eventButton} onClick={() => setMembers(members.map(m =>
+          m.team_id === team.id ? { ...m, invited: true } : m))}>{l('Pozovi sve', 'Invite all')}</button>
+        <button type="button" className={eventButton} onClick={() => setMembers(members.map(m =>
+          m.team_id === team.id && m.invited ? { ...m, played: true } : m))}>{l('Nastupili svi pozvani', 'All invited played')}</button>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2">
-        {candidates.map((player) => <label key={player.id} className="flex min-h-[44px] items-center gap-2 text-sm">
-          <input type="checkbox" checked={form.player_ids.includes(player.id)} onChange={(e) => setForm({
-            ...form, player_ids: e.target.checked ? [...form.player_ids, player.id] : form.player_ids.filter((id) => id !== player.id),
-          })} />{player.first_name} {player.last_name}
-        </label>)}
-      </div>
-    </fieldset>
+      {members.filter(m => m.team_id === team.id).map(m => {
+        const player = players.find(p => p.id === m.player_id);
+        return <div key={m.player_id} className="flex flex-wrap items-center gap-3 border-t py-2 text-sm">
+          <strong className="w-full sm:w-auto sm:mr-auto">{player ? player.first_name + ' ' + player.last_name : '—'}</strong>
+          <label className="flex min-h-[44px] items-center gap-1"><input type="checkbox" checked={m.invited}
+            disabled={m.played} onChange={() => update(m, { invited: !m.invited })} />{l('Pozvan', 'Invited')}</label>
+          <label className="flex min-h-[44px] items-center gap-1"><input type="checkbox" checked={m.played}
+            disabled={!m.invited || m.rating !== null} onChange={() => update(m, { played: !m.played })} />{l('Nastupio', 'Played')}</label>
+          <label>{l('Ocjena', 'Rating')}<select className={eventInput} disabled={!m.played} value={m.rating ?? ''}
+            onChange={e => update(m, { rating: Number(e.target.value) || null })}>
+            <option value="">—</option>{ratingChoices.map(n => <option key={n}>{n}</option>)}
+          </select></label>
+        </div>;
+      })}
+    </fieldset>)}
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     <div className="flex gap-2">
       <button className={eventButton} disabled={saving}>{t.common.save}</button>

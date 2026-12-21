@@ -1,3 +1,4 @@
+import { tournamentRatings } from './tournament-ratings.ts';
 import { percentage } from '../shared/analytics-format.ts';
 import { attendanceStatus, trainingAttendanceCoverage, trainingAttendanceMembers } from './training-attendance-coverage.ts';
 export { attendanceStatus } from './training-attendance-coverage.ts';
@@ -38,7 +39,10 @@ export interface AnalyticsData {
 }
 
 type ScopedFact = Pick<TrainingSession, 'school_id' | 'category_id' | 'season_id'>;
-const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+const average = (values: number[]) => {
+  const known = values.filter(Number.isFinite);
+  return known.length ? known.reduce((sum, value) => sum + value, 0) / known.length : null;
+};
 const index = <T>(items: T[], key: (item: T) => string) => new Map(items.map((item) => [key(item), item]));
 function group<T, Key extends string>(items: T[], key: (item: T) => Key) {
   const groups = new Map<Key, T[]>();
@@ -76,7 +80,7 @@ function evaluationProgress(points: AnalyticsEvaluationPoint[], baselines: Semes
   const references = index(baselines, (item) => [item.season_id, item.kind, item.player_id].join(':'));
   const baselineIds = new Set(baselines.map((item) => item.evaluation_id));
   const eligible = points.flatMap((point) => {
-    if (!point.semester || point.source === 'baseline' || point.source === 'general' || baselineIds.has(point.id)) return [];
+    if (point.ratings.technical_rating == null || !point.semester || point.source === 'baseline' || point.source === 'general' || baselineIds.has(point.id)) return [];
     const baseline = references.get([point.season_id, point.semester, point.player_id].join(':'));
     return baseline && point.date >= baseline.training_date ? [{ point, baseline }] : [];
   });
@@ -180,7 +184,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
       return item && !item.tournament_id ? { item, date: item.match_date } : undefined;
     }
     const item = allTournaments.get(id);
-    return item && item.status !== 'cancelled' && dateInRange(item.start_date) ? { item, date: item.start_date } : undefined;
+    const date = item?.teams ? item.end_date : item?.start_date;
+    return item && date && item.status !== 'cancelled' && dateInRange(date) ? { item, date } : undefined;
   };
   const keyFor = (type: ScoringEventType, id: string, playerId: string) => `${type}:${id}:${playerId}`;
   const attendance = index(data.attendance.filter((item) => allowed(item) && players.has(item.player_id) && selected(item.player_id) &&
@@ -194,7 +199,7 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
       return { category_id: event?.category_id ?? record!.category_id, status: attendanceStatus(record, event), record, event, training_id: event?.event_id ?? record!.training_session_id, date: heldById.get(event?.event_id ?? record!.training_session_id)!.session_date,
         player_id: event?.player_id ?? record!.player_id };
     });
-  const eligibleEvaluations = data.evaluations.filter((item) => allowed(item) && players.has(item.player_id) && selected(item.player_id))
+  const eligibleEvaluations = [...data.evaluations, ...tournamentRatings(data.tournaments)].filter((item) => allowed(item) && players.has(item.player_id) && selected(item.player_id))
     .map(normalizeEvaluation)
     .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id));
   const eventEvaluations = new Map<string, { evaluation: PlayerEvaluation; date: string }>();
@@ -427,15 +432,20 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
   const associationKey = (item: { category_id: string; player_id: string }) => `${item.category_id}:${item.player_id}`;
   const byPlayerAttendance = group(trainingAttendance, associationKey);
   const byPlayerAppearances = group(appearances, associationKey);
+  const rosterEntries = tournaments.flatMap(t => t.status === 'cancelled' ? [] : (t.members ?? [])
+    .filter(m => m.invited && selected(m.player_id) && players.has(m.player_id))
+    .map(m => ({ category_id: t.category_id, player_id: m.player_id, played: m.played })));
+  const bySquadPlayer = group(rosterEntries, associationKey);
   const tableRows = categories.flatMap((category) => {
     const ids = new Set([...(memberships.get(category.id) ?? []), ...held.filter((item) => item.category_id === category.id)
-      .flatMap((item) => (item.confirmed_roster ?? []).filter((id) => players.has(id) && selected(id))), ...[trainingAttendance, appearances, points, ...(scope.reportFacts ? [events, plans] : [])].flatMap((items) =>
+      .flatMap((item) => (item.confirmed_roster ?? []).filter((id) => players.has(id) && selected(id))), ...[trainingAttendance, appearances, rosterEntries, points, ...(scope.reportFacts ? [events, plans] : [])].flatMap((items) =>
       items.filter((item) => item.category_id === category.id).map((item) => item.player_id))]);
     return [...ids].map((id) => {
       const key = associationKey({ category_id: category.id, player_id: id });
       const p = players.get(id)!;
       const att = byPlayerAttendance.get(key) ?? [];
       const apps = byPlayerAppearances.get(key) ?? [];
+      const entries = bySquadPlayer.get(key);
       const known = att.filter((item) => item.status !== 'unknown');
       const count = (status: ReturnType<typeof attendanceStatus>) => att.length ? att.filter((item) => item.status === status).length : null;
       const expected = coverageTotals(category.id, id);
@@ -446,6 +456,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
           att.filter(item => item.status === 'unknown' && !coverageByTraining.get(item.training_id)?.members?.has(id)).length,
         attendance: percentage(known.filter((item) => item.status === 'present' || item.status === 'late').length, known.length),
         coverage: percentage(expected.recorded, expected.expected ?? 0),
+        tournamentInvites: entries?.length ?? null,
+        tournamentEventsPlayed: entries?.filter(m => m.played).length ?? null,
         regular: apps.length ? apps.filter((item) => !playedMatches.get(item.match_id)?.tournament_id).length : null,
         tournament: apps.length ? apps.filter((item) => playedMatches.get(item.match_id)?.tournament_id).length : null,
         minutes: stats.minutes_played.total, goals: stats.goals.total, assists: stats.assists.total,
@@ -527,7 +539,7 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
   const reference = index(baselines, (item) => `${item.season_id}:${item.kind}:${item.player_id}`);
   const comparable = points.flatMap((point) => {
     const baseline = reference.get(`${point.season_id}:${point.semester}:${point.player_id}`);
-    return point.source !== 'baseline' && point.source !== 'general' && baseline && point.date >= baseline.training_date
+    return point.ratings.technical_rating != null && point.source !== 'baseline' && point.source !== 'general' && baseline && point.date >= baseline.training_date
       ? [{ player: point.player_id, change: abilityMean(point.ratings) - abilityMean(baseline) }] : [];
   });
   const playerProgress = index(comparable, (item) => item.player);
@@ -672,8 +684,15 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
       },
       matches: { regular: matchStats(matches.filter((item) => !item.tournament_id), appearances.filter((item) => !playedMatches.get(item.match_id)?.tournament_id)),
         tournament: matchStats(matches.filter((item) => item.tournament_id), appearances.filter((item) => playedMatches.get(item.match_id)?.tournament_id)) },
-      tournaments: tournaments.map(({ id, category_id, season_id, status, start_date, end_date, placement, name }) =>
-        ({ id, category_id, season_id, status, start_date, end_date, placement, name })).sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id.localeCompare(b.id)),
+      tournaments: tournaments.map(({ id, category_id, season_id, status, start_date, end_date, placement, name, teams, members }) => {
+        const roster = (members ?? []).filter(m => selected(m.player_id));
+        return { id, category_id, season_id, status, start_date, end_date, placement, name,
+          teams: teams?.flatMap(team => {
+            const squad = roster.filter(m => m.team_id === team.id);
+            return scope.playerId && !squad.length ? [] : [{ ...team, invited: squad.filter(m => m.invited).length,
+              played: squad.filter(m => m.played).length }];
+          }) };
+      }).sort((a, b) => a.start_date.localeCompare(b.start_date) || a.id.localeCompare(b.id)),
       development_goals: plans.map(({ id, player_id, category_id, season_id, status, target_date, progress_percent, title }) =>
         ({ id, player_id, category_id, season_id, status, target_date, progress_percent, title })).sort((a, b) => a.id.localeCompare(b.id)),
     },

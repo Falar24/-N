@@ -149,6 +149,7 @@ BEGIN
         'protect_semester_season_dates', 'capture_semester_baseline', 'protect_baseline_training_date',
         'validate_training_evaluation', 'validate_discipline_scope', 'protect_evaluation_ratings',
         'protect_training_ratings', 'validate_tournament_invitation', 'validate_event_evaluation',
+        'tournament_team', 'legacy_tournament_match', 'legacy_tournament_evaluation',
         'validate_tournament_match', 'validate_tournament_dates', 'validate_scoped_match_appearance')
     )
   ORDER BY c.relname, t.tgname LIMIT 1;
@@ -205,6 +206,8 @@ BEGIN
         p.proname <> CASE
           WHEN t.tgname = 'trg_' || c.relname || '_updated_at' THEN 'set_updated_at'
           WHEN t.tgname IN ('validate_tournament_invitation', 'validate_event_evaluation') THEN 'validate_match_event_player'
+          WHEN t.tgname = 'tournament_team' THEN 'check_tournament_team'
+          WHEN t.tgname IN ('legacy_tournament_match', 'legacy_tournament_evaluation') THEN 'check_legacy_tournament_event'
           WHEN t.tgname IN ('validate_training_evaluation', 'validate_discipline_scope') THEN 'validate_discipline_player'
           WHEN t.tgname IN ('protect_evaluation_ratings', 'protect_training_ratings') THEN 'protect_server_sports_ratings'
           WHEN t.tgname = 'zz_protect_assessed_semester_dates' THEN 'protect_assessed_semester_dates'

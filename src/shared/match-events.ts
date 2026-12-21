@@ -3,6 +3,9 @@ export const tournamentStages = ['group', 'playoff', 'round_of_16', 'quarterfina
 export const tournamentStatuses = ['scheduled', 'in_progress', 'completed', 'cancelled'] as const;
 
 export interface Tournament {
+  teams?: TournamentTeam[];
+  members?: TournamentMember[];
+  revision?: number;
   id: string;
   school_id: string;
   category_id: string;
@@ -12,8 +15,8 @@ export interface Tournament {
   location: string;
   start_date: string;
   end_date: string;
-  participant_count: number;
-  duration_minutes: number;
+  participant_count: number | null;
+  duration_minutes: number | null;
   placement: number | null;
   status: typeof tournamentStatuses[number];
   notes: string;
@@ -76,4 +79,34 @@ export function summarizeAppearances(appearances: ({
     const known = played.filter((item) => !item.unknown_stats?.includes(field));
     return [field, { total: known.reduce((sum, item) => sum + item[field], 0), count: known.length }];
   })) as Record<AppearanceStat, { total: number; count: number }>;
+}
+
+export const placements = ['Ispali u skupini', 'Osmina finala (1/8)', 'Četvrtfinale (1/4)', 'Polufinale (1/2)', '4. mjesto', '3. mjesto', '2. mjesto', '1. mjesto'];
+export interface TournamentTeam { id: string; name: string; placement: string | null }
+export interface TournamentMember {
+  player_id: string;
+  team_id: string;
+  invited: boolean;
+  played: boolean;
+  rating: number | null;
+}
+
+export function validRoster(teams: TournamentTeam[], members: TournamentMember[], previous?: Tournament) {
+  if (!Array.isArray(teams) || !teams.length || !Array.isArray(members)) return false;
+  const ids = new Set<string>();
+  for (const team of teams) {
+    if (!team || typeof team.id !== 'string' || !/^[a-zA-Z0-9-]+$/.test(team.id) || ids.has(team.id) ||
+        typeof team.name !== 'string' || !team.name.trim() ||
+        (team.placement !== null && !placements.includes(team.placement))) return false;
+    ids.add(team.id);
+  }
+  const players = new Set<string>();
+  for (const m of members) {
+    if (!m || typeof m.player_id !== 'string' || !m.player_id || players.has(m.player_id) || !ids.has(m.team_id) ||
+        typeof m.invited !== 'boolean' || typeof m.played !== 'boolean' || (m.played && !m.invited) ||
+        (m.rating !== null && (!m.played || !Number.isInteger(m.rating) || m.rating < 1 || m.rating > 10))) return false;
+    players.add(m.player_id);
+  }
+  return !previous?.members?.some(m => (m.invited || m.played) && !players.has(m.player_id)) &&
+    !previous?.teams?.some(t => t.placement && !ids.has(t.id));
 }

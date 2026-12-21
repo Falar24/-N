@@ -17,7 +17,7 @@ export async function getScoringEvent(repo: AcademyRepository, type: ScoringEven
     }
     case 'tournament': {
       const row = await repo.getTournament(id);
-      return row && { ...row, date: row.start_date, name: row.name, cancelled: row.status === 'cancelled' };
+      return row && { ...row, date: row.teams ? row.end_date : row.start_date, name: row.name, cancelled: row.status === 'cancelled' };
     }
   }
 }

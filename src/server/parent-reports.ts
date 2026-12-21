@@ -142,9 +142,15 @@ export async function buildParentReport(repo: AcademyRepository, schoolId: strin
       m.appearances, m.player_stats.minutes_played.total, m.player_stats.goals.total, m.player_stats.assists.total,
       m.player_stats.minutes_played.count, m.player_stats.goals.count, m.player_stats.assists.count];
   });
+  const squads = details.tournaments.flatMap(t => t.teams?.map(team => ({ ...team, event: t.name })) ?? []);
+  for (const team of squads) participation.push([
+    [team.event, team.name, team.placement, team.invited ? label('Pozvan', 'Invited') : null].filter(Boolean).join(' · '),
+    team.played, null, null, null, null, null, null,
+  ]);
   add('parentMatches', [label('Vrsta', 'Type'), label('Nastupi', 'Appearances'), label('Minute', 'Minutes'), label('Golovi', 'Goals'),
     label('Asistencije', 'Assists'), label('Poznata minutaža', 'Known minutes'), label('Poznati golovi', 'Known goals'), label('Poznate asistencije', 'Known assists')],
-    participation, details.matches.regular.appearances + details.matches.tournament.appearances,
+    participation, details.matches.regular.appearances + details.matches.tournament.appearances +
+      squads.reduce((count, team) => count + team.played, 0),
     { methodology: label('Poznati zapisi iskazani su u odnosu na broj nastupa. Turnirska evaluacija prikazuje se jednom po turniru.',
       'Known records are shown against appearances. Tournament assessments are shown once per tournament.') });
   for (const [id, source] of [['matchAssessments', 'match'], ['tournamentAssessments', 'tournament']] as const) {

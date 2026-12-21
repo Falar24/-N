@@ -44,10 +44,12 @@ async function schema() {
     const info = tables.get(table)!;
     for (const operation of definitions(body)) {
       const column = /^add column (\w+)\s+([\s\S]+)$/.exec(operation);
+      const nullable = /^alter column (\w+) drop not null$/.exec(operation);
       const type = /^alter column (\w+) type (.+)$/.exec(operation);
       const constraint = /^add constraint (\w+)\s+([\s\S]+)$/.exec(operation);
       const drop = /^drop constraint (?:if exists )?(\w+)$/.exec(operation);
       if (column) info.columns.set(column[1], column[2]);
+      else if (nullable) info.columns.set(nullable[1], info.columns.get(nullable[1])!.replace(/\bnot null\b/, ''));
       else if (type) info.columns.set(type[1], info.columns.get(type[1])!.replace(/^\S+/, type[2]));
       else if (constraint) info.constraints.push(`constraint ${constraint[1]} ${constraint[2]}`);
       else if (drop) {

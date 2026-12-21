@@ -2052,3 +2052,61 @@ test('Periodic assessment and daily training proposals stay separate across date
     await ctx.close();
   }
 });
+
+test('Tournament rosters separate invitation, participation and one optional overall score', async () => {
+  const ctx = await startTestServer();
+  try {
+    const login = async (email: string) => (await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST', body: { email, password: 'DemoPass2026!' },
+    })).json.token;
+    const token = await login('admin@demo-skola.hr');
+    const other = await login('admin@demo-jug.hr');
+    const assistant = await login('pomocni.trener@demo-skola.hr');
+    const team = { id: 'a', name: 'Plavi', placement: null };
+    const player_id = 'player-demo-3';
+    const member = { player_id, team_id: 'a', invited: false, played: false, rating: null };
+    const body = { name: 'Kup', location: 'Park', start_date: '2026-12-10', end_date: '2026-12-10',
+      category_id: 'cat-demo-a-26-u11', teams: [team], members: [member], status: 'completed' };
+    const save = (data: unknown, as = token, id = '') => api(ctx.baseUrl, '/api/tournaments' + (id ? '/' + id : ''),
+      { method: id ? 'PATCH' : 'POST', token: as, body: data });
+    for (const actor of [other, assistant]) assert.equal((await save(body, actor)).status, 403);
+    assert.equal((await save({ ...body, members: [{ ...member, player_id: 'other' }] })).status, 403);
+    for (const members of [[member, member], [{ ...member, played: true }], [{ ...member, rating: 7 }],
+      ...[0, 11, 3.5].map(rating => [{ ...member, invited: true, played: true, rating }])]) {
+      assert.equal((await save({ ...body, members })).status, 400);
+    }
+    const created = await save(body);
+    assert.equal(created.status, 201);
+    let event = created.json.tournament;
+    assert.deepEqual(event.player_ids, []);
+    const teams = [{ ...team, placement: '1. mjesto' }, { id: 'b', name: 'Bijeli', placement: 'Polufinale (1/2)' }];
+    const moved = { ...member, team_id: 'b', invited: true };
+    assert.equal((await save({ ...event, teams, members: [member, moved] }, token, event.id)).status, 400);
+    for (const next of [moved, ...[null, 1, 10].map(rating => ({ ...moved, played: true, rating }))]) {
+      const result = await save({ ...event, teams, members: [next] }, token, event.id);
+      assert.equal(result.status, 200);
+      event = result.json.tournament;
+      assert.deepEqual(event.members, [next]);
+      assert.deepEqual(event.player_ids, [player_id]);
+      const { analytics } = (await api(ctx.baseUrl, '/api/analytics?categoryId=' + body.category_id, { token })).json;
+      assert.equal(analytics.details.tournaments.length, 1);
+      assert.deepEqual(analytics.details.tournaments[0].teams, [
+        { ...teams[0], invited: 0, played: 0 }, { ...teams[1], invited: 1, played: Number(next.played) },
+      ]);
+      const points = analytics.details.evaluations.filter((item: { source: string }) => item.source === 'tournament');
+      assert.deepEqual(points.map((item: { overall: number }) => item.overall), next.rating ? [next.rating] : []);
+    }
+    const performance = await api(ctx.baseUrl, '/api/evaluations?playerId=' + player_id, { token });
+    assert.equal(performance.status, 200);
+    const ratings = performance.json.evaluations.filter((e: { tournament_id: string }) => e.tournament_id === event.id);
+    assert.equal(ratings.length, 1);
+    assert.equal(ratings[0].overall_rating, 10);
+    assert.equal(ratings[0].technical_rating, null);
+    assert.equal((await save({ ...event, members: [] }, token, event.id)).status, 400);
+    assert.equal((await save({ ...event, teams: [teams[1]] }, token, event.id)).status, 400);
+    assert.equal((await save({ ...event, teams: [{ ...team, placement: '5. mjesto' }, teams[1]] }, token, event.id)).status, 400);
+    assert.equal((await save({ ...event, revision: 1 }, token, event.id)).status, 409);
+    assert.equal((await save(event, other, event.id)).status, 403);
+    assert.equal((await api(ctx.baseUrl, '/api/tournaments', { token: other })).json.tournaments.length, 0);
+  } finally { await ctx.close(); }
+});
