@@ -159,7 +159,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
     (categoryFilter === 'ALL' || event.category_id === categoryFilter) &&
     (statusFilter === 'ALL' || event.status === statusFilter) &&
     (!dateFrom || event.end_date >= dateFrom) && (!dateTo || event.start_date <= dateTo) &&
-    (!playerId || matches.some((match) => match.tournament_id === event.id && playedMatchIds.has(match.id))));
+    (!playerId || event.members?.some(m => m.player_id === playerId) || matches.some((match) => match.tournament_id === event.id && playedMatchIds.has(match.id))));
   const filteredMatches = matchesInScope.filter((match) => (!linkedMatchId || match.id === linkedMatchId) && (section === 'regular'
     ? !match.tournament_id && (!competitionType || (match.competition_type ?? 'other') === competitionType)
     : Boolean(match.tournament_id && (tournament ? match.tournament_id === tournament.id
@@ -462,15 +462,9 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
     (seasonFilter !== 'ALL' && !seasons.some((item) => item.id === seasonFilter)));
   useEffect(() => {
     if (loading || error || scopeUnavailable || !pendingIntent) return;
-    if (pendingIntent === 'create' && canMutateMatches) openCreateMatch();
-    if (pendingIntent === 'result' && canMutateMatches && linkedMatch) {
-      if (linkedMatch.tournament_id) setQuickScoreId(linkedMatch.id);
-      else openEditMatch(linkedMatch);
-    }
-    if (pendingIntent === 'tournamentEvaluation' && canRecordAppearances && linkedTournament) setEvaluating({
-      id: linkedTournament.id, type: 'tournament', name: linkedTournament.name, date: linkedTournament.end_date,
-      categoryId: linkedTournament.category_id, seasonId: linkedTournament.season_id, playerIds: linkedTournament.player_ids,
-    });
+    if (pendingIntent === 'create' && canMutateMatches && section === 'regular') openCreateMatch();
+    if (pendingIntent === 'result' && canMutateMatches && linkedMatch && !linkedMatch.tournament_id) openEditMatch(linkedMatch);
+    if (pendingIntent === 'tournamentEvaluation' && canMutateMatches && linkedTournament?.teams) setTournamentForm(linkedTournament);
     setPendingIntent(undefined);
   }, [loading, error, scopeUnavailable, pendingIntent, canMutateMatches, canRecordAppearances, linkedMatch, linkedTournament]);
 
@@ -495,7 +489,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
           <h2 className="text-xl font-bold text-slate-900">{t.matches.title}</h2>
           <p className="text-sm text-slate-600 mt-1">{t.matches.subtitle}</p>
         </div>
-        {canMutateMatches && (section === 'regular' || tournament) && (
+        {canMutateMatches && section === 'regular' && (
           <button
             type="button"
             onClick={openCreateMatch}
@@ -589,30 +583,26 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
         {filteredTournaments.length === 0 && <p className="text-sm text-slate-600">{labels.emptyTournaments}</p>}
         {(tournament ? filteredTournaments.filter((event) => event.id === tournament.id) : filteredTournaments).map((event) => {
           const category = categories.find((value) => value.id === event.category_id);
-          const fixtures = matchesInScope.filter((match) => match.tournament_id === event.id);
-          const tournamentRecord = summarizeMatchResults(fixtures);
+
           return <section key={event.id} className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
             <h3 className="font-bold">{event.name}</h3>
             <p className="text-sm text-slate-700">{labels.statuses[event.status]} · {event.start_date} – {event.end_date} · {category?.name} · {category?.season_name}</p>
             <p className="text-sm text-slate-700">{[event.organizer, event.location].filter(Boolean).join(' · ')}</p>
-            <p className="text-sm text-slate-700">{labels.placement} · {event.placement ?? '—'} / {event.participant_count} · {labels.invited} · {event.player_ids.length}</p>
-            <p className="text-sm text-slate-700">{labels.matchesCount} · {fixtures.length} · {labels.record} · {tournamentRecord.win} / {tournamentRecord.draw} / {tournamentRecord.loss} · {labels.goalsRecord} · {tournamentRecord.scored} / {tournamentRecord.conceded}</p>
-            <details className="text-sm"><summary className="cursor-pointer">{labels.invited}</summary>
-              {event.player_ids.map((id) => {
-                const player = players.find((value) => value.id === id);
-                return player && <p key={id}>{player.first_name} {player.last_name}</p>;
-              })}
-            </details>
+            {event.teams ? event.teams.map(team => {
+              const members = event.members?.filter(m => m.team_id === team.id) ?? [];
+              return <details key={team.id} className="text-sm">
+                <summary className="cursor-pointer py-2">{team.name} · {team.placement ?? '—'} · {labels.invited} {members.filter(m => m.invited).length} · {t.matches.appearancesCount} {members.filter(m => m.played).length}</summary>
+                {members.map(m => {
+                  const player = players.find(p => p.id === m.player_id);
+                  return player && <p key={m.player_id}>{player.first_name} {player.last_name} · {m.invited ? labels.invited : '—'} · {m.played ? t.matches.appearancesCount : '—'} · {m.rating ?? '—'}</p>;
+                })}
+              </details>;
+            }) : <p>{labels.placement} · {event.placement ?? '—'} · {labels.invited} · {event.player_ids.length}</p>}
             {event.notes && <p className="text-sm">{event.notes}</p>}
             <div className="flex flex-wrap gap-2">
-              {!tournament && <button type="button" className={eventButton} onClick={() => setTournamentId(event.id)}>{labels.regular}</button>}
-              {canMutateMatches && <button type="button" className={eventButton} onClick={() => setTournamentForm(event)}>{t.common.edit}</button>}
-              {canRecordAppearances && <button type="button" className={eventButton}
-                onClick={() => setDisciplineEvent({ type: 'tournament', id: event.id })}>{t.scoring.attendance}</button>}
-              {canRecordAppearances && <button type="button" className={eventButton} onClick={() => setEvaluating({
-                id: event.id, type: 'tournament', name: event.name, date: event.end_date, categoryId: event.category_id,
-                seasonId: event.season_id, playerIds: event.player_ids,
-              })}>{labels.evaluations}</button>}
+              {canMutateMatches && event.teams && <button type="button" className={eventButton} onClick={() => {
+                setTournamentForm(event); window.scrollTo({ top: 0 });
+              }}>{t.common.edit}</button>}
             </div>
           </section>;
         })}
@@ -620,7 +610,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
       {disciplineEvent && <EventDisciplinePanel key={disciplineEvent.id} eventId={disciplineEvent.id}
         type={disciplineEvent.type} onClose={() => setDisciplineEvent(null)} />}
       {evaluating && <EventEvaluations key={evaluating.id} event={evaluating} players={players} onClose={() => setEvaluating(null)} />}
-      {!loading && !error && <section className="space-y-1 rounded-xl border border-slate-200 bg-white p-4">
+      {section === 'regular' && !loading && !error && <section className="space-y-1 rounded-xl border border-slate-200 bg-white p-4">
         <h3 className="font-bold">{labels.statistics}</h3>
         <p className="text-sm">{labels.matchesCount} · {filteredMatches.length}</p>
         <p className="text-sm">{labels.record} · {record.win} / {record.draw} / {record.loss}</p>
@@ -637,7 +627,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
         </div>
       )}
 
-      {loading ? (
+      {section !== 'regular' ? null : loading ? (
         <div className="p-6 bg-white border border-slate-200 rounded-xl text-sm text-slate-600">
           {t.common.loading}
         </div>

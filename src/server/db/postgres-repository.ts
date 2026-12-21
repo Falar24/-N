@@ -1,3 +1,4 @@
+import { tournamentRatings } from '../tournament-ratings.ts';
 import { percentage } from '../../shared/analytics-format.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import { attendanceCoverageForRecords, type AttendanceMembership } from '../training-attendance-coverage.ts';
@@ -2680,6 +2681,32 @@ export class PostgresRepository implements AcademyRepository {
     return this.mapDiscipline(result.rows[0]);
   }
 
+  private async withTournamentRatings(rows: PlayerEvaluationWithDetails[], school: string,
+    filters: { playerId?: string; seasonId?: string; categoryId?: string; trainingId?: string; assignedCatIds?: Set<string> | null }) {
+    if (filters.trainingId) return rows;
+    const events = await this.readTournaments(this.pool,
+      'school_id=$1 AND teams IS NOT NULL AND ($2::uuid[] IS NULL OR category_id=ANY($2))',
+      [school, filters.assignedCatIds ? [...filters.assignedCatIds] : null], filters.playerId);
+    const ratings = tournamentRatings(events.filter(t => (!filters.categoryId || t.category_id === filters.categoryId) &&
+      (!filters.seasonId || t.season_id === filters.seasonId)));
+    if (!ratings.length) return rows;
+    const schema = this.readSchema;
+    const { rows: names } = await this.pool.query(`SELECT p.id, p.first_name, p.last_name, p.position,
+      c.id category_id, c.name category_name, s.name season_name
+      FROM unnest($2::uuid[], $3::uuid[]) AS r(player_id,category_id)
+      JOIN ${schema}.players p ON p.id=r.player_id AND p.school_id=$1
+      JOIN ${schema}.categories c ON c.id=r.category_id AND c.school_id=$1
+      JOIN ${schema}.seasons s ON s.id=c.season_id AND s.school_id=$1`,
+    [school, ratings.map(r => r.player_id), ratings.map(r => r.category_id)]);
+    const identities = new Map(names.map(row => [row.id + ':' + row.category_id, row]));
+    return [...rows, ...ratings.map(r => {
+      const row = identities.get(r.player_id + ':' + r.category_id);
+      return { ...r, player_first_name: row?.first_name ?? '', player_last_name: row?.last_name ?? '',
+        player_position: row?.position ?? PlayerPosition.MF, category_name: row?.category_name ?? '',
+        season_name: row?.season_name ?? '', evaluator_name: '' };
+    })].sort((a,b) => b.evaluation_date.localeCompare(a.evaluation_date));
+  }
+
   public async listPlayerEvaluations(
     playerId: string,
     schoolId: string
@@ -2692,9 +2719,9 @@ export class PostgresRepository implements AcademyRepository {
       [playerId, schoolId]
     );
     const hydrated = await this.hydrateEvaluationsWithDetails(this.pool, res.rows.map(mapEvaluation));
-    if (!this.parentContext) return hydrated;
+    if (!this.parentContext) return this.withTournamentRatings(hydrated, schoolId, { playerId });
     const names = new Map(res.rows.map((row) => [row.id, String(row.evaluator_name ?? '')]));
-    return hydrated.map((row) => ({ ...row, evaluator_name: names.get(row.id) ?? '' }));
+    return this.withTournamentRatings(hydrated.map((row) => ({ ...row, evaluator_name: names.get(row.id) ?? '' })), schoolId, { playerId });
   }
 
   public async listEvaluations(
@@ -2748,7 +2775,7 @@ export class PostgresRepository implements AcademyRepository {
        ORDER BY ev.evaluation_date DESC`,
       params
     );
-    return this.hydrateEvaluationsWithDetails(this.pool, res.rows.map(mapEvaluation));
+    return this.withTournamentRatings(await this.hydrateEvaluationsWithDetails(this.pool, res.rows.map(mapEvaluation)), schoolId, filters);
   }
 
   public async getEvaluationById(evaluationId: string): Promise<PlayerEvaluation | null> {
@@ -3291,12 +3318,17 @@ export class PostgresRepository implements AcademyRepository {
 
   private async readTournaments(db: QueryableDb, where: string, values: unknown[], playerId?: string): Promise<Tournament[]> {
     const result = await db.query(
-      `SELECT t.*, ARRAY(SELECT player_id FROM ${this.readSchema}.tournament_players p
-        WHERE p.tournament_id = t.id ${playerId ? `AND p.player_id = $${values.length + 1}::uuid` : ''} ORDER BY player_id) AS player_ids
+      `SELECT t.*, (SELECT jsonb_agg(jsonb_build_object('player_id',p.player_id,'team_id',p.team_id,
+         'invited',p.invited,'played',p.played,'rating',p.rating) ORDER BY p.player_id)
+         FROM ${this.readSchema}.tournament_players p WHERE p.tournament_id=t.id AND p.team_id IS NOT NULL
+         ${playerId ? `AND p.player_id = $${values.length + 1}::uuid` : ''}) AS members,
+         ARRAY(SELECT player_id FROM ${this.readSchema}.tournament_players p
+        WHERE p.invited AND p.tournament_id = t.id ${playerId ? `AND p.player_id = $${values.length + 1}::uuid` : ''} ORDER BY player_id) AS player_ids
        FROM ${this.readSchema}.tournaments t WHERE ${where} ORDER BY start_date DESC, name`, playerId ? [...values, playerId] : values
     );
     return result.rows.map((row) => ({
       ...row,
+      members: row.members ?? [],
       start_date: toDateStr(row.start_date),
       end_date: toDateStr(row.end_date),
     } as Tournament));
@@ -3315,17 +3347,36 @@ export class PostgresRepository implements AcademyRepository {
   public async saveTournament(tournament: Tournament): Promise<Tournament> {
     const t = tournament;
     return this.transaction(async (db) => {
-      await db.query(`INSERT INTO public.tournaments (
+      const saved = await db.query(`INSERT INTO public.tournaments (
         id, school_id, category_id, season_id, name, organizer, location, start_date, end_date,
-        participant_count, duration_minutes, placement, status, notes
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        participant_count, duration_minutes, placement, status, notes, teams, revision
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name, organizer = EXCLUDED.organizer, location = EXCLUDED.location,
         start_date = EXCLUDED.start_date, end_date = EXCLUDED.end_date,
         participant_count = EXCLUDED.participant_count, duration_minutes = EXCLUDED.duration_minutes,
-        placement = EXCLUDED.placement, status = EXCLUDED.status, notes = EXCLUDED.notes`,
+        placement = EXCLUDED.placement, status = EXCLUDED.status, notes = EXCLUDED.notes,
+        teams = EXCLUDED.teams, revision = EXCLUDED.revision
+      WHERE tournaments.school_id = EXCLUDED.school_id AND tournaments.category_id = EXCLUDED.category_id
+        AND ((tournaments.teams IS NULL AND EXCLUDED.teams IS NULL)
+          OR (tournaments.teams IS NOT NULL AND tournaments.revision = EXCLUDED.revision - 1))`,
       [t.id, t.school_id, t.category_id, t.season_id, t.name, t.organizer, t.location,
-        t.start_date, t.end_date, t.participant_count, t.duration_minutes, t.placement, t.status, t.notes]);
+        t.start_date, t.end_date, t.participant_count, t.duration_minutes, t.placement, t.status, t.notes,
+        JSON.stringify(t.teams) ?? null, t.revision ?? 0]);
+      if (!saved.rowCount) throw new RepositoryError(409, 'Tournament changed; reload and try again');
+      if (t.members && t.teams) {
+        const params = [t.id, t.school_id, t.category_id, t.season_id, JSON.stringify(t.members)];
+        const rows = 'jsonb_to_recordset($5::jsonb) AS r(player_id uuid,team_id text,invited boolean,played boolean,rating smallint)';
+        await db.query('DELETE FROM public.tournament_players WHERE tournament_id=$1 AND NOT (player_id=ANY($2::uuid[]))',
+          [t.id, t.members.map(m => m.player_id)]);
+        await db.query(`WITH roster AS (SELECT * FROM ${rows}),
+          changed AS (UPDATE public.tournament_players p SET team_id=r.team_id, invited=r.invited,
+            played=r.played, rating=r.rating FROM roster r WHERE p.tournament_id=$1 AND p.player_id=r.player_id
+            RETURNING p.player_id)
+          INSERT INTO public.tournament_players(tournament_id,school_id,category_id,season_id,player_id,team_id,invited,played,rating)
+          SELECT $1,$2,$3,$4,r.* FROM roster r WHERE NOT EXISTS (SELECT FROM changed c WHERE c.player_id=r.player_id)`, params);
+        return t;
+      }
       await db.query('DELETE FROM public.tournament_players WHERE tournament_id = $1 AND NOT (player_id = ANY($2::uuid[]))', [t.id, t.player_ids]);
       await db.query(`INSERT INTO public.tournament_players (tournament_id, school_id, category_id, season_id, player_id)
         SELECT $1, $2, $3, $4, player_id FROM unnest($5::uuid[]) AS invited(player_id)
@@ -3633,7 +3684,7 @@ export class PostgresRepository implements AcademyRepository {
           [schoolId, seasonIds]),
         this.listScoringRules(schoolId),
       ]);
-    const playerIds = [...new Set([...([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
+    const playerIds = [...new Set([...tournaments.flatMap(t => t.player_ids), ...([history, attendance, appearances, evaluations, plans, discipline, baselines, periodic]
       .flatMap(({ rows }) => rows.map((row) => String(row.player_id)))), ...trainings.rows.flatMap((row) => (row.confirmed_roster ?? []) as string[])])];
     const players = this.parentContext
       ? await this.pool.query('SELECT * FROM academy_parent.players WHERE school_id=$1 AND id=$2', [schoolId, childId])

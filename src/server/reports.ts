@@ -83,7 +83,7 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
         l('Nastupi', 'Appearances'), l('Početnih 11', 'Starts'), l('Minute', 'Minutes'), l('Golovi', 'Goals'),
         l('Asistencije', 'Assists'), l('Žuti', 'Yellow'), l('Crveni', 'Red'), l('Poznata minutaža', 'Known minutes'),
         l('Poznati golovi', 'Known goals'), l('Poznate asistencije', 'Known assists'), l('Redovni nastupi', 'Regular appearances'),
-        l('Turnirski nastupi', 'Tournament appearances')], players.map((player) => {
+        l('Turnirski nastupi', 'Tournament appearances')], players.filter(player => index !== 2 || player.matches[index].appearances > 0).map((player) => {
         const m = player.matches[index];
         return cells([...name(player), m.appearances, m.starts, m.minutes, m.goals, m.assists, m.yellow, m.red, ...m.counts,
           player.matches[1].appearances, player.matches[2].appearances]);
@@ -91,8 +91,10 @@ export async function buildReportDocument(repo: AcademyRepository, schoolId: str
       sections = [matchSection(0, 'matches', l('Svi evidentirani nastupi', 'All recorded appearances')),
         matchSection(1, 'regular', l('Redovne utakmice', 'Regular matches')),
         matchSection(2, 'tournamentMatches', l('Turnirske utakmice', 'Tournament fixtures')),
-        section('tournaments', l('Turniri', 'Tournaments'), [l('Turnir', 'Tournament'), l('Od', 'From'), l('Do', 'To'), l('Plasman', 'Placement')],
-          details.tournaments.map((item) => cells([item.name, item.start_date, item.end_date, item.placement])))];
+        section('tournaments', l('Turniri', 'Tournaments'), [l('Turnir', 'Tournament'), l('Od', 'From'), l('Do', 'To'), l('Momčad', 'Team'), l('Plasman', 'Placement'), l('Pozvani', 'Invited'), l('Nastupili', 'Played')],
+          details.tournaments.flatMap(item => item.teams?.map(team =>
+            cells([item.name, item.start_date, item.end_date, team.name, team.placement, team.invited, team.played]))
+            ?? [cells([item.name, item.start_date, item.end_date, null, item.placement, null, null])]), details.tournaments.length)];
       break;
     }
     case ReportType.SCORING: {

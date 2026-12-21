@@ -436,7 +436,7 @@ export function PerformanceView({ context }: { context?: NavigationContext } = {
                   </span>
                 </h3>
 
-                <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-700 pt-1">
+                {ev.technical_rating != null && <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-700 pt-1">
                   <span>
                     {t.performance.technical}:{' '}
                     <strong className="font-mono tabular-nums text-slate-900">{ev.technical_rating}/10</strong>
@@ -453,7 +453,7 @@ export function PerformanceView({ context }: { context?: NavigationContext } = {
                     {t.performance.mental}:{' '}
                     <strong className="font-mono tabular-nums text-slate-900">{ev.mental_rating}/10</strong>
                   </span>
-                </div>
+                </div>}
 
                 {(ev.remark_tags ?? []).length > 0 && (
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs pt-0.5">
@@ -531,7 +531,7 @@ export function PerformanceView({ context }: { context?: NavigationContext } = {
                   </p>
                 </div>
 
-                {canEditEvaluation(ev) && (
+                {ev.technical_rating != null && canEditEvaluation(ev) && (
                   <button
                     type="button"
                     onClick={() => openEditModal(ev)}

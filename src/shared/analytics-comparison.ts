@@ -8,6 +8,7 @@ export const followUps = ['selected', 'latest', 'average', 'final'] as const;
 export type FollowUp = typeof followUps[number];
 
 export function averageAbilities(records: AbilityRatings[]): AbilityRatings | null {
+  records = records.filter(record => record?.technical_rating != null);
   if (!records.length) return null;
   return Object.fromEntries(abilityFields.map((key) => [key, records.reduce((sum, item) => sum + item[key], 0) / records.length])) as AbilityRatings;
 }
@@ -62,6 +63,7 @@ export function analyticsMetrics(overview: AnalyticsOverview, source: AnalyticsE
   const points = details.evaluations.filter((item) => item.source === source && (!cohort || cohort.has(item.player_id)));
   const byPlayer = new Map<string, AbilityRatings[]>();
   for (const point of points) {
+    if (point.ratings.technical_rating == null) continue;
     const ratings = byPlayer.get(point.player_id) ?? [];
     ratings.push(point.ratings);
     byPlayer.set(point.player_id, ratings);
@@ -81,7 +83,8 @@ export function analyticsMetrics(overview: AnalyticsOverview, source: AnalyticsE
     physical: abilities?.physical_rating ?? null, mental: abilities?.mental_rating ?? null,
     progress: paired.progress, matches: matches.regular.fixtures, fixtures: matches.tournament.fixtures,
     tournaments: details.tournaments.length, completedMatches: summary.completed_match_count,
-    completedTournaments: details.tournaments.filter((item) => item.status === 'completed').length, appearances: matches.regular.appearances + matches.tournament.appearances,
+    completedTournaments: details.tournaments.filter((item) => item.status === 'completed').length, appearances: matches.regular.appearances + matches.tournament.appearances +
+      dashboard.rows.reduce((total, row) => total + (row.tournamentEventsPlayed ?? 0), 0),
     minutes: totals('minutes_played'), goals: totals('goals'), assists: totals('assists'),
     plans: details.development_goals.length, achieved: summary.achieved_plans_count, days,
     weekly: days ? details.training.completed * 7 / days : null,

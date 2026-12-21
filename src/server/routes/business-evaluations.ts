@@ -165,6 +165,7 @@ export function registerEvaluationBusinessRoutes(router: Router, endpoint: Endpo
     const type = matchId ? 'match' : 'tournament';
     const competition = competitionId ? await getScoringEvent(repo, type, competitionId) : null;
     if (competitionId) {
+      if (competition && 'teams' in competition && competition.teams) throw new WorkSessionError(400, 'USE_TOURNAMENT_ROSTER');
       if (!competition || competition.school_id !== school) throw new WorkSessionError(404, 'EVENT_NOT_FOUND');
       const { rows: [check] } = await db.query(
         'SELECT public.academy_lock_competition($1,$2,false) AND public.academy_competition_subject($1,$2,$3,$4,$5,$6) AS allowed',

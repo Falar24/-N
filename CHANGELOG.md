@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## v11 — Pojednostavljenje turnira
+
+- Turnir može trajati jedan ili više dana. Svaka momčad ima svoj sastav i neobvezan plasman. Premještanje igrača čuva poziv, nastup i ocjenu.
+- Poziv i nastup vode se odvojeno. Jedna neobvezna ocjena od 1 do 10 ulazi u performanse, analitiku i izvješća bez popunjavanja pojedinačnih sposobnosti.
+- Prije objave aplikacije primijeniti `0030_tournament_rosters.sql` kroz transakcijski migracijski alat. Zapisi iz v10.1 nemaju pouzdan podatak o nazivu momčadi pa ostaju povijesni zapisi s izvornim plasmanom, pozivima, utakmicama i evaluacijama.
+
 ## 2026-12-13 — Konsolidacija korisničkog sučelja 0B.6.4
 
 - Ispravljeno je uređivanje kategorija u novom kontekstu. Trenerska zaduženja i dalje se mijenjaju kroz članstva.

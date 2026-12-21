@@ -124,7 +124,7 @@ export interface AnalyticsDetails {
     appearances: number;
     player_stats: Record<'minutes_played' | 'goals' | 'assists', { total: number | null; count: number }>;
   }>;
-  tournaments: Pick<Tournament, 'id' | 'category_id' | 'season_id' | 'status' | 'start_date' | 'end_date' | 'placement' | 'name'>[];
+  tournaments: (Pick<Tournament, 'id' | 'category_id' | 'season_id' | 'status' | 'start_date' | 'end_date' | 'placement' | 'name'> & { teams?: { id: string; name: string; placement: string | null; invited: number; played: number }[] })[];
   development_goals: Pick<DevelopmentPlan, 'id' | 'player_id' | 'category_id' | 'season_id' | 'status' | 'target_date' | 'progress_percent' | 'title'>[];
 }
 
@@ -153,6 +153,7 @@ export interface AnalyticsDashboard {
     present: number | null; late: number | null; excused: number | null; absent: number | null; unknown: number | null;
     attendance: number | null; coverage: number | null;
     regular: number | null; tournament: number | null;
+    tournamentInvites?: number | null; tournamentEventsPlayed?: number | null;
     minutes: number | null; goals: number | null; assists: number | null;
     minutesCount: number; goalsCount: number; assistsCount: number;
   }[];

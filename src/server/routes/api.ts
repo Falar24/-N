@@ -17,7 +17,7 @@ import { readAbilityRatings, semesterKinds, semesterOnDate } from '../../shared/
 import { playerSemesterProgress, trainingEvaluationEditor, trainingPresence } from '../semester.ts';
 import { abilityFields, computeSportsScores as computeEvaluationScores, disciplineStatuses, excusedAbsenceReasons, isSportsRating as isValidRating, scoringEventTypes, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { getScoringEvent, playerScoring, rulesForEvent } from '../scoring.ts';
-import { competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
+import { validRoster, type TournamentMember, type TournamentTeam, competitionTypes, tournamentStages, tournamentStatuses, type MatchEventFields, type Tournament } from '../../shared/match-events.ts';
 import { RepositoryError } from '../db/repository.ts';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import {
@@ -1833,6 +1833,7 @@ export function createApiRouter(
         const event = match ?? tournament ?? training;
         if (!event || event.school_id !== scopedSchoolId) return res.sendStatus(403);
         if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+        if (tournament?.teams) return res.sendStatus(400);
         if (match?.tournament_id) return res.status(400).json({ error: 'Evaluate the tournament as a whole' });
         if (training) {
           const candidate = (await trainingPresence(repo, training)).find(({ item }) => item.player_id === player.id);
@@ -2445,7 +2446,7 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
   });
 
   const saveTournament: EventHandler = async (req, res, repo) => {
-    const body = req.body ?? {};
+    const body = { ...req.body };
     const existing = req.params.id ? await repo.getTournament(req.params.id) : null;
     if (req.params.id && !existing) return res.sendStatus(404);
     if (existing && !assertResourceBelongsToTenant(req, res, existing.school_id)) return;
@@ -2455,12 +2456,23 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
     const category = isNonEmptyString(categoryId) ? await repo.getCategoryById(categoryId) : null;
     if (!category || category.school_id !== schoolId) return res.sendStatus(403);
     if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
+    const { teams, members } = body;
+    if (existing && Boolean(existing.teams) !== (teams != null)) return res.sendStatus(409);
+    if (teams != null) {
+      if (existing && body.revision !== existing.revision) return res.sendStatus(409);
+      if (!validRoster(teams, members, existing ?? undefined) || !isNonEmptyString(body.location)) return res.sendStatus(400);
+      body.player_ids = members.filter((m: TournamentMember) => m.invited).map((m: TournamentMember) => m.player_id);
+      body.participant_count = null;
+      body.duration_minutes = null;
+      body.placement = null;
+      body.status ??= 'scheduled';
+    }
     const { name, start_date, end_date, participant_count, duration_minutes, placement, player_ids } = body;
     const status = tournamentStatuses.find((value) => value === body.status);
     if (!isNonEmptyString(name) || !isCalendarDate(start_date) || !isCalendarDate(end_date) ||
-      start_date > end_date || !isNonNegativeInt(participant_count) || participant_count < 1 || participant_count > 32767 ||
+      start_date > end_date || (!teams && (!isNonNegativeInt(participant_count) || participant_count < 1 || participant_count > 32767 ||
       !isNonNegativeInt(duration_minutes) || duration_minutes < 1 || duration_minutes > 32767 ||
-      (placement != null && (!isNonNegativeInt(placement) || placement < 1 || placement > participant_count)) ||
+      (placement != null && (!isNonNegativeInt(placement) || placement < 1 || placement > participant_count)))) ||
       !status || !Array.isArray(player_ids) || !player_ids.every(isNonEmptyString)) {
       return res.status(400).json({ error: 'Invalid tournament details' });
     }
@@ -2473,13 +2485,21 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
     }
     const ids = [...new Set<string>(player_ids)];
     const roster = await repo.listPlayers(schoolId, { assignedCatIds: null, categoryId: category.id });
-    const allowed = new Set([...roster.map((player) => player.id), ...(existing?.player_ids ?? [])]);
+    const allowed = new Set([...roster.map((player) => player.id), ...(existing?.player_ids ?? []),
+      ...(existing?.members ?? []).map(m => m.player_id)]);
+    if (members && teams && members.some((m: TournamentMember) => !allowed.has(m.player_id))) return res.sendStatus(403);
     if (ids.some((id) => !allowed.has(id))) return res.status(403).json({ error: 'Player does not belong to the tournament category' });
     const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
     const tournament: Tournament = {
       id: existing?.id ?? crypto.randomUUID(), school_id: schoolId, category_id: category.id, season_id: category.season_id,
       name: name.trim(), organizer: text(body.organizer), location: text(body.location), notes: text(body.notes),
       start_date, end_date, participant_count, duration_minutes, placement: placement ?? null, status, player_ids: ids,
+      ...(teams && {
+        revision: (existing?.revision ?? 0) + 1,
+        teams: teams.map(({ id, name, placement }: TournamentTeam) => ({ id, name: name.trim(), placement })),
+        members: members.map(({ player_id, team_id, invited, played, rating }: TournamentMember) =>
+          ({ player_id, team_id, invited, played, rating })),
+      }),
     };
     return res.status(existing ? 200 : 201).json({ tournament: await repo.saveTournament(tournament) });
   };
@@ -2586,7 +2606,7 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
       const eventFields = matchEventFields(req.body ?? {});
       if (eventFields.tournament_id) {
         const tournament = await repo.getTournament(eventFields.tournament_id);
-        if (!tournament || tournament.school_id !== scopedSchoolId ||
+        if (!tournament || tournament.teams || tournament.school_id !== scopedSchoolId ||
           tournament.category_id !== category.id || tournament.season_id !== category.season_id) {
           return res.sendStatus(403);
         }
@@ -2792,6 +2812,7 @@ export function registerEventHandlers(register: EventRegistrar, group: number) {
     if (!event || !type) return res.sendStatus(404);
     if (!assertResourceBelongsToTenant(req, res, event.school_id)) return;
     if (!(await assertCoachCategoryAccess(repo, req, res, event.category_id))) return;
+    if ('teams' in event && event.teams) return res.sendStatus(400);
     if (event.cancelled) return res.status(400).json({ error: 'Cancelled events cannot be classified' });
 
     const { player_id, status, expected, late_minutes, reason, reason_code } = req.body ?? {};

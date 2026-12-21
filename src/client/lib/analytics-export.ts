@@ -31,9 +31,9 @@ export function overviewExport(overview: AnalyticsOverview, section: string): An
   const { details, summary } = overview;
   const { dashboard } = details;
   const players = dashboard.rows.map(({ name, category, season, present, late, excused, absent, unknown, attendance, coverage, regular,
-    tournament, minutes, goals, assists, minutesCount, goalsCount, assistsCount }) =>
+    tournament, tournamentInvites, tournamentEventsPlayed, minutes, goals, assists, minutesCount, goalsCount, assistsCount }) =>
     ({ name, category, season, present, late, excused, absent, unknown, attendance, coverage, regular,
-      tournament, minutes, goals, assists, minutesCount, goalsCount, assistsCount }));
+      tournament, tournamentInvites, tournamentEventsPlayed, minutes, goals, assists, minutesCount, goalsCount, assistsCount }));
   const referenceIds = new Set(details.evaluations.map((item) => item.id));
   const evaluations = [...details.evaluations, ...details.baseline_references.filter((item) => !referenceIds.has(item.id))].map(({ player_id, source, date, ratings, overall, semester }) => ({
     player: dashboard.players.find((item) => item.id === player_id)?.name, source, date, ratings, overall, semester,

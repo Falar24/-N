@@ -278,16 +278,17 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
   const tournamentSeries = matchResult('tournament');
   const regularRows = resultRows(regular, dashboard.shootouts.regular);
   const tournamentRows = resultRows(tournamentSeries, dashboard.shootouts.tournament);
+  const noFixtures = !tournamentSeries.fixtures && details.tournaments.some(t => t.teams);
   const resultsMethod = l('Postoci uključuju samo utakmice s poznatim rezultatom. Golovi ne uključuju raspucavanja.',
     'Percentages include matches with known results only. Goals exclude penalty shootouts.');
   add('results', [metric, l('Redovne', 'Regular'), l('Turnirske', 'Tournament')],
-    [...regularRows.map(([label, count], index) => [label, count, tournamentRows[index][1]]),
+    [...regularRows.map(([label, count], index) => [label, count, noFixtures ? null : tournamentRows[index][1]]),
       [l('Turniri', 'Tournaments'), null, details.tournaments.length]],
     { chart: { kind: 'matchResults', series: [regular, tournamentSeries] }, methodology: resultsMethod });
   add('regularResults', summaryCols, regularRows,
     { chart: { kind: 'matchResults', series: [regular] }, methodology: resultsMethod });
-  add('tournamentResults', summaryCols, tournamentRows,
-    { chart: { kind: 'matchResults', series: [tournamentSeries] }, methodology: resultsMethod });
+  add('tournamentResults', summaryCols, noFixtures ? [] : tournamentRows,
+    noFixtures ? {} : { chart: { kind: 'matchResults', series: [tournamentSeries] }, methodology: resultsMethod });
   const fixtureColumns = [date, l('Protivnik', 'Opponent'), l('Faza', 'Stage'), l('Status', 'Status'), l('Za', 'For'), l('Protiv', 'Against'),
     l('Raspucavanje za', 'Shootout for'), l('Raspucavanje protiv', 'Shootout against')];
   const tournamentNames = new Map(details.tournaments.map((item) => [item.id, item.name]));

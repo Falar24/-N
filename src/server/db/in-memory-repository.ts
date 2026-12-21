@@ -1,3 +1,4 @@
+import { tournamentRatings } from '../tournament-ratings.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import { legacyStaffDashboard } from '../dashboard.ts';
@@ -1089,7 +1090,7 @@ export class InMemoryRepository implements AcademyRepository {
     playerId: string,
     schoolId: string
   ): Promise<PlayerEvaluationWithDetails[]> {
-    return Array.from(this.store.playerEvaluations.values())
+    return [...this.store.playerEvaluations.values(), ...tournamentRatings([...this.tournaments.values()])]
       .filter((ev) => ev.player_id === playerId && ev.school_id === schoolId)
       .sort((a, b) => b.evaluation_date.localeCompare(a.evaluation_date))
       .map((ev) => this.store.getEvaluationWithDetails(ev));
@@ -1140,7 +1141,7 @@ export class InMemoryRepository implements AcademyRepository {
       trainingId?: string;
     }
   ): Promise<PlayerEvaluationWithDetails[]> {
-    return Array.from(this.store.playerEvaluations.values())
+    return [...this.store.playerEvaluations.values(), ...tournamentRatings([...this.tournaments.values()])]
       .filter((ev) => {
         if (ev.school_id !== schoolId) return false;
         if (filters.assignedCatIds) {
@@ -1578,7 +1579,7 @@ export class InMemoryRepository implements AcademyRepository {
         (childId ? item.id === childId : categorySeasons.has(item.category_id) || playerIds.has(item.id))),
       history, trainings, attendance,
       matches: facts(store.matches.values()), appearances, evaluations, plans,
-      tournaments: facts(this.tournaments.values()).map((item) => childId ? { ...item, player_ids: item.player_ids.filter((id) => id === childId) } : item),
+      tournaments: facts(this.tournaments.values()).map((item) => childId ? { ...item, members: item.members?.filter(m => m.player_id === childId), player_ids: item.player_ids.filter((id) => id === childId) } : item),
       semesters: [...store.semesters.values()].filter((item) => item.school_id === schoolId),
       baselines, periodic, rules: [...this.scoringRules.values()].filter((item) => item.school_id === schoolId), discipline,
     };
@@ -1637,15 +1638,20 @@ export class InMemoryRepository implements AcademyRepository {
     schoolId: string
   ): Promise<ParentChildProfile[]> {
     const linkedPlayerIds = this.store.getLinkedPlayerIdsForParent(parentUserId, schoolId);
-    return Array.from(linkedPlayerIds)
+    return Promise.all(Array.from(linkedPlayerIds)
       .map((playerId) => this.store.players.get(playerId))
       .filter((p): p is Player => Boolean(p && p.school_id === schoolId))
       .sort((a, b) => a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name))
-      .map((player) => this.store.getParentChildProfile(player));
+      .map(player => this.childProfile(player)));
   }
 
   public async getParentChildProfileByPlayerId(playerId: string): Promise<ParentChildProfile | null> {
     const player = this.store.players.get(playerId);
-    return player ? this.store.getParentChildProfile(player) : null;
+    return player ? this.childProfile(player) : null;
+  }
+
+  private async childProfile(player: Player) {
+    return { ...this.store.getParentChildProfile(player),
+      evaluations: await this.listPlayerEvaluations(player.id, player.school_id) };
   }
 }

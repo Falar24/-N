@@ -949,12 +949,12 @@ export function PlayersView({ context }: { context?: NavigationContext } = {}) {
                                   </p>
                                 </div>
                               </div>
-                              <div className="grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums text-slate-700 pt-1 border-t border-slate-200/80">
+                              {ev.technical_rating != null && <div className="grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums text-slate-700 pt-1 border-t border-slate-200/80">
                                 <span>T: {ev.technical_rating}/10</span>
                                 <span>Tk: {ev.tactical_rating}/10</span>
                                 <span>F: {ev.physical_rating}/10</span>
                                 <span>M: {ev.mental_rating}/10</span>
-                              </div>
+                              </div>}
                               {(ev.remark_tags ?? []).length > 0 && (
                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                                   {(ev.remark_tags ?? []).map((code, idx) => {

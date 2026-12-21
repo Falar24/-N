@@ -399,7 +399,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
           ].map(([label, value]) => <div key={label}><dt className="text-slate-600">{label}</dt><dd className="font-semibold">{value}</dd></div>)}
         </dl></Panel>;
       };
-      return <><div className="grid gap-3 lg:grid-cols-2">{matchPanel('regular', regularLabel)}{matchPanel('tournament', fixturesLabel)}</div>
+      return <><div className="grid gap-3 lg:grid-cols-2">{matchPanel('regular', regularLabel)}{details.matches.tournament.fixtures > 0 && matchPanel('tournament', fixturesLabel)}</div>
         <Metrics language={language} items={[
           { label: tournamentsLabel, value: details.tournaments.length },
           ...(['match', 'tournament'] as const).flatMap((key) => (['sport', 'final'] as const).map((metric) => ({
@@ -410,11 +410,13 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
         <Panel title={l('Plasmani na turnirima', 'Tournament placements')}>
           {!details.tournaments.length && <p className="text-sm text-slate-500">{empty}</p>}
           <ul className="divide-y divide-slate-100 text-sm">{details.tournaments.map((item) => <li className="flex justify-between gap-2 py-2" key={item.id}>
-            <span>{item.name} · {calendarDate(item.start_date)}{item.start_date === item.end_date ? '' : ` → ${calendarDate(item.end_date)}`}</span><strong>{format(item.placement)}</strong>
+            <span>{item.name} · {calendarDate(item.start_date)}{item.start_date === item.end_date ? '' : ` → ${calendarDate(item.end_date)}`}</span><strong>{item.teams?.map(team => <div key={team.id}>{team.name} · {team.placement ?? '—'} · {l('Pozvani', 'Invited')} {team.invited} · {l('Nastupili', 'Played')} {team.played}</div>) ?? format(item.placement)}</strong>
           </li>)}</ul>
         </Panel>
         <Panel title={l('Učinak igrača', 'Player performance')}><PlayerTable hr={hr} rows={data.rows} openPlayer={openPlayer} columns={[
-          { key: 'regular', label: regularLabel }, { key: 'tournament', label: fixturesLabel }, { key: 'minutes', label: minutes, coverage: 'minutesCount' },
+          { key: 'regular', label: regularLabel }, { key: 'tournament', label: fixturesLabel },
+          { key: 'tournamentInvites', label: l('Pozivi na turnire', 'Tournament invitations') },
+          { key: 'tournamentEventsPlayed', label: l('Nastupi na turnirima', 'Tournaments played') }, { key: 'minutes', label: minutes, coverage: 'minutesCount' },
           { key: 'goals', label: goals, coverage: 'goalsCount' }, { key: 'assists', label: assists, coverage: 'assistsCount' },
         ]} /></Panel></>;
     }

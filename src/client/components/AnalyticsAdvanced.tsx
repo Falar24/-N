@@ -108,9 +108,9 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
   const coverage: AnalyticsCsvRow[] = [[l('Napreduju', 'Improved'), paired.improved], [l('Bez promjene', 'Unchanged'), paired.unchanged],
     [l('Pad ocjena', 'Declined'), paired.declined], [l('Nedovoljno podataka', 'Insufficient data'), Math.max(0, total - paired.count)],
     [l('Usporedivi igrači', 'Matched players'), paired.count], [l('Ukupno igrača', 'Total players'), total], [l('Zapisi', 'Records'), paired.records]];
-  const evaluationHead = [l('Igrač', 'Player'), l('Datum', 'Date'), l('Izvor', 'Source'), ...names];
+  const evaluationHead = [l('Igrač', 'Player'), l('Datum', 'Date'), l('Izvor', 'Source'), ...names, l('Ukupna ocjena', 'Overall rating')];
   const evaluationRows = records.map((item): AnalyticsCsvRow => [players.get(item.player_id) ?? '', item.date, sourceNames[item.source],
-    ...abilityFields.map((key) => item.ratings[key])]);
+    ...abilityFields.map((key) => item.ratings[key]), item.overall]);
   const empty = l('Nema potvrđenih podataka u razdoblju.', 'No confirmed data in the period.');
   return <>
     <section className={box}>
@@ -142,7 +142,9 @@ export function AbilityAnalysis({ result, hr, openPlayer, filters }: {
         {Object.entries(sourceNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       <AnalyticsTrend labels={days} limit={10} unit="" empty={empty} samples={l('Zapisa', 'Records')} language={hr ? 'hr' : 'en'}
-        series={abilityFields.map((key, index) => ({ label: names[index], values: means.map((mean) => mean?.[key] ?? null), counts: daily.map((items) => items.length) }))} />
+        series={source === 'tournament' ? [{ label: l('Ukupna ocjena', 'Overall rating'),
+          values: daily.map(items => items.reduce((sum, item) => sum + item.overall, 0) / items.length),
+          counts: daily.map(items => items.length) }] : abilityFields.map((key, index) => ({ label: names[index], values: means.map((mean) => mean?.[key] ?? null), counts: daily.map((items) => items.length) }))} />
       <DataTable hr={hr} headings={evaluationHead} rows={evaluationRows} empty={empty} openPlayer={(index) => openPlayer(records[index].player_id)} />
     </section>
   </>;
