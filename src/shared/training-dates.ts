@@ -1,5 +1,6 @@
 import { percentage } from './analytics-format.ts';
 import {
+  TrainingFocus,
   TrainingPeriodType,
   TrainingStatus,
   type Season,
@@ -310,8 +311,26 @@ export function formatPeriodDisplayLabel(
   }
 }
 
-export function computeTrainingDurationMinutes(startTime: string, endTime: string): number {
-  if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime)) return 0;
+export function allowsIncompleteTraining(status: string, date: string) {
+  return status === TrainingStatus.COMPLETED && !!date && date <= getTodayInZagreb();
+}
+
+const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+export function validTrainingMetadata(event: {
+  session_date: string; status: string; start_time: unknown; end_time: unknown; focus_area: unknown;
+}) {
+  const { start_time, end_time, focus_area } = event;
+  const historical = allowsIncompleteTraining(event.status, event.session_date);
+  if (!Object.values(TrainingFocus).some(value => value === focus_area) ||
+      (!historical && focus_area === TrainingFocus.UNKNOWN)) return false;
+  if (start_time === null && end_time === null) return historical;
+  return typeof start_time === 'string' && typeof end_time === 'string' &&
+    clock.test(start_time) && clock.test(end_time);
+}
+
+export function computeTrainingDurationMinutes(startTime: string | null, endTime: string | null): number | null {
+  if (!startTime || !endTime || !clock.test(startTime) || !clock.test(endTime)) return null;
   const [sh, sm] = startTime.split(':').map((n) => Number.parseInt(n, 10));
   const [eh, em] = endTime.split(':').map((n) => Number.parseInt(n, 10));
   if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
@@ -320,7 +339,8 @@ export function computeTrainingDurationMinutes(startTime: string, endTime: strin
   return Math.max(0, endTotal - startTotal);
 }
 
-export function formatDurationLabel(minutes: number): string {
+export function formatDurationLabel(minutes: number | null): string {
+  if (minutes === null) return '—';
   if (minutes <= 0) return '0 min';
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
@@ -343,6 +363,7 @@ export function computeTrainingsSummary(
   let activeDurationSum = 0;
   let activeDurationCount = 0;
   let allDurationSum = 0;
+  let knownDurations = 0;
 
   let total_present = 0;
   let total_absent = 0;
@@ -361,10 +382,13 @@ export function computeTrainingsSummary(
         ? tr.duration_minutes
         : computeTrainingDurationMinutes(tr.start_time, tr.end_time);
 
-    allDurationSum += dur;
-    if (tr.status !== TrainingStatus.CANCELLED) {
-      activeDurationSum += dur;
-      activeDurationCount += 1;
+    if (dur !== null) {
+      knownDurations++;
+      allDurationSum += dur;
+      if (tr.status !== TrainingStatus.CANCELLED) {
+        activeDurationSum += dur;
+        activeDurationCount++;
+      }
     }
 
     const sum = tr.attendance_summary;
@@ -384,11 +408,11 @@ export function computeTrainingsSummary(
     }
   }
 
-  const useAllForDuration = activeDurationCount === 0 && total_trainings > 0;
-  const total_duration_minutes = useAllForDuration ? allDurationSum : activeDurationSum;
-  const avgDenom = useAllForDuration ? total_trainings : activeDurationCount;
+  const useAllForDuration = cancelled_trainings === total_trainings;
+  const avgDenom = useAllForDuration ? knownDurations : activeDurationCount;
+  const total_duration_minutes = avgDenom ? (useAllForDuration ? allDurationSum : activeDurationSum) : null;
   const avg_duration_minutes =
-    avgDenom > 0 ? Math.round(total_duration_minutes / avgDenom) : 0;
+    total_duration_minutes === null ? null : Math.round(total_duration_minutes / avgDenom);
 
   const attendance_rate =
     percentage(attRatePresentSum, attRateRecordedSum);

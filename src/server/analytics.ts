@@ -388,8 +388,8 @@ export function buildAnalyticsOverview(schoolId: string, scope: AnalyticsScope, 
     };
   }).sort((a, b) => (b.goals ?? -1) + (b.assists ?? -1) - (a.goals ?? -1) - (a.assists ?? -1) ||
     (b.minutes_played ?? -1) - (a.minutes_played ?? -1) || b.appearances - a.appearances || a.player_id.localeCompare(b.player_id)).slice(0, 10);
-  const duration = held.filter((item) => [item.start_time, item.end_time].every((time) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)))
-    .map((item) => computeTrainingDurationMinutes(item.start_time, item.end_time)).filter((minutes) => minutes > 0);
+  const duration = held
+    .map((item) => computeTrainingDurationMinutes(item.start_time, item.end_time)).filter((minutes): minutes is number => minutes !== null && minutes > 0);
   const scoringFor = (type: ScoringEventType) => {
     const rows = events.filter((item) => item.type === type);
     return { ...summarizeEventScores(rows),

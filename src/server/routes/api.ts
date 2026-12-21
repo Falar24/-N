@@ -38,7 +38,7 @@ import {
   TrainingStatus,
   UserRole,
 } from '../../shared/types.ts';
-import { computeTrainingsSummary, getTodayInZagreb } from '../../shared/training-dates.ts';
+import { validTrainingMetadata, computeTrainingsSummary, getTodayInZagreb } from '../../shared/training-dates.ts';
 import type {
   AcademyRepository,
   UpsertAttendanceEntry,
@@ -1402,24 +1402,9 @@ export function createApiRouter(
       const scopedSchoolId = await resolveScopedSchoolId(req, res, repo, school_id);
       if (!scopedSchoolId) return;
 
-      if (
-        !isNonEmptyString(category_id) ||
-        !isNonEmptyString(title) ||
-        !isValidDateString(session_date) ||
-        !isValidTimeString(start_time) ||
-        !isValidTimeString(end_time)
-      ) {
-        return res.status(400).json({
-          error: 'category_id, title, session_date (YYYY-MM-DD), start_time (HH:MM), and end_time (HH:MM) are required',
-        });
+      if (!isNonEmptyString(category_id) || !isNonEmptyString(title) || !isCalendarDate(session_date)) {
+        return res.status(400).json({ error: 'Invalid category, title or training date' });
       }
-
-      const resolvedFocus = VALID_TRAINING_FOCUSES.has(focus_area)
-        ? (focus_area as TrainingFocus)
-        : TrainingFocus.TECHNICAL;
-      const resolvedStatus = VALID_TRAINING_STATUSES.has(status)
-        ? (status as TrainingStatus)
-        : TrainingStatus.SCHEDULED;
 
       const category = await repo.getCategoryById(category_id);
       if (!category) {
@@ -1433,6 +1418,11 @@ export function createApiRouter(
         if (!(await assertCoachCategoryAccess(repo, req, res, category.id))) return;
       }
 
+      const resolvedStatus = status === undefined ? TrainingStatus.SCHEDULED : status;
+      if (!VALID_TRAINING_STATUSES.has(resolvedStatus) ||
+          !validTrainingMetadata({ session_date, status: resolvedStatus, start_time, end_time, focus_area })) {
+        return res.status(400).json({ error: 'Invalid training status, times or focus' });
+      }
       const training = await repo.createTraining({
         school_id: scopedSchoolId,
         category_id: category.id,
@@ -1443,7 +1433,7 @@ export function createApiRouter(
         start_time,
         end_time,
         location: typeof location === 'string' ? location.trim() : '',
-        focus_area: resolvedFocus,
+        focus_area,
         status: resolvedStatus,
         notes: typeof notes === 'string' ? notes.trim() : '',
       });
@@ -1466,11 +1456,16 @@ export function createApiRouter(
 
       const { title, session_date, start_time, end_time, location, focus_area, status, notes } = req.body ?? {};
 
+      if ((status !== undefined && !VALID_TRAINING_STATUSES.has(status)) ||
+          (session_date !== undefined && !isCalendarDate(session_date)) ||
+          !validTrainingMetadata({ ...training, ...req.body })) {
+        return res.status(400).json({ error: 'Invalid training date, status, times or focus' });
+      }
       const updated = await repo.updateTraining(training.id, {
         title: isNonEmptyString(title) ? title.trim() : undefined,
         session_date: isValidDateString(session_date) ? session_date : undefined,
-        start_time: isValidTimeString(start_time) ? start_time : undefined,
-        end_time: isValidTimeString(end_time) ? end_time : undefined,
+        start_time,
+        end_time,
         location: typeof location === 'string' ? location.trim() : undefined,
         focus_area: VALID_TRAINING_FOCUSES.has(focus_area) ? (focus_area as TrainingFocus) : undefined,
         status: VALID_TRAINING_STATUSES.has(status) ? (status as TrainingStatus) : undefined,

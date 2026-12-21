@@ -825,7 +825,7 @@ export class InMemoryRepository implements AcademyRepository {
     items.sort((a, b) => {
       const cmp =
         a.session_date.localeCompare(b.session_date) ||
-        a.start_time.localeCompare(b.start_time);
+        (a.start_time ?? '').localeCompare(b.start_time ?? '');
       return sortDir === 'asc' ? cmp : -cmp;
     });
 

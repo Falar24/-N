@@ -81,7 +81,7 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     return false;
   });
   recordedSessions.sort((a, b) => a.session_date.localeCompare(b.session_date) ||
-    a.start_time.localeCompare(b.start_time) || a.id.localeCompare(b.id));
+    (a.start_time ?? '').localeCompare(b.start_time ?? '') || a.id.localeCompare(b.id));
   for (const item of recordedSessions) {
     const context = { ...dashboardContext(item), trainingId: item.id };
     const records = new Map((attendance.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => [row.player_id, row]));

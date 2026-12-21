@@ -18,6 +18,7 @@ test('confirmed historical roster resolves 23 + 2, protects evidence and enforce
   store.setCategoryCoaches(scope.school_id, category.id, headId, [assistantId]);
   const assignment = [...store.coachAssignments.values()].find((item) => item.category_id === category.id && item.user_id === headId)!;
   const training = { ...store.trainingSessions.get('train-demo-a-26-u11-1')!, ...scope, id: 'test-roster-training',
+    start_time: null, end_time: null, focus_area: 'unknown' as const,
     title: 'Synthetic first training', status: 'completed' as const, session_date: '2026-08-01', created_at: '2026-12-04T10:00:00Z' };
   store.trainingSessions.set(training.id, training);
   const templatePlayer = store.players.get('player-demo-3')!;

@@ -620,7 +620,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   error(await coachApi('/players/' + playerId, 'PATCH', { status: 'invalid' }), 400, 'INVALID_PLAYER_STATUS');
 
   const day = '2026-10-10';
-  const eventInput = { title: 'Synthetic training', category_id: categoryId, session_date: day, start_time: '18:00', end_time: '19:00' };
+  const eventInput = { title: 'Synthetic training', category_id: categoryId, session_date: day, start_time: '18:00', end_time: '19:00', focus_area: 'technical' };
   const creation = await coachApi('/trainings', 'POST', eventInput);
   assert.equal(creation.status, 201, creation.body.error);
   const eventId = creation.body.training.id;

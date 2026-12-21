@@ -192,8 +192,8 @@ export interface CreateTrainingInput {
   coach_id: string;
   title: string;
   session_date: string;
-  start_time: string;
-  end_time: string;
+  start_time: string | null;
+  end_time: string | null;
   location: string;
   focus_area: TrainingFocus;
   status: TrainingStatus;
@@ -203,8 +203,8 @@ export interface CreateTrainingInput {
 export interface UpdateTrainingInput {
   title?: string;
   session_date?: string;
-  start_time?: string;
-  end_time?: string;
+  start_time?: string | null;
+  end_time?: string | null;
   location?: string;
   focus_area?: TrainingFocus;
   status?: TrainingStatus;

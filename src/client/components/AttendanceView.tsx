@@ -242,7 +242,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
                         </p>
                       </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap font-mono tabular-nums text-xs">
-                        <p className="font-medium text-slate-900">{tr.start_time}</p>
+                        <p className="font-medium text-slate-900">{tr.start_time ?? '—'}</p>
                         <p className="text-slate-500 mt-0.5">{formatDurationLabel(tr.duration_minutes)}</p>
                       </td>
                       <td className="py-3.5 px-4 align-top">
@@ -312,7 +312,7 @@ export function AttendanceView({ selectedTrainingId, onSelectTraining, context }
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                       <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      {tr.start_time} · {formatDurationLabel(tr.duration_minutes)}
+                      {tr.start_time ? `${tr.start_time} · ${formatDurationLabel(tr.duration_minutes)}` : '—'}
                     </span>
                     {tr.location && (
                       <span className="inline-flex items-center gap-1">

@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## v12 — Povijesni treninzi i instalacija aplikacije
+
+- Održani treninzi mogu imati nepoznatu vrstu i satnicu. U broj održanih treninga ulaze svi, a u zbroj i prosjek trajanja samo oni s poznatim trajanjem. Nedostajući podaci mogu se naknadno dopuniti.
+- Migracija `0031_historical_training_metadata.sql` prethodi objavi aplikacije. Uvoz povijesnih podataka zaseban je korak. Za nepoznatu satnicu oba vremena ostaju `NULL`, a za nepoznatu vrstu koristi se `unknown`.
+- Instalacija aplikacije dostupna je svim ulogama u Postavkama. Dijalog se pokreće samo na zahtjev korisnika.
+
 ## v11 — Pojednostavljenje turnira
 
 - Turnir može trajati jedan ili više dana. Svaka momčad ima svoj sastav i neobvezan plasman. Premještanje igrača čuva poziv, nastup i ocjenu.

@@ -104,7 +104,7 @@ export async function buildGeneratedReport(repo: AcademyRepository, schoolId: st
     quarterfinal: l('Četvrtfinale', 'Quarter-final'), semifinal: l('Polufinale', 'Semi-final'), third_place: l('Treće mjesto', 'Third place'),
     final: l('Finale', 'Final'), placement: l('Plasman', 'Placement'), technical: l('Tehnika', 'Technical'),
     tactical: l('Taktika', 'Tactical'), conditioning: l('Kondicija', 'Conditioning'), match_prep: l('Priprema za utakmicu', 'Match preparation'),
-    recovery: l('Oporavak', 'Recovery'),
+    recovery: l('Oporavak', 'Recovery'), unknown: l('Nepoznato', 'Unknown'),
   };
   const display = (key?: string | null) => key ? labelsByValue[key] ?? key : null;
   const { details, summary } = first;
