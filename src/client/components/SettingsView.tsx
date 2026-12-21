@@ -1,3 +1,4 @@
+import { InstallApp } from './InstallApp.tsx';
 import { EvaluationFrequencyPanel } from './PeriodicEvaluationPanel.tsx';
 import { SemesterSettingsPanel } from './SemesterPanels.tsx';
 import { ScoringRulesPanel } from './ScoringPanels.tsx';
@@ -6,9 +7,14 @@ import { Globe, ShieldCheck, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 
 export function SettingsView() {
-  const { user, school, language, setLanguage, t } = useAuth();
+  const { user, school, language, setLanguage, t, work } = useAuth();
 
   if (!user) return null;
+  const context = work?.snapshot?.context?.kind;
+  const installation = <InstallApp hr={language === 'hr'} />;
+  if (context === 'system' || context === 'school_administration') {
+    return <div className="space-y-6"><h2 className="text-xl font-bold">{t.settings.title}</h2>{installation}</div>;
+  }
 
   return (
     <div className="space-y-6">
@@ -17,6 +23,7 @@ export function SettingsView() {
         <p className="text-sm text-slate-600 mt-1">{t.settings.subtitle}</p>
       </div>
 
+      {installation}
       {user.role === 'SCHOOL_ADMIN' && <><ScoringRulesPanel /><SemesterSettingsPanel /><EvaluationFrequencyPanel /></>}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Account Details */}

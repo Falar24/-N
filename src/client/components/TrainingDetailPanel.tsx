@@ -545,7 +545,7 @@ export function TrainingDetailPanel({
               <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
                 <Clock className="w-4 h-4 text-slate-400 shrink-0" />
                 <span>
-                  {training.start_time} – {training.end_time} ({durationText})
+                  {training.start_time && training.end_time ? `${training.start_time} – ${training.end_time} (${durationText})` : t.trainings.focuses.unknown}
                 </span>
               </span>
 

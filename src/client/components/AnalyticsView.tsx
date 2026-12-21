@@ -327,7 +327,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
       const focus = Object.fromEntries([
         ['technical', l('Tehnika', 'Technical')], ['tactical', l('Taktika', 'Tactical')], ['conditioning', l('Kondicijska priprema', 'Conditioning')],
         ['mental', l('Mentalna priprema', 'Mental')], ['match_prep', l('Priprema za utakmicu', 'Match preparation')],
-        ['recovery', l('Oporavak', 'Recovery')], ['mixed', l('Kombinirano', 'Mixed')],
+        ['recovery', l('Oporavak', 'Recovery')], ['unknown', l('Nepoznato', 'Unknown')], ['mixed', l('Kombinirano', 'Mixed')],
       ]);
       const months = new Map<string, number>();
       for (const point of data.trend) if (point.held) months.set(point.date.slice(0, 7), (months.get(point.date.slice(0, 7)) ?? 0) + point.held);

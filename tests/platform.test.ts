@@ -453,7 +453,7 @@ test('10. Phase 2 RBAC: Trainings creation/editing respects role and assigned ca
         title: 'Admin trening U13',
         session_date: '2026-12-07',
         start_time: '19:00',
-        end_time: '20:15',
+        end_time: '20:15', focus_area: TrainingFocus.TECHNICAL,
       },
     });
     assert.equal(adminCreate.status, 201);
@@ -1813,7 +1813,7 @@ test('Semester baselines follow confirmed attendance, survive category changes, 
       ({ technical_rating, tactical_rating, physical_rating, mental_rating });
     async function training(date: string, category_id = 'cat-demo-a-26-u11') {
       const created = await write('/api/trainings', {
-        category_id, title: 'Trening polusezone', session_date: date, start_time: '10:00', end_time: '11:00',
+        category_id, title: 'Trening polusezone', session_date: date, start_time: '10:00', end_time: '11:00', focus_area: TrainingFocus.TECHNICAL,
       });
       assert.equal(created.status, 201);
       return created.json.training.id as string;
@@ -1965,7 +1965,7 @@ test('Periodic assessment and daily training proposals stay separate across date
     const six = { technical_rating: 6, tactical_rating: 6, physical_rating: 6, mental_rating: 6 };
     async function createTraining(date: string) {
       const result = await write('/api/trainings', {
-        category_id: categoryId, title: 'Provjera prijedloga treninga', session_date: date, start_time: '10:00', end_time: '11:00',
+        category_id: categoryId, title: 'Provjera prijedloga treninga', session_date: date, start_time: '10:00', end_time: '11:00', focus_area: TrainingFocus.TECHNICAL,
       });
       assert.equal(result.status, 201);
       return result.json.training.id as string;
@@ -2108,5 +2108,59 @@ test('Tournament rosters separate invitation, participation and one optional ove
     assert.equal((await save({ ...event, revision: 1 }, token, event.id)).status, 409);
     assert.equal((await save(event, other, event.id)).status, 403);
     assert.equal((await api(ctx.baseUrl, '/api/tournaments', { token: other })).json.tournaments.length, 0);
+  } finally { await ctx.close(); }
+});
+
+test('Historical training counts attendance and ratings without fabricating a time, focus or duration', async () => {
+  const ctx = await startTestServer();
+  try {
+    const { token } = (await api(ctx.baseUrl, '/api/auth/login', {
+      method: 'POST', body: { email: 'glavni.trener@demo-skola.hr', password: 'DemoPass2026!' },
+    })).json;
+    const write = (body: object, url = '/api/trainings', method = 'POST') =>
+      api(ctx.baseUrl, url, { token, method, body });
+    const data = { category_id: 'cat-demo-a-26-u11', title: 'Povijesni trening', session_date: '2026-09-10',
+      start_time: null, end_time: null, focus_area: 'unknown', status: 'completed' };
+    const times = { start_time: '18:00', end_time: '19:15' };
+    for (const patch of [{ status: 'scheduled' }, { ...times, status: 'scheduled' },
+      { ...times, status: 'scheduled', focus_area: undefined }, { status: 'scheduled', focus_area: 'technical' },
+      { session_date: '2099-12-01' }, { start_time: '09:00' }, { end_time: '11:00' }]) {
+      assert.equal((await write({ ...data, ...patch })).status, 400);
+    }
+    const created = await write(data);
+    assert.equal(created.status, 201);
+    const path = '/api/trainings/' + created.json.training.id;
+    assert.equal(created.json.training.duration_minutes, null);
+    const attend = (status: AttendanceStatus) => write({ entries: [
+      { player_id: 'player-demo-3', status, training_rating: 8 },
+      { player_id: 'player-demo-4', status: 'absent', absence_reason: 'family' },
+    ] }, path + '/attendance');
+    const present = await attend(AttendanceStatus.PRESENT);
+    assert.equal(present.status, 200);
+    assert.equal(present.json.training.attendance_summary.present, 1);
+    const late = await attend(AttendanceStatus.LATE);
+    assert.equal(late.status, 200);
+    assert.equal(late.json.training.attendance_summary.late, 1);
+    assert.equal(late.json.training.attendance_summary.absent, 1);
+    assert.equal(late.json.training.attendance_summary.avg_training_rating, 8);
+    const query = '?categoryId=' + data.category_id + '&dateFrom=' + data.session_date + '&dateTo=' + data.session_date;
+    const metrics = async () => (await api(ctx.baseUrl, '/api/analytics' + query, { token })).json.analytics.details.training;
+    const summary = async () => (await api(ctx.baseUrl, '/api/trainings' + query, { token })).json.summary;
+    assert.equal((await metrics()).completed, 1);
+    assert.equal((await metrics()).average_minutes, null);
+    assert.equal((await summary()).total_duration_minutes, null);
+    assert.equal((await summary()).avg_duration_minutes, null);
+    assert.equal((await write({ ...data, ...times, focus_area: 'technical' })).status, 201);
+    const mixed = await metrics();
+    assert.equal(mixed.completed, 2);
+    assert.equal(mixed.known_duration_count, 1);
+    assert.equal(mixed.average_minutes, 75);
+    assert.equal((await summary()).avg_duration_minutes, 75);
+    assert.equal((await write({ status: 'scheduled' }, path, 'PATCH')).status, 400);
+    assert.equal((await write({ start_time: '17:00' }, path, 'PATCH')).status, 400);
+    const fixed = await write({ ...times, focus_area: 'recovery' }, path, 'PATCH');
+    assert.equal(fixed.json.training.duration_minutes, 75);
+    assert.equal(fixed.json.training.attendance_summary.rated_count, 1);
+    assert.equal((await metrics()).known_duration_count, 2);
   } finally { await ctx.close(); }
 });

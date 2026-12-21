@@ -19,7 +19,6 @@ import {
   UserSquare2,
   X,
 } from 'lucide-react';
-import { InstallApp } from './InstallApp.tsx';
 import { UserRole } from '../../shared/types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 
@@ -58,7 +57,6 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
   const primaryNav: Array<{ id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }> = isParent
     ? [
         { id: 'dashboard', label: t.nav.parentPortal, icon: UserSquare2 },
-        { id: 'settings', label: t.nav.settings, icon: Settings },
       ]
     : [
         { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
@@ -81,7 +79,6 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
               { id: 'analytics' as NavSection, label: t.nav.analytics, icon: BarChart3 },
               { id: 'reports' as NavSection, label: t.nav.reports, icon: FileSpreadsheet },
             ]),
-        { id: 'settings', label: t.nav.settings, icon: Settings },
       ];
 
   const contextKind = work?.snapshot?.context?.kind;
@@ -90,6 +87,8 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
     primaryNav.splice(2);
     primaryNav[1].label = t.nav.school;
   }
+  primaryNav.push({ id: 'settings', label: t.nav.settings, icon: Settings });
+
   const contextButton = (sidebar: boolean) => work && (
     <button type="button" className={sidebar
       ? 'w-full min-h-11 rounded-lg bg-white/10 px-3 text-sm text-white hover:bg-white/15'
@@ -165,8 +164,6 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
           );
         })}
       </nav>
-
-      <div className="px-4 pb-2"><InstallApp hr={language === 'hr'} /></div>
 
       {/* User Footer */}
       <div className="p-4 border-t border-white/10 bg-[#071327]">

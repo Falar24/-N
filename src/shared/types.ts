@@ -213,6 +213,7 @@ export const TrainingFocus = {
   CONDITIONING: 'conditioning',
   MATCH_PREP: 'match_prep',
   RECOVERY: 'recovery',
+  UNKNOWN: 'unknown',
 } as const;
 export type TrainingFocus = (typeof TrainingFocus)[keyof typeof TrainingFocus];
 
@@ -243,8 +244,8 @@ export interface TrainingSession {
   coach_id: string;
   title: string;
   session_date: string;
-  start_time: string;
-  end_time: string;
+  start_time: string | null;
+  end_time: string | null;
   location: string;
   focus_area: TrainingFocus;
   status: TrainingStatus;
@@ -271,7 +272,7 @@ export interface TrainingSessionWithDetails extends TrainingSession {
   age_group: string;
   season_name: string;
   coach_name: string;
-  duration_minutes: number;
+  duration_minutes: number | null;
   category_coaches: CategoryCoachInfo[];
   attendance_summary: TrainingAttendanceSummary;
 }
@@ -294,8 +295,8 @@ export interface TrainingsPeriodSummary {
   completed_trainings: number;
   scheduled_trainings: number;
   cancelled_trainings: number;
-  total_duration_minutes: number;
-  avg_duration_minutes: number;
+  total_duration_minutes: number | null;
+  avg_duration_minutes: number | null;
   total_present: number;
   total_absent: number;
   total_recorded: number;

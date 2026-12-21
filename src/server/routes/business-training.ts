@@ -6,7 +6,7 @@ import { percentage } from '../../shared/analytics-format.ts';
 import { suggestTrainingRating, type PeriodicAssessment } from '../../shared/periodic-evaluation.ts';
 import { disciplineStatuses, excusedAbsenceReasons, isSportsRating, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { semesterOnDate, type SemesterBaseline } from '../../shared/semester.ts';
-import { computeTrainingsSummary, getTodayInZagreb } from '../../shared/training-dates.ts';
+import { validTrainingMetadata, computeTrainingsSummary, getTodayInZagreb } from '../../shared/training-dates.ts';
 import { AbsenceReason, AttendanceStatus, TrainingFocus, TrainingStatus, UserRole, type TrainingSession } from '../../shared/types.ts';
 import type { QueryableDb } from '../db/postgres.ts';
 import type { UpsertAttendanceEntry } from '../db/repository.ts';
@@ -27,6 +27,7 @@ const attendanceStatuses = Object.values(AttendanceStatus);
 const absenceReasons = Object.values(AbsenceReason);
 
 function time(value: unknown) {
+  if (value === null) return null;
   return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : undefined;
 }
 function trainingFields(body: Record<string, unknown>) {
@@ -123,13 +124,18 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
       throw new WorkSessionError(403, 'TRAINING_SCOPE_MISMATCH');
     }
     const fields = trainingFields(body);
+    const metadata = {
+      session_date: required(fields.session_date, 'INVALID_TRAINING_DATE'),
+      start_time: required(fields.start_time, 'INVALID_START_TIME'),
+      end_time: required(fields.end_time, 'INVALID_END_TIME'),
+      focus_area: required(fields.focus_area, 'INVALID_TRAINING_FOCUS'),
+      status: fields.status ?? TrainingStatus.SCHEDULED,
+    };
+    if (!validTrainingMetadata(metadata)) throw new WorkSessionError(400, 'INVALID_TRAINING_METADATA');
     return { training: await repository(db).createTraining({
       school_id: schoolId, category_id: category.id, season_id: category.season_id, coach_id: operator.id,
       title: required(fields.title, 'INVALID_TRAINING_TITLE'),
-      session_date: required(fields.session_date, 'INVALID_TRAINING_DATE'),
-      start_time: required(fields.start_time, 'INVALID_START_TIME'), end_time: required(fields.end_time, 'INVALID_END_TIME'),
-      location: fields.location ?? '', notes: fields.notes ?? '', focus_area: fields.focus_area ?? TrainingFocus.TECHNICAL,
-      status: fields.status ?? TrainingStatus.SCHEDULED,
+      ...metadata, location: fields.location ?? '', notes: fields.notes ?? '',
     }) };
   }, 'training_create'));
   router.patch('/trainings/:id', endpoint(async (db, scope, req) => {
@@ -138,7 +144,9 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
       .some(([key, value]) => req.body?.[key] !== undefined && req.body[key] !== value)) {
       throw new WorkSessionError(403, 'TRAINING_SCOPE_MISMATCH');
     }
-    return { training: await repository(db).updateTraining(event.id, trainingFields(req.body ?? {})) };
+    const fields = trainingFields(req.body ?? {});
+    if (!validTrainingMetadata({ ...event, ...req.body })) throw new WorkSessionError(400, 'INVALID_TRAINING_METADATA');
+    return { training: await repository(db).updateTraining(event.id, fields) };
   }, 'training_update'));
   router.delete('/trainings/:id', endpoint(async (db, scope, req) => {
     const event = await training(db, scope, req, 'manager');

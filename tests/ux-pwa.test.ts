@@ -55,3 +55,34 @@ test('worker only handles root navigation and generates an offline notice withou
   assert.equal((await response!)?.status, 503);
   assert.match(await (await response!)!.text(), /Nema internetske veze/);
 });
+
+test('installation is only offered in Settings, and a deferred prompt needs an explicit click', async t => {
+  const component = (name: string) => readFileSync(new URL('../src/client/components/' + name + '.tsx', import.meta.url), 'utf8');
+  for (const name of ['AppShell', 'LoginView', 'WorkAccountView', 'QuickAccess']) {
+    assert.doesNotMatch(component(name), /InstallApp|Instaliraj aplikaciju|requestInstall/);
+  }
+  assert.match(component('SettingsView'), /<InstallApp /);
+  const display = Object.assign(new EventTarget(), { matches: false });
+  const browser = Object.assign(new EventTarget(), { isSecureContext: true, matchMedia: () => display });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: browser });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window'); });
+  const { installState, requestInstall } = await import('../src/client/lib/pwa-install.ts');
+  assert.equal(installState(), 'manual');
+  let prompts = 0;
+  const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+    prompt: async () => { prompts++; },
+  });
+  browser.dispatchEvent(offer);
+  assert.equal(offer.defaultPrevented, true);
+  assert.equal(prompts, 0);
+  assert.equal(installState(), 'available');
+  await requestInstall();
+  await requestInstall();
+  assert.equal(prompts, 1);
+  assert.equal(installState(), 'manual');
+  display.matches = true;
+  assert.equal(installState(), 'installed');
+  display.matches = false;
+  browser.dispatchEvent(new Event('appinstalled'));
+  assert.equal(installState(), 'installed');
+});

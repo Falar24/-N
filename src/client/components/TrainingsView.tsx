@@ -38,6 +38,7 @@ import {
   formatWeekdayName,
   getPeriodDateRange,
   getSortedSeasonsChronological,
+  allowsIncompleteTraining,
   getTodayInZagreb,
   shiftPeriodAnchor,
 } from '../../shared/training-dates.ts';
@@ -55,8 +56,8 @@ const EMPTY_SUMMARY: TrainingsPeriodSummary = {
   completed_trainings: 0,
   scheduled_trainings: 0,
   cancelled_trainings: 0,
-  total_duration_minutes: 0,
-  avg_duration_minutes: 0,
+  total_duration_minutes: null,
+  avg_duration_minutes: null,
   total_present: 0,
   total_absent: 0,
   total_recorded: 0,
@@ -427,8 +428,8 @@ export function TrainingsView(_props: TrainingsViewProps) {
       category_id: tr.category_id,
       title: tr.title,
       session_date: tr.session_date,
-      start_time: tr.start_time,
-      end_time: tr.end_time,
+      start_time: tr.start_time ?? '',
+      end_time: tr.end_time ?? '',
       location: tr.location,
       focus_area: tr.focus_area,
       status: tr.status,
@@ -439,6 +440,10 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!historical && form.focus_area === TrainingFocus.UNKNOWN) {
+      setFormError(language === 'hr' ? 'Odaberite vrstu treninga.' : 'Select a training focus.');
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -449,8 +454,8 @@ export function TrainingsView(_props: TrainingsViewProps) {
           body: {
             title: form.title,
             session_date: form.session_date,
-            start_time: form.start_time,
-            end_time: form.end_time,
+            start_time: form.start_time || null,
+            end_time: form.end_time || null,
             location: form.location,
             focus_area: form.focus_area,
             status: form.status,
@@ -464,6 +469,8 @@ export function TrainingsView(_props: TrainingsViewProps) {
           token,
           body: {
             ...form,
+            start_time: form.start_time || null,
+            end_time: form.end_time || null,
             ...(isSuperadmin && schoolFilter ? { school_id: schoolFilter } : {}),
           },
           onUnauthorized: clearSession,
@@ -520,6 +527,8 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   const unavailableCategory = metaLoaded && Boolean(context?.categoryId && categoryFilter === context.categoryId &&
     !categories.some((item) => item.id === context.categoryId && (!context.seasonId || item.season_id === context.seasonId)));
+  const historical = allowsIncompleteTraining(form.status, form.session_date);
+  const requireTimes = !historical || !!form.start_time || !!form.end_time;
   const trainingModal = modalOpen && metaLoaded && !unavailableCategory && canMutateTrainings ? (
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-6">
@@ -591,11 +600,11 @@ export function TrainingsView(_props: TrainingsViewProps) {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {t.trainings.startTime} *
+                {t.trainings.startTime}{requireTimes && ' *'}
               </label>
               <input
                 type="time"
-                required
+                required={requireTimes}
                 value={form.start_time}
                 onChange={(e) => setForm({ ...form, start_time: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
@@ -603,28 +612,38 @@ export function TrainingsView(_props: TrainingsViewProps) {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {t.trainings.endTime} *
+                {t.trainings.endTime}{requireTimes && ' *'}
               </label>
               <input
                 type="time"
-                required
+                required={requireTimes}
                 value={form.end_time}
                 onChange={(e) => setForm({ ...form, end_time: e.target.value })}
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
           </div>
+          {historical && <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+            {language === 'hr' ? 'Ako satnica nije poznata, ostavite oba vremena prazna.' : 'If times are unknown, leave both fields blank.'}
+            <button type="button" className="min-h-11 rounded-lg border px-3 font-medium"
+              onClick={() => setForm({ ...form, start_time: '', end_time: '' })}>
+              {language === 'hr' ? 'Nepoznata satnica' : 'Unknown times'}
+            </button>
+          </div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {t.trainings.focusArea}
+                {t.trainings.focusArea} *
               </label>
               <select
+                required
                 value={form.focus_area}
                 onChange={(e) => setForm({ ...form, focus_area: e.target.value as TrainingFocus })}
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
+                {(historical || form.focus_area === TrainingFocus.UNKNOWN) &&
+                  <option disabled={!historical} value={TrainingFocus.UNKNOWN}>{t.trainings.focuses.unknown}</option>}
                 <option value={TrainingFocus.TECHNICAL}>{t.trainings.focuses.technical}</option>
                 <option value={TrainingFocus.TACTICAL}>{t.trainings.focuses.tactical}</option>
                 <option value={TrainingFocus.CONDITIONING}>{t.trainings.focuses.conditioning}</option>
@@ -998,6 +1017,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
             className="min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
           >
             <option value="ALL">{t.trainings.allFocuses}</option>
+            <option value={TrainingFocus.UNKNOWN}>{t.trainings.focuses.unknown}</option>
             <option value={TrainingFocus.TECHNICAL}>{t.trainings.focuses.technical}</option>
             <option value={TrainingFocus.TACTICAL}>{t.trainings.focuses.tactical}</option>
             <option value={TrainingFocus.CONDITIONING}>{t.trainings.focuses.conditioning}</option>
@@ -1177,7 +1197,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <p className="font-mono tabular-nums text-xs font-medium text-slate-900">
-                          {tr.start_time}
+                          {tr.start_time ?? '—'}
                         </p>
                         <p className="font-mono tabular-nums text-xs text-slate-500 mt-0.5">
                           {formatDurationLabel(tr.duration_minutes)}
@@ -1312,7 +1332,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                       <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      {tr.start_time} · {formatDurationLabel(tr.duration_minutes)}
+                      {tr.start_time ? `${tr.start_time} · ${formatDurationLabel(tr.duration_minutes)}` : '—'}
                     </span>
                     {tr.location && (
                       <span className="inline-flex items-center gap-1">

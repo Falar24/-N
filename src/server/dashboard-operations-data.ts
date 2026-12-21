@@ -42,10 +42,10 @@ const zagrebClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: ZAGREB_TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
 
-export function ended(date: string, time: string, today: string, now: Date) {
+export function ended(date: string, time: string | null, today: string, now: Date) {
   if (!isReportCalendarDate(date)) return false;
   if (date < today) return true;
-  return date === today && /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time) &&
+  return date === today && time !== null && /^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time) &&
     (time.length === 5 ? time + ':00' : time) <= zagrebClock.format(now);
 }
 

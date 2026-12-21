@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { AlertCircle, Globe, Lock, Mail, ShieldCheck } from 'lucide-react';
-import { InstallApp } from './InstallApp.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError } from '../lib/api.ts';
 import { isDemoLoginEnabled } from '../lib/supabase.ts';
@@ -148,7 +147,6 @@ export function LoginView() {
           </button>
         </div>
 
-        <div className="mt-4"><InstallApp hr={language === 'hr'} /></div>
 
         <div className="my-8 lg:my-0 max-w-md">
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-white [text-wrap:balance]">

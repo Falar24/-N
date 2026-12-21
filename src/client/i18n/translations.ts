@@ -297,6 +297,7 @@ export const translations = {
         conditioning: 'Kondicija',
         match_prep: 'Priprema za utakmicu',
         recovery: 'Oporavak',
+        unknown: 'Nepoznato',
       },
       statuses: {
         scheduled: 'Planiran',
@@ -995,6 +996,7 @@ export const translations = {
         conditioning: 'Conditioning',
         match_prep: 'Match Prep',
         recovery: 'Recovery',
+        unknown: 'Unknown',
       },
       statuses: {
         scheduled: 'Scheduled',

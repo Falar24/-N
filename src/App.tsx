@@ -86,14 +86,13 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
   const { section: activeSection, context, sequence } = navigation;
   // Route-level role guard in client SPA (paired with strict server-side enforcement)
   const resolvedSection: NavSection =
+    activeSection === 'settings' ? 'settings' :
     system
       ? (activeSection === 'school' || activeSection === 'users' ? activeSection : 'dashboard')
       : contextKind === 'school_administration'
         ? (activeSection === 'school' ? 'school' : 'dashboard')
         : role === UserRole.PARENT
-      ? activeSection === 'settings'
-        ? 'settings'
-        : 'dashboard'
+      ? 'dashboard'
       : activeSection === 'users' &&
           role !== UserRole.SUPERADMIN &&
           role !== UserRole.SCHOOL_ADMIN

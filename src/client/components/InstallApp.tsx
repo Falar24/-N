@@ -1,49 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+import { Download } from 'lucide-react';
+import { installState, requestInstall, subscribeInstall } from '../lib/pwa-install.ts';
 
-interface InstallPrompt extends Event {
-  prompt(): Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+function instructions(hr: boolean) {
+  if (!window.isSecureContext) return hr ? 'Za instalaciju otvorite aplikaciju putem HTTPS-a.' : 'Open the app over HTTPS to install it.';
+  const ua = navigator.userAgent;
+  if (/iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    return hr ? 'U Safariju odaberite Dijeli → Dodaj na početni zaslon.' : 'In Safari, choose Share → Add to Home Screen.';
+  }
+  if (/Android/.test(ua)) return hr
+    ? 'U izborniku preglednika odaberite Dodaj na početni zaslon ili Instaliraj aplikaciju, ako je dostupno.'
+    : 'Open the browser menu and choose Add to Home screen or Install app, if available.';
+  if (/Macintosh/.test(ua) && /Version\/.*Safari/.test(ua)) return hr
+    ? 'U Safariju odaberite Datoteka → Dodaj u Dock, ako je dostupno.'
+    : 'In Safari, choose File → Add to Dock, if available.';
+  return hr ? 'U Chromeu ili Edgeu potražite ikonu za instalaciju u adresnoj traci ili opciju za instalaciju u izborniku.'
+    : 'In Chrome or Edge, look for the install icon in the address bar or the installation option in the browser menu.';
 }
 
-const display = window.matchMedia('(display-mode: standalone)');
-const standalone = () => display.matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
-let prompt: InstallPrompt | null = null;
-let installedHere = false;
-const notify = () => window.dispatchEvent(new Event('academy-install-change'));
-window.addEventListener('beforeinstallprompt', (event) => {
-  event.preventDefault();
-  prompt = event as InstallPrompt;
-  notify();
-});
-window.addEventListener('appinstalled', () => { installedHere = true; prompt = null; notify(); });
-
-export function InstallApp({ hr, instructions = true }: { hr: boolean; instructions?: boolean }) {
-  const [installed, setInstalled] = useState(() => standalone() || installedHere);
-  const [available, setAvailable] = useState(Boolean(prompt));
-  const [help, setHelp] = useState(false);
-  useEffect(() => {
-    const update = () => { setInstalled(standalone() || installedHere); setAvailable(Boolean(prompt)); };
-    window.addEventListener('academy-install-change', update);
-    display.addEventListener('change', update);
-    return () => {
-      window.removeEventListener('academy-install-change', update);
-      display.removeEventListener('change', update);
-    };
-  }, []);
-  if (installed || !window.isSecureContext || (!instructions && !available)) return null;
-  return <div className="space-y-2 print:hidden">
-    <button type="button" className="min-h-11 rounded-lg border border-current px-3 text-sm" onClick={async () => {
-      if (!prompt) { setHelp(!help); return; }
-      const current = prompt;
-      prompt = null;
-      notify();
-      try {
-        await current.prompt();
-        if ((await current.userChoice).outcome === 'accepted') setInstalled(true);
-      } catch { setHelp(true); }
-    }}>{hr ? 'Instaliraj aplikaciju' : 'Install app'}</button>
-    {help && <p className="max-w-sm text-sm">{hr
-      ? 'U izborniku preglednika odaberite Instaliraj aplikaciju ako je dostupno. U Safariju na iPhoneu otvorite Dijeli → Dodaj na početni zaslon.'
-      : 'Open the browser menu and choose Install app if available. In Safari on iPhone, choose Share → Add to Home Screen.'}</p>}
-  </div>;
+export function InstallApp({ hr }: { hr: boolean }) {
+  const state = useSyncExternalStore(subscribeInstall, installState);
+  return <section aria-labelledby="install-title" className="space-y-3 rounded-xl border border-slate-200 bg-white p-6 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 print:hidden">
+    <h3 id="install-title" className="flex items-center gap-2.5 font-bold">
+      <Download aria-hidden className="h-5 w-5 shrink-0 text-green-700 dark:text-green-400" />
+      {hr ? 'Instalacija aplikacije' : 'App installation'}
+    </h3>
+    {state === 'available' ?
+      <button type="button" className="min-h-11 rounded-lg bg-pitch-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800"
+        onClick={requestInstall}>{hr ? 'Instaliraj aplikaciju' : 'Install app'}</button> :
+      <p role="status" className="text-sm leading-relaxed text-slate-600 dark:text-slate-200">
+        {state === 'installed' ? (hr ? 'Aplikacija je instalirana' : 'App installed') : instructions(hr)}
+      </p>}
+  </section>;
 }
