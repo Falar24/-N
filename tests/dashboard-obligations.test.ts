@@ -116,6 +116,10 @@ test('match and tournament obligations use results and proven participation; cal
   assert.equal(evaluation()?.expected, null);
   data.appearances.push({ ...scope, match_id: 'round', player_id: id, played: true });
   assert.equal(evaluation()?.expected, 1);
+  data.matches[0].unavailable_records = ['MATCH_EVALUATION'];
+  assert.equal(evaluation(), undefined);
+  assert.equal(missing().length, 2);
+  data.matches[0].unavailable_records = [];
   data.evaluations.push({ ...scope, player_id: id, tournament_id: 'cup' });
   assert.equal(evaluation(), undefined);
   const calendar = dashboardCalendar(data, result().evaluationEvents);
@@ -147,4 +151,38 @@ test('only active unfinished goals with valid dates are open; Zagreb calendar in
   assert.equal(ended(today, '12:59', today, now), true);
   assert.equal(ended(today, '13:01', today, now), false);
   assert.equal(ended(today, '', today, now), false);
+});
+
+test('historical availability is explicit and independent of time, attendance, baseline and later scores', () => {
+  const { data, scope, id, absent, result } = fixture();
+  const training = data.trainings[0];
+  Object.assign(training, { title: 'Povijesni trening', start_time: null, end_time: null, session_date: '2026-12-09' });
+  const pending = () => result().obligations.filter(row => row.context.trainingId === training.id).map(row => row.type);
+  data.attendance.push({ ...scope, training_session_id: training.id, player_id: id, status: 'present', training_rating: null });
+  assert.deepEqual(pending().sort(), ['ATTENDANCE', 'BASELINE', 'TRAINING_RATING']);
+  training.unavailable_records = ['TRAINING_RATING'];
+  assert.deepEqual(pending().sort(), ['ATTENDANCE', 'BASELINE']);
+  data.attendance.push({ ...scope, training_session_id: training.id, player_id: absent, status: 'absent', training_rating: null });
+  training.unavailable_records.push('BASELINE');
+  assert.deepEqual(pending(), []);
+  assert.equal(dashboardObligations(data, today, now, 'summary').byType.TRAINING_RATING, undefined);
+  data.attendance[0].training_rating = 9;
+  training.unavailable_records = ['BASELINE'];
+  assert.deepEqual(pending(), []);
+});
+
+test('team tournament tasks follow actual roster appearances and saved scores, independently of legacy matches', () => {
+  const { data, scope, id, absent, result } = fixture();
+  const members = [id, absent].map(player_id => ({ player_id, team_id: 'a', played: true, invited: true, rating: null as number | null }));
+  data.tournaments.push({ ...scope, id: 'cup', name: 'Cup', location: '', status: 'completed',
+    start_date: today, end_date: today, teams: [{ id: 'a', name: 'A', placement: null }], members });
+  const task = () => result().obligations.find(item => item.type === 'TOURNAMENT_EVALUATION');
+  assert.equal(task()?.affectedPlayers, 2);
+  data.tournaments[0].unavailable_records = ['TOURNAMENT_EVALUATION'];
+  assert.equal(task(), undefined);
+  members[0].rating = 7;
+  data.tournaments[0].unavailable_records = [];
+  assert.equal(task()?.affectedPlayers, 1);
+  members[1].rating = 8;
+  assert.equal(task(), undefined);
 });

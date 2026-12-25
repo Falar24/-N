@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { useEffect, useState, type FormEvent } from 'react';
 import { defaultScoringRules, disciplineStatuses, excusedAbsenceReasons, type ExcusedAbsenceReason, type DisciplineStatus, type EventDiscipline, type ScoringEventType, type ScoringRuleVersion } from '../../shared/scoring.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -9,6 +10,7 @@ const panel = 'space-y-3 rounded-xl border border-slate-200 bg-white p-4';
 export function EventDisciplinePanel({ type, eventId, onClose }: {
   type: ScoringEventType; eventId: string; onClose: () => void;
 }) {
+  const savedRecord = useObligationSaved();
   const { t, token, clearSession, user, language } = useAuth();
   const labels = t.scoring;
   const [data, setData] = useState<{
@@ -67,6 +69,7 @@ export function EventDisciplinePanel({ type, eventId, onClose }: {
       ] }));
       setExpected(result.record.expected);
       setStatus(result.record.status ?? '');
+      savedRecord();
       setSaved(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : t.common.errorGeneric);

@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { defaultBaselineRatings } from '../../shared/periodic-evaluation.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { abilityFields, computeSportsScores } from '../../shared/scoring.ts';
@@ -24,6 +25,7 @@ export function TrainingEvaluationEditor({ training, onClose }: {
   training: TrainingSessionWithDetails;
   onClose: () => void;
 }) {
+  const savedRecord = useObligationSaved();
   const { t, token, user, language, clearSession } = useAuth();
   const [data, setData] = useState<EditorData | null>(null);
   const [drafts, setDrafts] = useState<Record<string, EvaluationDraft>>({});
@@ -74,7 +76,8 @@ export function TrainingEvaluationEditor({ training, onClose }: {
         });
         saved.push(player.id);
       } catch (err) {
-        errors.push(`${player.name}: ${err instanceof Error ? err.message : t.common.errorGeneric}`);
+        errors.push(player.name + ' · ' + (language === 'hr' ? 'Evaluacija nije spremljena. Provjerite prisutnost i ocjene.'
+          : 'Evaluation not saved. Check attendance and scores.'));
       }
     }
     try {
@@ -88,6 +91,7 @@ export function TrainingEvaluationEditor({ training, onClose }: {
       setData(null);
       setSelected([]);
     } finally {
+      if (saved.length) savedRecord();
       if (saved.length) setMessage(`${t.matchEvents.savedEvaluations} · ${saved.length}`);
       if (errors.length) setError(errors.join(' · '));
       setSaving(false);

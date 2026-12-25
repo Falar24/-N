@@ -6,6 +6,7 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { WorkspaceModuleBoundary, WorkspaceModuleLoading } from './client/components/WorkspaceModuleBoundary.tsx';
 import { AppShell, type NavSection } from './client/components/AppShell.tsx';
+import { ObligationProgress } from './client/components/ObligationProgress.tsx';
 import { DashboardView } from './client/components/DashboardView.tsx';
 import { LoginView } from './client/components/LoginView.tsx';
 import { AuthProvider, useAuth } from './client/context/AuthContext.tsx';
@@ -129,11 +130,13 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
       <WorkspaceModuleBoundary key={resolvedSection + ':' + sequence} language={language}
         onBack={resolvedSection !== 'dashboard' ? () => navigate('dashboard') : undefined}>
         <Suspense fallback={<WorkspaceModuleLoading language={language} />}>
+          <ObligationProgress key={sequence} obligation={context?.obligation}
+            back={() => navigate('dashboard', { showObligations: true })}>
           {resolvedSection === 'dashboard' &&
             (role === UserRole.PARENT ? (
               <ParentPortalView />
             ) : (
-              <DashboardView filters={filters} onFilters={setFilters} onNavigate={navigate} />
+              <DashboardView showObligations={context?.showObligations} filters={filters} onFilters={setFilters} onNavigate={navigate} />
             ))}
           {resolvedSection === 'school' && (system ? <SystemAdministration section="schools" /> : <SchoolView />)}
           {resolvedSection === 'users' && (system ? <SystemAdministration section="users" /> : work && role === UserRole.SCHOOL_ADMIN ? <SchoolAdministration /> : <UsersView />)}
@@ -154,6 +157,7 @@ function Workspace({ role, userId }: { role: UserRole; userId: string }) {
           {resolvedSection === 'analytics' && <AnalyticsView key={sequence} context={context} />}
           {resolvedSection === 'reports' && <ReportsView key={sequence} context={context} />}
           {resolvedSection === 'settings' && <SettingsView />}
+          </ObligationProgress>
         </Suspense>
       </WorkspaceModuleBoundary>
       </div>

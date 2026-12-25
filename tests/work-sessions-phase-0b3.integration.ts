@@ -299,7 +299,7 @@ test(`HTTP and transactional security on PostgreSQL 17 (${process.env.PHASE_0B4_
   `);
   for (const migration of ['0014_business_context.sql', '0015_administrator_invariants.sql', '0016_administration_master_data.sql', '0017_training_business_scope.sql', '0018_evaluation_business_scope.sql', '0019_competition_business_scope.sql', '0020_reporting_business_scope.sql', '0021_parent_business_scope.sql', '0022_business_authorization_consolidation.sql', '0023_school_membership_administration.sql', '0024_school_invitation_lifecycle.sql', '0025_system_administration.sql', '0026_administration_consolidation.sql', '0027_work_scope_revision.sql', '0028_system_administration_directory.sql',
     '0029_production_work_sessions.sql', '0030_tournament_rosters.sql', '0031_historical_training_metadata.sql',
-    '0032_controlled_training_deletion.sql']) {
+    '0032_controlled_training_deletion.sql', '0033_dashboard_record_availability.sql']) {
     await pool.query('BEGIN;\n' + await readFile(new URL('../supabase/migrations/' + migration, import.meta.url), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');

@@ -3761,14 +3761,19 @@ export class PostgresRepository implements AcademyRepository {
           ON season.id = c.season_id AND season.school_id = c.school_id
         WHERE c.school_id = $1 AND c.id = ANY($2::uuid[]) AND season.end_date >= $3::date
       ), training AS (
-        SELECT t.id, t.school_id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status, ${this.rosterProjection('t')}
+        SELECT t.id, t.school_id, t.category_id, t.season_id, t.title, t.session_date, t.start_time, t.end_time, t.location, t.status, t.unavailable_records, ${this.rosterProjection('t')}
         FROM public.training_sessions t ${scope('t')} AND t.session_date <= $4::date AND (NOT $5::boolean OR t.session_date >= $3::date)
       ), matches AS (
         SELECT m.id, m.category_id, m.season_id, m.opponent, m.match_date, m.kickoff_time, m.location, m.status,
-          m.tournament_id, m.goals_for, m.goals_against, m.penalties_for, m.penalties_against
+          m.tournament_id, m.goals_for, m.goals_against, m.penalties_for, m.penalties_against, m.unavailable_records
         FROM public.matches m ${scope('m')} AND m.match_date <= $4::date AND (NOT $5::boolean OR m.match_date >= $3::date)
       ), tournaments AS (
-        SELECT t.id, t.category_id, t.season_id, t.name, t.location, t.start_date, t.end_date, t.status
+        SELECT t.id, t.category_id, t.season_id, t.name, t.location, t.start_date, t.end_date, t.status,
+          t.unavailable_records, t.teams,
+          ARRAY(SELECT json_build_object('player_id',p.player_id,'team_id',p.team_id,'invited',p.invited,
+            'played',p.played,'rating',p.rating) FROM public.tournament_players p
+            WHERE NOT $5::boolean AND p.school_id=t.school_id AND p.category_id=t.category_id
+              AND p.season_id=t.season_id AND p.tournament_id=t.id AND p.team_id IS NOT NULL AND p.played) AS members
         FROM public.tournaments t ${scope('t')} AND t.start_date <= $4::date
       ), membership AS (
         SELECT h.school_id, h.player_id, h.category_id, h.season_id, h.valid_from, h.valid_to

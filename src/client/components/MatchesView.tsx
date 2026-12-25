@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { EventDisciplinePanel } from './ScoringPanels.tsx';
@@ -29,6 +30,7 @@ interface DraftAppearance {
 }
 
 export function MatchesView({ context }: { context?: NavigationContext } = {}) {
+  const savedRecord = useObligationSaved();
   const { token, user, clearSession, t } = useAuth();
   const canMutateMatches =
     user?.role === UserRole.SUPERADMIN ||
@@ -290,6 +292,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
           onUnauthorized: clearSession,
         });
       }
+      savedRecord();
       setMatchModalOpen(false);
       await loadData();
     } catch (err) {
@@ -463,8 +466,18 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
   useEffect(() => {
     if (loading || error || scopeUnavailable || !pendingIntent) return;
     if (pendingIntent === 'create' && canMutateMatches && section === 'regular') openCreateMatch();
-    if (pendingIntent === 'result' && canMutateMatches && linkedMatch && !linkedMatch.tournament_id) openEditMatch(linkedMatch);
-    if (pendingIntent === 'tournamentEvaluation' && canMutateMatches && linkedTournament?.teams) setTournamentForm(linkedTournament);
+    if (pendingIntent === 'result' && canMutateMatches && linkedMatch) {
+      if (linkedMatch.tournament_id) setQuickScoreId(linkedMatch.id);
+      else openEditMatch(linkedMatch);
+    }
+    if (pendingIntent === 'tournamentEvaluation' && linkedTournament) {
+      if (linkedTournament.teams && canMutateMatches) setTournamentForm(linkedTournament);
+      if (!linkedTournament.teams && canRecordAppearances) setEvaluating({
+        id: linkedTournament.id, type: 'tournament', name: linkedTournament.name, date: linkedTournament.end_date,
+        categoryId: linkedTournament.category_id, seasonId: linkedTournament.season_id,
+        playerIds: linkedTournament.player_ids,
+      });
+    }
     setPendingIntent(undefined);
   }, [loading, error, scopeUnavailable, pendingIntent, canMutateMatches, canRecordAppearances, linkedMatch, linkedTournament]);
 
@@ -567,9 +580,11 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
       {section === 'tournaments' && !loading && <>
         {canMutateMatches && <button type="button" className={eventButton} onClick={() => setTournamentForm('new')}>{labels.newTournament}</button>}
         {tournamentForm && !scopeUnavailable && canMutateMatches && <TournamentForm key={tournamentForm === 'new' ? 'new' : tournamentForm.id}
+          focusRatings={context?.intent === 'tournamentEvaluation'}
           tournament={tournamentForm === 'new' ? undefined : tournamentForm} categories={categories} players={players} preferredCategoryId={categoryFilter}
           onClose={() => setTournamentForm(null)} onSaved={(saved) => {
             setTournaments((current) => [...current.filter((event) => event.id !== saved.id), saved]);
+            savedRecord();
             setTournamentId(saved.id);
             setTournamentForm(null);
           }} />}
@@ -750,6 +765,7 @@ export function MatchesView({ context }: { context?: NavigationContext } = {}) {
       {quickScoreId && matches.some((match) => match.id === quickScoreId) &&
         <QuickScore key={quickScoreId} match={matches.find((match) => match.id === quickScoreId)!}
           onClose={() => setQuickScoreId('')} onSaved={(match) => {
+            savedRecord();
             setQuickScoreId(''); setMatches((current) => current.map((item) => item.id === match.id ? match : item));
           }} />}
       {matchModalOpen && (

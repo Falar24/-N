@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { TrainingDeleteDialog } from './TrainingDeleteDialog.tsx';
 import { TrainingRosterPanel } from './TrainingRosterPanel.tsx';
 import type { TrainingAttendanceCoverage } from '../../shared/dashboard.ts';
@@ -64,6 +65,7 @@ export function TrainingDetailPanel({
   onDeleted,
   refreshKey = 0, initialScoringTab, initialRosterOpen, linkedScope,
 }: TrainingDetailPanelProps) {
+  const savedRecord = useObligationSaved();
   const { token, user, clearSession, t, language } = useAuth();
 
   const canMutateTrainings =
@@ -258,6 +260,35 @@ export function TrainingDetailPanel({
       (!classifiedAbsent.includes(item.player_id) || status !== item.record?.status);
   }
 
+  const saveError = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) saveError.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
+  const recordList = useRef<HTMLDivElement>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (loading || opened.current || !training) return;
+    if (linkedScope?.obligation?.type === 'TRAINING_STATUS' && onEditTraining) {
+      opened.current = true;
+      onEditTraining(training);
+      return;
+    }
+
+    const ratings = linkedScope?.intent === 'ratings';
+    if (!ratings && linkedScope?.obligation?.type !== 'ATTENDANCE') return;
+    if (linkedScope?.intent === 'roster') {
+      document.getElementById('linked-training-roster')?.scrollIntoView({ block: 'center' });
+      opened.current = true;
+      return;
+    }
+    if (!recordList.current) return;
+    const target = recordList.current.querySelector<HTMLElement>(
+      ratings ? 'input[id^="quick-rating-"]:enabled:placeholder-shown' : '[data-missing-attendance="true"] button');
+    (target ?? recordList.current).scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
+    opened.current = true;
+  }, [loading, roster, linkedScope, training, onEditTraining]);
+
   const saveInProgress = useRef(false);
   const handleSave = async (markCompleted: boolean, selection?: string[]) => {
     if (!training || saveInProgress.current) return;
@@ -281,7 +312,10 @@ export function TrainingDetailPanel({
       return;
     }
 
-    if (entries.length === 0) return;
+    if (entries.length === 0) {
+      setError(language === 'hr' ? 'Najprije unesite prisutnost igrača.' : 'Enter player attendance first.');
+      return;
+    }
 
     saveInProgress.current = true;
     setSaving(true);
@@ -321,10 +355,12 @@ export function TrainingDetailPanel({
       }
       setQuickSelection([]);
 
+      savedRecord();
       setSuccessMessage(t.attendance.savedSuccess);
       onTrainingUpdated?.(res.training);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
+    } catch {
+      setError(language === 'hr' ? 'Spremanje evidencije nije uspjelo. Provjerite prisutnost i ocjene pa pokušajte ponovno.'
+        : 'Save failed. Check attendance and ratings and try again.');
     } finally {
       saveInProgress.current = false;
       setSaving(false);
@@ -484,7 +520,7 @@ export function TrainingDetailPanel({
           onClose={() => setScoringTab(null)} />}
       </>}
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
+        <div role="alert" ref={saveError} className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700">
           {error}
         </div>
       )}
@@ -599,7 +635,7 @@ export function TrainingDetailPanel({
       {user && (user.role === UserRole.SCHOOL_ADMIN || user.role === UserRole.HEAD_COACH || user.role === UserRole.ASSISTANT_COACH) &&
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
           <button type="button" className="min-h-11 rounded-lg border px-3 text-sm font-semibold dark:border-slate-600"
-            aria-expanded={rosterOpen} onClick={() => setRosterOpen(!rosterOpen)}>
+            id="linked-training-roster" aria-expanded={rosterOpen} onClick={() => setRosterOpen(!rosterOpen)}>
             {language === 'hr' ? 'Sastav treninga' : 'Training roster'}
           </button>
           {rosterOpen && <TrainingRosterPanel key={trainingId} trainingId={trainingId} onSaved={() => void loadDetails()} />}
@@ -616,7 +652,7 @@ export function TrainingDetailPanel({
         </div>
       ) : (
         <>
-          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          <div ref={recordList} className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
             {roster.map((item) => {
               const draft = drafts[item.player_id] ?? {
                 status: null,
@@ -637,7 +673,7 @@ export function TrainingDetailPanel({
                 draft.status !== null || Boolean(draft.notes) || draft.training_rating !== null;
 
               return (
-                <div key={item.player_id} className="p-4 sm:p-5 space-y-3">
+                <div key={item.player_id} data-missing-attendance={!draft.status} className="p-4 sm:p-5 space-y-3">
                   <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-slate-900">
@@ -690,7 +726,7 @@ export function TrainingDetailPanel({
                               aria-label={`− ${item.first_name} ${item.last_name}`} onClick={() => changeRating(Math.ceil(reference) - 1)}>−</button>
                             <input id={`quick-rating-${item.player_id}`} className={`${eventInput} text-center`} type="number"
                               inputMode="numeric" min={1} max={10} step={1} disabled={!canRecord} data-editable-workspace value={draft.training_rating ?? ''}
-                              placeholder={suggestion ? String(suggestion.rating) : undefined}
+                              placeholder={suggestion ? String(suggestion.rating) : '—'}
                               onChange={(e) => changeRating(e.target.value === '' ? null : e.target.valueAsNumber)} />
                             <button type="button" className={eventButton} disabled={!canRecord || reference >= 10}
                               aria-label={`+ ${item.first_name} ${item.last_name}`} onClick={() => changeRating(Math.floor(reference) + 1)}>+</button>

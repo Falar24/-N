@@ -1,5 +1,5 @@
 import { displayPercentage, formatProgress, progressMethod } from '../../shared/analytics-format.ts';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, ArrowRight, CalendarDays, ClipboardCheck, RefreshCw, Users } from 'lucide-react';
 import { dashboardPeriods, obligationStatuses, obligationTypes, type AdvancedDashboard, type AdvancedDashboardQuery,
   type CalendarWindow, type DashboardCalendarQuery, type DashboardEvent, type DashboardObligation,
@@ -135,7 +135,8 @@ function EventList({ events, categories, l, onNavigate }: { events: DashboardEve
   </div>)}</div>;
 }
 
-export function DashboardView({ filters, onFilters, onNavigate }: {
+export function DashboardView({ filters, onFilters, onNavigate, showObligations }: {
+  showObligations?: boolean;
   filters: DashboardFilters; onFilters: (value: DashboardFilters) => void; onNavigate: DashboardNavigate;
 }) {
   const { user, language, t } = useAuth();
@@ -150,7 +151,7 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
     return () => document.removeEventListener('visibilitychange', revalidate);
   }, []);
   const [calendarPage, setCalendarPage] = useState<number | null>(null);
-  const [obligationPage, setObligationPage] = useState<number | null>(null);
+  const [obligationPage, setObligationPage] = useState<number | null>(showObligations ? 1 : null);
 
   const [options, setOptions] = useState<Pick<AdvancedDashboard, 'categories' | 'seasons'>>();
   const { query } = filters;
@@ -170,6 +171,13 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
   const obligations = useDashboardRequest<DashboardPage<DashboardObligation>>(enabled && obligationPage
     ? url('/obligations', { ...scope, type: filters.type || undefined, status: filters.status || undefined, page: obligationPage, limit: 10 })
     : null, revision);
+  const returning = useRef(showObligations);
+  useEffect(() => {
+    if (returning.current && data?.operations && obligations?.data) {
+      document.getElementById('dashboard-obligations')?.scrollIntoView({ block: 'start' });
+      returning.current = false;
+    }
+  }, [data, obligations?.data]);
   const categories = new Map(data?.categories.map((category) => [category.id, category.name]));
   const updateQuery = (value: AdvancedDashboardQuery) => {
     if (value.categoryId !== query.categoryId || value.seasonId !== query.seasonId) {
@@ -318,7 +326,7 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
           document.getElementById('dashboard-calendar')?.focus();
         }}>{l('Sve današnje aktivnosti', 'All activities today')} ({operations.today.total})</button>}
       </section>
-      <section className={panel + ' space-y-3'}>
+      <section id="dashboard-obligations" className={panel + ' scroll-mt-20 space-y-3'}>
         {headingRow(l('Operativne obveze', 'Operational obligations'), <ClipboardCheck size={18} aria-hidden="true" />)}
         <div className="grid grid-cols-3 gap-2">
           {(['OVERDUE', 'INCOMPLETE', 'UPCOMING'] as const).map((status) => <button key={status} aria-pressed={filters.status === status}
@@ -345,7 +353,10 @@ export function DashboardView({ filters, onFilters, onNavigate }: {
                 <h3 className="text-sm font-bold">{label(l, statuses[status])}</h3>
                 <ul className="divide-y divide-slate-200 dark:divide-slate-700">{items.map((item) => <li key={item.id}>
                   <button className="flex min-h-11 w-full items-center justify-between gap-2 py-2 text-left"
-                    onClick={() => onNavigate(...dashboardDestination(item))}>
+                    onClick={() => {
+                      const [section, context] = dashboardDestination(item);
+                      onNavigate(section, { ...context, obligation: item });
+                    }}>
                     <span className="min-w-0 break-words"><span className="block text-sm font-semibold">{label(l, types[item.type])}
                       {item.title !== item.type && ' · ' + item.title}</span>
                       <span className="block text-xs text-slate-600 dark:text-slate-300">{[

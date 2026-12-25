@@ -4,6 +4,8 @@ import { UserRole } from '../../shared/types.ts';
 import type { NavSection } from '../components/AppShell.tsx';
 
 export interface NavigationContext extends Partial<DashboardContext> {
+  obligation?: DashboardObligation;
+  showObligations?: boolean;
   intent?: 'create' | 'createTournament' | 'ratings' | 'baseline' | 'periodic' | 'final' | 'tournamentEvaluation' | 'result' | 'roster';
   range?: NonNullable<AdvancedDashboard['period']>;
 }

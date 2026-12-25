@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { TrainingDeleteDialog } from './TrainingDeleteDialog.tsx';
 import { formatMeasure, percentage } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
@@ -92,6 +93,7 @@ function formatCoachNames(tr: TrainingSessionWithDetails): string {
 }
 
 export function TrainingsView(_props: TrainingsViewProps) {
+  const savedRecord = useObligationSaved();
   const { token, user, school, clearSession, t, language } = useAuth();
   const isSuperadmin = user?.role === UserRole.SUPERADMIN;
   const canMutateTrainings =
@@ -485,6 +487,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
           setSelectedTrainingId(result.training.id);
         }
       }
+      savedRecord();
       setModalOpen(false);
       await loadTrainings();
       if (selectedTrainingId && editingTraining?.id === selectedTrainingId) {
@@ -649,6 +652,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
                 {t.trainings.status}
               </label>
               <select
+                autoFocus={context?.obligation?.type === 'TRAINING_STATUS'}
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value as TrainingStatus })}
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
@@ -714,7 +718,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
           trainingId={selectedTrainingId}
           initialRosterOpen={createdRosterFor === selectedTrainingId}
           linkedScope={context?.trainingId === selectedTrainingId ? context : undefined}
-          initialScoringTab={context?.intent === 'ratings' || context?.intent === 'baseline' ? 'evaluations' : undefined}
+          initialScoringTab={context?.trainingId === selectedTrainingId && context?.intent === 'baseline' ? 'evaluations' : undefined}
           backLabel={t.trainings.backToList}
           onBack={() => {
             setCreatedRosterFor(null);
