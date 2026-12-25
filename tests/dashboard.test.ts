@@ -325,7 +325,7 @@ test('dashboard rejects unsupported identifiers and invalid filters; summary agr
   for (const query of [{ page: '-1' }, { limit: '101' }, { page: '1000001' }, { window: '365' }]) {
     assert.equal((await request(repo, user, query, 'calendar')).code, 400);
   }
-  for (const query of [{ status: 'invalid' }, { type: 'invalid' }, { limit: ['10', '20'] }]) {
+  for (const query of [{ status: 'invalid' }, { type: 'invalid' }, { obligationId: ['a','b'] }, { limit: ['10', '20'] }]) {
     assert.equal((await request(repo, user, query, 'obligations')).code, 400);
   }
   const template = store.trainingSessions.get('train-demo-a-26-u11-1')!;
@@ -342,6 +342,10 @@ test('dashboard rejects unsupported identifiers and invalid filters; summary agr
     training_session_id: training.id, player_id: player.id, status: 'present', training_rating: null,
   });
   const summary = (await request(repo, user)).body.operations!;
+  const obligationId = 'TRAINING_RATING:' + training.id;
+  const task = await request<DashboardPage<DashboardObligation>>(repo, user, { obligationId }, 'obligations');
+  assert.deepEqual(task.body.items.map(item => item.id), [obligationId]);
+  assert.equal(task.body.items[0].affectedPlayers, 1);
   assert.ok(summary.today.items.some((item) => item.type === 'PERIODIC'));
   const allToday = (await request<DashboardPage<DashboardEvent>>(repo, user, { window: 'today' }, 'calendar')).body;
   assert.ok(allToday.items.some((item) => item.type === 'PERIODIC'));

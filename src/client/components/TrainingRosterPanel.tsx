@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import type { TrainingRosterDetails } from '../../shared/training-roster.ts';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -7,6 +8,7 @@ const button = 'min-h-11 rounded-lg border px-3 py-2 text-sm font-medium disable
 const input = 'min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-900';
 
 export function TrainingRosterPanel({ trainingId, onSaved }: { trainingId: string; onSaved: () => void }) {
+  const savedRecord = useObligationSaved();
   const { token, clearSession, language } = useAuth();
   const l = (hr: string, en: string) => language === 'hr' ? hr : en;
   const [data, setData] = useState<TrainingRosterDetails | null>(null);
@@ -81,6 +83,7 @@ export function TrainingRosterPanel({ trainingId, onSaved }: { trainingId: strin
       });
       accept(result);
       setSaved(true);
+      savedRecord();
       onSaved();
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 403) {

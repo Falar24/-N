@@ -81,9 +81,13 @@ export async function advancedDashboard(repo: AcademyRepository, req: Authentica
   if (user.role === UserRole.PARENT) return res.status(403).json({ error: 'Staff access required' });
   const allowedParams = ['schoolId', 'seasonId', 'categoryId', ...(mode === 'summary'
     ? ['period', 'semester', 'dateFrom', 'dateTo']
-    : mode === 'calendar' ? ['window', 'page', 'limit'] : ['status', 'type', 'page', 'limit'])];
+    : mode === 'calendar' ? ['window', 'page', 'limit'] : ['status', 'type', 'page', 'limit', 'obligationId'])];
   if (Object.keys(req.query).some((key) => !allowedParams.includes(key))) {
     return res.status(400).json({ error: 'Unsupported dashboard filter' });
+  }
+  const { obligationId } = req.query;
+  if (obligationId !== undefined && (typeof obligationId !== 'string' || !obligationId.trim() || obligationId.length > 512)) {
+    return res.status(400).json({ error: 'Invalid obligation identifier' });
   }
   const { schoolId, seasonId, categoryId, period, semester, dateFrom, dateTo, page, limit, window, status, type } = req.query;
   if ([schoolId, seasonId, categoryId].some((value) => value !== undefined && (typeof value !== 'string' || !value.trim()))) {
@@ -181,7 +185,8 @@ export async function advancedDashboard(repo: AcademyRepository, req: Authentica
     mode === 'summary' ? repo.countDashboardCoaches(school, currentCategoryIds, Boolean(assignments || category)) : 0,
   ]);
   const { obligations, evaluationEvents, totals, byType, byCategory } = dashboardObligations(operationsData, today, now, mode);
-  if (mode === 'obligations') return res.json(paginate(obligations.filter((item) => (!type || item.type === type) &&
+  if (mode === 'obligations') return res.json(paginate(obligations.filter((item) =>
+    (!obligationId || item.id === obligationId) && (!type || item.type === type) &&
     (!status || item.status === status)), today, pageNumber!, pageLimit!));
 
   const calendar = dashboardCalendar(operationsData, evaluationEvents, today, through);

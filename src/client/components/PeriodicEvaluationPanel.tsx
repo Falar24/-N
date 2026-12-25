@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -43,6 +44,7 @@ export function PeriodicEvaluationPanel({ categories, onClose, context }: { cate
 }
 
 function CategoryAssessment({ categoryId, context }: { categoryId: string; context?: NavigationContext }) {
+  const savedRecord = useObligationSaved();
   const { t, token, clearSession, language } = useAuth();
   const labels = t.periodic;
   const [data, setData] = useState<AssessmentWorkspace | null>(null);
@@ -134,6 +136,7 @@ function CategoryAssessment({ categoryId, context }: { categoryId: string; conte
       setData(null);
       failures.push(err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
+      if (saved.length) savedRecord();
       if (saved.length) setMessage(`${t.matchEvents.savedEvaluations} · ${saved.length}`);
       if (failures.length) setError(failures.join(' · '));
       setSaving(false);

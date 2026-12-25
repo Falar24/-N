@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -16,6 +17,7 @@ import { apiRequest } from '../lib/api.ts';
 import { DevelopmentEvaluations } from './DevelopmentEvaluations.tsx';
 
 export function DevelopmentView({ context }: { context?: NavigationContext } = {}) {
+  const savedRecord = useObligationSaved();
   const { token, user, clearSession, t } = useAuth();
   const canMutatePlans =
     user?.role === UserRole.SUPERADMIN ||
@@ -137,6 +139,15 @@ export function DevelopmentView({ context }: { context?: NavigationContext } = {
     setModalOpen(true);
   };
 
+  const openedPlan = React.useRef(false);
+  useEffect(() => {
+    const plan = filteredPlans[0];
+    if (loading || openedPlan.current || !context?.obligation || !linkedPlan || !plan || !canMutatePlans) return;
+    if (user?.role === UserRole.HEAD_COACH && (!assignedCategoryIds.has(plan.category_id) || !editablePlayers.has(plan.player_id))) return;
+    openedPlan.current = true;
+    openEditModal(plan);
+  }, [loading, filteredPlans, context, linkedPlan, canMutatePlans, user, assignedCategoryIds, editablePlayers]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -166,6 +177,7 @@ export function DevelopmentView({ context }: { context?: NavigationContext } = {
           onUnauthorized: clearSession,
         });
       }
+      savedRecord();
       setModalOpen(false);
       await loadData();
     } catch (err) {

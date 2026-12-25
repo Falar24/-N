@@ -30,6 +30,7 @@ export interface TrainingAttendanceCoverage {
 }
 
 export interface DashboardObligationsQuery extends DashboardScopeQuery {
+  obligationId?: string;
   type?: ObligationType;
   status?: ObligationStatus;
   page?: number;

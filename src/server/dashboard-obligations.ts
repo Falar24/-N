@@ -62,6 +62,7 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
   }
   const attendanceMembersByDate = new Map<string, ReadonlySet<string> | null>();
   const addAttendance = (item: typeof held[number], observed: ReadonlySet<string>, excluded: ReadonlySet<string>) => {
+    if (item.unavailable_records?.includes('ATTENDANCE')) return;
     const key = [item.school_id, item.season_id, item.category_id, item.session_date].join(':');
     if (!attendanceMembersByDate.has(key)) {
       attendanceMembersByDate.set(key, trainingAttendanceMembers(item, { players: data.players, history: history.get(item.category_id) ?? [] }));
@@ -101,10 +102,10 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     addAttendance(item, known, excluded);
     const details = new Set((trainingDetails.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => row.player_id));
     const rated = present.filter((id) => details.has(id) || records.get(id)?.training_rating != null).length;
-    if (rated < present.length) add('TRAINING_RATING', 'INCOMPLETE', item.id, item.title, context, counted(present.length, rated));
+    if (rated < present.length && !item.unavailable_records?.includes('TRAINING_RATING')) add('TRAINING_RATING', 'INCOMPLETE', item.id, item.title, context, counted(present.length, rated));
 
     const semester = data.semesters.find((sem) => sem.season_id === item.season_id && sem.start_date <= item.session_date && item.session_date <= sem.end_date);
-    if (!semester) continue;
+    if (!semester || item.unavailable_records?.includes('BASELINE')) continue;
     const pending = present.filter((id) => {
       const key = baselineKey(item.season_id, semester.kind, id);
       const player = players.get(id)!;
@@ -173,7 +174,7 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
   for (const item of data.matches) {
     const tournament = item.tournament_id ? tournaments.get(item.tournament_id) : undefined;
     if (item.tournament_id && (!tournament || !sameCategory(tournament, item) || tournament.status === 'cancelled')) continue;
-    if (item.status === MatchStatus.COMPLETED && (item.match_date < today ||
+    if (!item.unavailable_records?.includes('MATCH_RESULT') && item.status === MatchStatus.COMPLETED && (item.match_date < today ||
       (item.match_date === today && (!item.kickoff_time || ended(item.match_date, item.kickoff_time, today, now)))) &&
       (item.goals_for == null || item.goals_against == null || (item.penalties_for == null) !== (item.penalties_against == null))) {
       add('MATCH_RESULT', 'INCOMPLETE', item.id, item.opponent,
@@ -181,11 +182,17 @@ export function dashboardObligations(data: DashboardOperationsData, today: strin
     }
   }
   for (const item of data.tournaments) {
-    if (item.status !== 'completed' || item.end_date > today) continue;
-    const played = new Set((tournamentMatches.get(item.id) ?? [])
-      .filter((match) => sameCategory(match, item) && match.status === MatchStatus.COMPLETED)
-      .flatMap((match) => (appearances.get(match.id) ?? []).filter((app) => sameCategory(app, match)).map((app) => app.player_id)));
-    const confirmed = new Set((tournamentAssessments.get(item.id) ?? []).filter((row) => sameCategory(row, item)).map((row) => row.player_id));
+    if (item.status !== 'completed' || item.end_date > today || item.unavailable_records?.includes('TOURNAMENT_EVALUATION')) continue;
+    // v11 teams store participation and ratings together. Older tournaments use match appearances.
+    const members = (item.members ?? []).filter(member => member.played);
+    const rounds = (tournamentMatches.get(item.id) ?? [])
+      .filter(match => sameCategory(match, item) && match.status === MatchStatus.COMPLETED);
+    const available = rounds.filter(match => !match.unavailable_records?.includes('MATCH_EVALUATION'));
+    if (!item.teams && rounds.length && !available.length) continue;
+    const played = new Set(item.teams ? members.map(member => member.player_id) :
+      available.flatMap(match => (appearances.get(match.id) ?? []).filter(app => sameCategory(app, match)).map(app => app.player_id)));
+    const confirmed = new Set(item.teams ? members.filter(member => member.rating != null).map(member => member.player_id) :
+      (tournamentAssessments.get(item.id) ?? []).filter(row => sameCategory(row, item)).map(row => row.player_id));
     const completed = [...played].filter((id) => confirmed.has(id)).length;
     if (completed < played.size || (!played.size && !confirmed.size)) {
       add('TOURNAMENT_EVALUATION', 'INCOMPLETE', item.id, item.name, { ...dashboardContext(item), tournamentId: item.id },

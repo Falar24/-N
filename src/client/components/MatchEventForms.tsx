@@ -1,3 +1,4 @@
+import { useObligationSaved } from './ObligationProgress.tsx';
 import { isSportsRating, ratingChoices } from '../../shared/scoring.ts';
 import { useEffect, useState, type FormEvent } from 'react';
 import { placements, tournamentStatuses, type TournamentTeam, type TournamentMember, type Tournament } from '../../shared/match-events.ts';
@@ -9,7 +10,8 @@ export const eventInput = 'min-h-[44px] w-full min-w-0 rounded-lg border border-
 export const eventButton = 'min-h-[44px] rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 disabled:opacity-50';
 const panel = 'space-y-4 rounded-xl border border-slate-200 bg-white p-4';
 
-export function TournamentForm({ tournament, categories, players, onSaved, onClose, preferredCategoryId }: {
+export function TournamentForm({ focusRatings, tournament, categories, players, onSaved, onClose, preferredCategoryId }: {
+  focusRatings?: boolean;
   tournament?: Tournament;
   preferredCategoryId?: string;
   categories: CategoryWithDetails[];
@@ -19,6 +21,9 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
 }) {
   const { t, language, token, clearSession } = useAuth();
   const labels = t.matchEvents;
+  useEffect(() => {
+    if (focusRatings) document.getElementById('tournament-ratings')?.scrollIntoView({ block: 'center' });
+  }, [focusRatings]);
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     name: tournament?.name ?? '', organizer: tournament?.organizer ?? '', location: tournament?.location ?? '',
@@ -51,7 +56,8 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
       });
       onSaved(result.tournament);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
+      setError(language === 'hr' ? 'Turnir nije spremljen. Provjerite sastav, nastupe i ocjene te osvježite podatke.'
+        : 'Tournament not saved. Check the roster, appearances and ratings and refresh the data.');
     } finally {
       setSaving(false);
     }
@@ -111,7 +117,7 @@ export function TournamentForm({ tournament, categories, players, onSaved, onClo
         </label>;
       })}
     </div>
-    <h4 className="font-semibold">3 · {l('Nastupi, ocjene i plasmani', 'Appearances, ratings and placements')}</h4>
+    <h4 id="tournament-ratings" className="font-semibold">3 · {l('Nastupi, ocjene i plasmani', 'Appearances, ratings and placements')}</h4>
     {teams.map((team, i) => <fieldset key={team.id} className="min-w-0 space-y-2 rounded-xl border p-3">
       <legend className="font-semibold">{team.name || i + 1}</legend>
       <label className="text-sm">{labels.placement}
@@ -158,6 +164,7 @@ export function EventEvaluations({ event, players, onClose }: {
   players: Pick<PlayerWithDetails, 'id' | 'first_name' | 'last_name' | 'category_id'>[];
   onClose: () => void;
 }) {
+  const savedRecord = useObligationSaved();
   const { t, token, user, clearSession } = useAuth();
   const [existing, setExisting] = useState<Record<string, PlayerEvaluationWithDetails>>({});
   const [drafts, setDrafts] = useState<Record<string, EvaluationDraft>>({});
@@ -218,6 +225,7 @@ export function EventEvaluations({ event, players, onClose }: {
       }
     }
     if (errors.length) setError(errors.join(' · '));
+    if (saved) savedRecord();
     if (saved) setMessage(`${t.matchEvents.savedEvaluations} · ${saved}`);
     setSaving(false);
   }

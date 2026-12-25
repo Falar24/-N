@@ -7,18 +7,21 @@ import type { AnalyticsData } from './analytics.ts';
 
 type Projection<T extends readonly unknown[], K extends keyof T[number]> = Pick<T[number], K>[];
 type ScopeFields = 'category_id' | 'season_id';
+type EventProjection<T extends readonly unknown[], K extends keyof T[number], R extends string> =
+  (Pick<T[number], K> & { unavailable_records?: R[] })[];
 export interface DashboardOperationsData {
   categories: AnalyticsData['categories'];
   players: Projection<AnalyticsData['players'], 'id' | 'category_id' | 'joined_date' | 'status'>;
   history: AnalyticsData['history'];
-  trainings: Projection<AnalyticsData['trainings'], ScopeFields | 'school_id' | 'id' | 'title' | 'session_date' | 'start_time' | 'end_time' | 'location' | 'status' | 'confirmed_roster'>;
+  trainings: EventProjection<AnalyticsData['trainings'], ScopeFields | 'school_id' | 'id' | 'title' | 'session_date' | 'start_time' | 'end_time' | 'location' | 'status' | 'confirmed_roster',
+    'ATTENDANCE' | 'TRAINING_RATING' | 'BASELINE'>;
   attendance: Projection<AnalyticsData['attendance'], ScopeFields | 'training_session_id' | 'player_id' | 'status' | 'training_rating'>;
-  matches: Projection<AnalyticsData['matches'], ScopeFields | 'id' | 'opponent' | 'match_date' | 'kickoff_time' |
-    'location' | 'status' | 'tournament_id' | 'goals_for' | 'goals_against' | 'penalties_for' | 'penalties_against'>;
+  matches: EventProjection<AnalyticsData['matches'], ScopeFields | 'id' | 'opponent' | 'match_date' | 'kickoff_time' |
+    'location' | 'status' | 'tournament_id' | 'goals_for' | 'goals_against' | 'penalties_for' | 'penalties_against', 'MATCH_RESULT' | 'MATCH_EVALUATION'>;
   appearances: Projection<AnalyticsData['appearances'], ScopeFields | 'match_id' | 'player_id' | 'played'>;
   evaluations: Projection<AnalyticsData['evaluations'], ScopeFields | 'player_id' | 'training_id' | 'match_id' | 'tournament_id'>;
   plans: Projection<AnalyticsData['plans'], ScopeFields | 'id' | 'title' | 'player_id' | 'target_date' | 'status' | 'progress_percent'>;
-  tournaments: Projection<AnalyticsData['tournaments'], ScopeFields | 'id' | 'name' | 'location' | 'start_date' | 'end_date' | 'status'>;
+  tournaments: EventProjection<AnalyticsData['tournaments'], ScopeFields | 'id' | 'name' | 'location' | 'start_date' | 'end_date' | 'status' | 'teams' | 'members', 'TOURNAMENT_EVALUATION'>;
   semesters: AnalyticsData['semesters'];
   baselines: Projection<AnalyticsData['baselines'], ScopeFields | 'player_id' | 'kind'>;
   periodic: Projection<AnalyticsData['periodic'], ScopeFields | 'player_id' | 'kind' | 'semester_kind' | 'period_start' | 'period_end'>;
