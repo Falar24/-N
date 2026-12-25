@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { DeletionRequest, DeletionResult } from '../../shared/training-deletion.ts';
 import { tournamentRatings } from '../tournament-ratings.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
@@ -921,17 +923,45 @@ export class InMemoryRepository implements AcademyRepository {
     return this.store.getTrainingWithDetails(training);
   }
 
-  public async deleteTraining(trainingId: string): Promise<boolean> {
-    if (this.store.trainingRosterRevisions.has(trainingId)) throw new RepositoryError(409, 'A confirmed training cannot be deleted');
-    const existing = this.store.trainingSessions.get(trainingId);
-    if (!existing) return false;
-    this.store.trainingSessions.delete(trainingId);
-    for (const [attId, rec] of this.store.attendanceRecords.entries()) {
-      if (rec.training_session_id === trainingId) {
-        this.store.attendanceRecords.delete(attId);
-      }
-    }
-    return true;
+  private readonly deletionAudit = new Map<string, object>();
+
+  public async trainingDeletion(id: string, actorId: string, request: DeletionRequest): Promise<DeletionResult> {
+    const t = this.store.trainingSessions.get(id);
+    const user = this.store.users.get(actorId);
+    if (!t || !user?.active) return null;
+    const assigned = this.store.getUserCategoryAssignments(actorId, t.school_id)
+      .some(a => a.category_id === t.category_id && a.assignment_role === 'HEAD_COACH');
+    if (user.role !== 'SUPERADMIN' && (user.school_id !== t.school_id ||
+      !(user.role === 'SCHOOL_ADMIN' || (user.role === 'HEAD_COACH' && assigned)))) return null;
+
+    const attendance = [...this.store.attendanceRecords].filter(([, a]) => a.training_session_id === id);
+    const evaluations = [...this.store.playerEvaluations].filter(([, e]) => e.training_id === id);
+    const discipline = [...this.eventDiscipline].filter(([, d]) => d.event_type === 'training' && d.event_id === id);
+    const baselines = [...this.store.semesterBaselines].filter(([, b]) => b.training_id === id);
+    const revisions = this.store.trainingRosterRevisions.get(id) ?? [];
+    if (user.role === 'SUPERADMIN' && (evaluations.length || revisions.length)) return null;
+    const category = this.store.categories.get(t.category_id)!.name;
+    const counts = {
+      attendance: attendance.length, ratings: attendance.filter(([, a]) => a.training_rating != null).length,
+      evaluations: evaluations.length, discipline: discipline.length, baselines: baselines.length,
+      revisions: revisions.length, members: revisions.reduce((sum, r) => sum + r.playerIds.length, 0),
+    };
+    const revision = createHash('sha256').update(JSON.stringify([
+      t, actorId, user.role, category, attendance, evaluations, discipline, baselines, revisions,
+    ])).digest('hex');
+    const linked = Object.values(counts).some(Boolean);
+    if (request.preview) return { title: t.title, date: t.session_date, category, counts, revision, protected: linked };
+    if (request.revision !== revision || (linked && !request.reason) || this.deletionAudit.has(id)) return { conflict: true };
+
+    this.deletionAudit.set(id, { title: t.title, date: t.session_date, school: t.school_id, category: t.category_id,
+      season: t.season_id, actorId, role: user.role, deletedAt: new Date(), reason: request.reason, counts });
+    for (const [key] of baselines) this.store.semesterBaselines.delete(key);
+    for (const [key] of evaluations) this.store.playerEvaluations.delete(key);
+    for (const [key] of discipline) this.eventDiscipline.delete(key);
+    for (const [key] of attendance) this.store.attendanceRecords.delete(key);
+    this.store.trainingRosterRevisions.delete(id);
+    this.store.trainingSessions.delete(id);
+    return { success: true, id };
   }
 
   public async listTrainingRosterRevisions(training: TrainingSession): Promise<TrainingRosterRevision[]> {

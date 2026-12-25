@@ -4,7 +4,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (97)
+## Potpuno prilagođene poslovne rute (98)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -32,6 +32,7 @@ Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim r
 - `GET /trainings/:id`
 - `POST /trainings`
 - `PATCH /trainings/:id`
+- `POST /trainings/:id/deletion-preview`
 - `DELETE /trainings/:id`
 - `GET /trainings/:id/roster`
 - `POST /trainings/:id/roster`
