@@ -1,3 +1,4 @@
+import { deletionRequest } from '../../shared/training-deletion.ts';
 import { changesExcuse } from '../discipline-authorization.ts';
 import { parentSharedResponse } from './business-parent.ts';
 import { randomUUID } from 'node:crypto';
@@ -148,13 +149,16 @@ export function registerTrainingBusinessRoutes(router: Router, endpoint: Endpoin
     if (!validTrainingMetadata({ ...event, ...req.body })) throw new WorkSessionError(400, 'INVALID_TRAINING_METADATA');
     return { training: await repository(db).updateTraining(event.id, fields) };
   }, 'training_update'));
-  router.delete('/trainings/:id', endpoint(async (db, scope, req) => {
-    const event = await training(db, scope, req, 'manager');
-    if (!(await db.query('SELECT public.academy_training_delete($1) AS deleted', [event.id])).rows[0]?.deleted) {
-      throw new WorkSessionError(404, 'TRAINING_NOT_FOUND');
-    }
-    return { success: true, id: event.id };
-  }, 'training_delete'));
+  for (const method of ['post', 'delete'] as const) {
+    const preview = method === 'post';
+    router[method](preview ? '/trainings/:id/deletion-preview' : '/trainings/:id', endpoint(async (db, scope, req) => {
+      const event = await training(db, scope, req, 'manager');
+      const result = await repository(db).trainingDeletion(event.id, (await actor(db, scope)).id, deletionRequest(preview, req.body));
+      if (!result) throw new WorkSessionError(404, 'TRAINING_NOT_FOUND');
+      if ('conflict' in result) throw new WorkSessionError(409, 'TRAINING_HAS_PROTECTED_RECORDS');
+      return result;
+    }, preview ? 'training_deletion_preview' : 'training_delete'));
+  }
 
   router.get('/trainings/:id/roster', endpoint(async (db, scope, req) =>
     trainingRosterDetails(repository(db), await training(db, scope, req), await actor(db, scope))));

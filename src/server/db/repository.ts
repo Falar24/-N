@@ -1,3 +1,4 @@
+import type { DeletionRequest, DeletionResult } from '../../shared/training-deletion.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
 import type { AttendanceMembership } from '../training-attendance-coverage.ts';
 import type { DashboardGlobal, DashboardScopeQuery } from '../../shared/dashboard.ts';
@@ -473,7 +474,7 @@ export interface AcademyRepository {
   getTrainingDetailsById(trainingId: string): Promise<TrainingSessionWithDetails | null>;
   createTraining(input: CreateTrainingInput): Promise<TrainingSessionWithDetails>;
   updateTraining(trainingId: string, patch: UpdateTrainingInput): Promise<TrainingSessionWithDetails | null>;
-  deleteTraining(trainingId: string): Promise<boolean>;
+  trainingDeletion(id: string, actorId: string, request: DeletionRequest): Promise<DeletionResult>;
   listTrainingRosterRevisions(training: TrainingSession): Promise<TrainingRosterRevision[]>;
   saveTrainingRoster(training: TrainingSession, revision: TrainingRosterRevision): Promise<void>;
   trainingRosterEvidence(training: TrainingSession): Promise<string[]>;

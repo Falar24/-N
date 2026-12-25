@@ -1,3 +1,4 @@
+import { deletionRequest } from '../../shared/training-deletion.ts';
 import { changesExcuse } from '../discipline-authorization.ts';
 import {
   publicChild as publicChildProfile, publicChildPlayer, publicParentAttendance, publicParentEvaluation, publicParentMatch, publicParentPlan,
@@ -1476,29 +1477,27 @@ export function createApiRouter(
     })
   );
 
-  router.delete(
-    '/trainings/:id',
-    auth,
-    requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
-    asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
-      const training = await repo.getTrainingById(req.params.id);
-      if (!training) {
-        return res.status(404).json({ error: 'Training session not found' });
-      }
-      if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
-      if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
+  for (const method of ['post', 'delete'] as const) {
+    const preview = method === 'post';
+    router[method](preview ? '/trainings/:id/deletion-preview' : '/trainings/:id',
+      auth,
+      requireRole(UserRole.SUPERADMIN, UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH),
+      asyncHandler<AuthenticatedRequest>(async (req, res: Response) => {
+        const training = await repo.getTrainingById(req.params.id);
+        if (!training) {
+          return res.status(404).json({ error: 'Training session not found' });
+        }
+        if (!assertResourceBelongsToTenant(req, res, training.school_id)) return;
+        if (!(await assertCoachCategoryAccess(repo, req, res, training.category_id))) return;
 
-      const evaluations = await repo.listEvaluations(training.school_id, {
-        assignedCatIds: null, categoryId: training.category_id, seasonId: training.season_id,
-      });
-      if (evaluations.some((evaluation) => evaluation.training_id === training.id)) {
-        return res.status(409).json({ error: 'A training with evaluations cannot be deleted' });
-      }
-      if ((await repo.listTrainingRosterRevisions(training)).length) return res.status(409).json({ error: 'A confirmed training cannot be deleted' });
-      await repo.deleteTraining(training.id);
-      return res.json({ success: true, id: training.id });
-    })
-  );
+        res.setHeader('Cache-Control', 'no-store');
+        const result = await repo.trainingDeletion(training.id, req.auth!.user.id, deletionRequest(preview, req.body));
+        if (!result) return res.sendStatus(403);
+        if ('conflict' in result) return res.status(409).json({ error: 'TRAINING_HAS_PROTECTED_RECORDS' });
+        return res.json(result);
+      })
+    );
+  }
 
   const trainingRosterReaders = requireRole(UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH, UserRole.ASSISTANT_COACH);
   const trainingRosterWriters = requireRole(UserRole.SCHOOL_ADMIN, UserRole.HEAD_COACH);

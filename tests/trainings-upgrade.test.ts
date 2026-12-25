@@ -521,8 +521,15 @@ test('API trainings: server-side temporal & combined filters, sorting, paginatio
     assert.equal(hc2Login.status, 200);
     const hc2Token = hc2Login.json.token;
 
+    const path = `/api/trainings/${createdId}`;
+    const preview = await api(ctx.baseUrl, path + '/deletion-preview', { method: 'POST', token: hc2Token });
+    assert.equal(preview.status, 200);
+    assert.ok(preview.json.counts.attendance > 0);
+    assert.equal((await api(ctx.baseUrl, path, { method: 'DELETE', token: hc2Token,
+      body: { revision: preview.json.revision, reason: ' ' } })).status, 409);
     // Second head coach can delete the created U11 training
     const hc2Delete = await api(ctx.baseUrl, `/api/trainings/${createdId}`, {
+      body: { revision: preview.json.revision, reason: 'Duplicate' },
       method: 'DELETE',
       token: hc2Token,
     });

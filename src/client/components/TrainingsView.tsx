@@ -1,9 +1,9 @@
+import { TrainingDeleteDialog } from './TrainingDeleteDialog.tsx';
 import { formatMeasure, percentage } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Calendar,
@@ -159,7 +159,12 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   // Delete confirmation modal state (list row / card)
   const [deleteTarget, setDeleteTarget] = useState<TrainingSessionWithDetails | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  useEffect(() => {
+    if (!deleted) return;
+    const timeout = setTimeout(() => setDeleted(false), 5000);
+    return () => clearTimeout(timeout);
+  }, [deleted]);
 
   // Debounce search input
   useEffect(() => {
@@ -492,24 +497,12 @@ export function TrainingsView(_props: TrainingsViewProps) {
     }
   };
 
-  const handleConfirmDeleteFromList = async () => {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    setError(null);
-    try {
-      await apiRequest(`/api/trainings/${deleteTarget.id}`, {
-        method: 'DELETE',
-        token,
-        onUnauthorized: clearSession,
-      });
-      setDeleteTarget(null);
-      await loadTrainings();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
-    } finally {
-      setDeleting(false);
-    }
-  };
+  function afterDelete() {
+    setSelectedTrainingId(null);
+    setDeleteTarget(null);
+    setDeleted(true);
+    void loadTrainings();
+  }
 
   const getStatusClass = (status: TrainingStatus) => {
     switch (status) {
@@ -732,10 +725,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
           onTrainingUpdated={() => {
             loadTrainings();
           }}
-          onDeleted={() => {
-            setSelectedTrainingId(null);
-            loadTrainings();
-          }}
+          onDeleted={afterDelete}
           refreshKey={detailRefreshKey}
         />
         {trainingModal}
@@ -745,6 +735,9 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
   return (
     <div className="space-y-5">
+      {deleted && <p role="status" className="rounded-lg bg-emerald-100 p-3 text-emerald-900">
+        {language === 'hr' ? 'Trening je uspješno obrisan.' : 'Training deleted successfully.'}
+      </p>}
       {unavailableCategory && <DashboardContextNotice onClear={() => {
         setCategoryFilter('ALL'); setSeasonFilter('ALL'); setModalOpen(false);
       }} />}
@@ -1445,48 +1438,7 @@ export function TrainingsView(_props: TrainingsViewProps) {
 
       {trainingModal}
 
-      {/* Inline Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-red-600" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="text-base font-bold text-slate-900">
-                  {t.trainings.confirmDeleteTitle}
-                </h4>
-                <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                  {t.trainings.confirmDeleteMessage}
-                </p>
-                <p className="text-xs font-semibold text-slate-900 mt-2">
-                  {deleteTarget.title} · {formatCroatianDate(deleteTarget.session_date)}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDeleteFromList}
-                className="min-h-[44px] px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
-              >
-                {deleting ? t.trainings.deleting : t.trainings.confirmDeleteButton}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {deleteTarget && <TrainingDeleteDialog id={deleteTarget.id} close={() => setDeleteTarget(null)} deleted={afterDelete} />}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import type { DeletionRequest, DeletionResult } from '../../shared/training-deletion.ts';
 import { tournamentRatings } from '../tournament-ratings.ts';
 import { percentage } from '../../shared/analytics-format.ts';
 import type { TrainingRosterRevision } from '../../shared/training-roster.ts';
@@ -2325,13 +2326,12 @@ export class PostgresRepository implements AcademyRepository {
     return detailed;
   }
 
-  public async deleteTraining(trainingId: string): Promise<boolean> {
-    if (!isUuid(trainingId)) return false;
-    const res = await this.pool.query(
-      'DELETE FROM public.training_sessions WHERE id = $1 RETURNING id',
-      [trainingId]
+  public async trainingDeletion(id: string, actorId: string, request: DeletionRequest): Promise<DeletionResult> {
+    const { rows } = await this.pool.query(
+      'SELECT public.academy_controlled_training_delete($1,$2,$3,$4,$5) AS result',
+      [id, request.preview, request.revision, request.reason, this.scopedBusiness ? null : actorId]
     );
-    return (res.rowCount ?? 0) > 0;
+    return rows[0].result;
   }
 
   private rosterProjection(alias: 't' | 'fact', subject?: number) {

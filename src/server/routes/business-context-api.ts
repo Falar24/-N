@@ -56,7 +56,9 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
       const reauth = reauthToken ? await auth.verifyAccessToken(reauthToken) : null;
       const reauthProof = reauth?.authUserId === verified.authUserId ? reauth.workSession : undefined;
 
-      const write = operation !== undefined;
+      // Preview requires write authority but must never log a completed deletion.
+      const requiresWriteScope = operation !== undefined;
+      const write = requiresWriteScope && operation !== 'training_deletion_preview';
       const response = await withPgTransaction(pool, async (client) => {
         const db = sequentialBusinessClient(client);
         await db.query('SET LOCAL row_security = on');
@@ -76,6 +78,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
                ('public','school_invitation_roles'),('public','school_invitation_coach_assignments'),('public','school_invitation_parent_links'),
                ('academy_business_private','invitation_resolution_limits'),('academy_business_private','invitation_resolution_audit'),
                ('academy_business_private','request_scope'),('academy_business_private','administration_events'),
+               ('academy_business_private','training_deletion_audit'),
                ('academy_business_private','administrator_invariants'),('academy_business_private','membership_step_up_receipts')
              )
              SELECT session_user AS login, current_user AS effective, r.rolsuper, r.rolbypassrls,
@@ -129,7 +132,7 @@ export function createBusinessContextRouter(pool: PgConnectionLike, auth: Supaba
         const proof = verified.workSession!;
         const { rows: [scope] } = await db.query<SchoolScope>(
           'SELECT * FROM public.bind_academy_business_scope($1, $2, $3, $4, $5, $6, $7)',
-          [verified.authUserId, proof.id, sessionId, version, proof.passwordAuthenticatedAt, proof.expiresAt, write],
+          [verified.authUserId, proof.id, sessionId, version, proof.passwordAuthenticatedAt, proof.expiresAt, requiresWriteScope],
         );
         const requested = req.query.schoolId;
         if (!scope || (!scope.school_id && !allowGlobal) || (requested !== undefined && requested !== scope.school_id)) {

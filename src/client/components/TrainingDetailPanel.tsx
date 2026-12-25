@@ -1,3 +1,4 @@
+import { TrainingDeleteDialog } from './TrainingDeleteDialog.tsx';
 import { TrainingRosterPanel } from './TrainingRosterPanel.tsx';
 import type { TrainingAttendanceCoverage } from '../../shared/dashboard.ts';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
@@ -8,7 +9,6 @@ import type { TrainingRatingSuggestion } from '../../shared/periodic-evaluation.
 import { eventButton, eventInput } from './MatchEventForms.tsx';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -85,7 +85,6 @@ export function TrainingDetailPanel({
   const [drafts, setDrafts] = useState<Record<string, DraftAttendanceEntry>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -332,24 +331,6 @@ export function TrainingDetailPanel({
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!training) return;
-    setDeleting(true);
-    setError(null);
-    try {
-      await apiRequest(`/api/trainings/${training.id}`, {
-        method: 'DELETE',
-        token,
-        onUnauthorized: clearSession,
-      });
-      setDeleteConfirmOpen(false);
-      onDeleted?.(training.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.errorGeneric);
-    } finally {
-      setDeleting(false);
-    }
-  };
 
   const statusButtonClass = (active: boolean, status: AttendanceStatus) => {
     if (!active) {
@@ -819,7 +800,6 @@ export function TrainingDetailPanel({
         </>
       )}
 
-      {/* In-app Delete Confirmation Modal (no window.confirm) */}
       {canRecord && quickSelection.some((id) => roster.some((item) => item.player_id === id && canGrade(item))) &&
         <div className="flex flex-wrap gap-2">
           <button type="button" className={eventButton} disabled={saving} onClick={() => handleSave(false, quickSelection)}>
@@ -827,47 +807,8 @@ export function TrainingDetailPanel({
           </button>
           <button type="button" className={eventButton} onClick={() => setQuickSelection([])}>{t.common.cancel}</button>
         </div>}
-      {deleteConfirmOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-red-600" />
-              </div>
-              <div className="min-w-0">
-                <h4 className="text-base font-bold text-slate-900">
-                  {t.trainings.confirmDeleteTitle}
-                </h4>
-                <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                  {t.trainings.confirmDeleteMessage}
-                </p>
-                <p className="text-xs font-semibold text-slate-900 mt-2">
-                  {training.title} · {dateLabel}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteConfirmOpen(false)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDelete}
-                className="min-h-[44px] px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
-              >
-                {deleting ? t.trainings.deleting : t.trainings.confirmDeleteButton}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {deleteConfirmOpen && <TrainingDeleteDialog id={training.id} close={() => setDeleteConfirmOpen(false)}
+        deleted={() => onDeleted?.(training.id)} />}
     </div>
   );
 }
