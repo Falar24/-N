@@ -28,7 +28,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
            ($3,$4,'Other','Admin','other@example.invalid','SCHOOL_ADMIN')`,
      [randomUUID(), platformSchool, randomUUID(), otherSchool]);
   const migrations = new URL('../supabase/migrations/', import.meta.url);
-  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-9]|3[0-4])_/.test(file))) {
+  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-9]|3[0-5])_/.test(file))) {
     await pool.query('BEGIN;\n' + await readFile(new URL(name, migrations), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');
@@ -40,7 +40,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
      VALUES($1,$2,$3,0,1,$4,'SCHOOL_ADMIN',now()+interval '1 hour')`, [sessionId, admin, authSession, school]);
 
   const proof = (authUserId: string, email: string, id = randomUUID(), emailConfirmed = true): VerifiedSupabaseToken => ({
-    authUserId, email, emailConfirmed, tokenJti: id, workSession: {
+    authUserId, email, emailConfirmed, invited: true, tokenJti: id, workSession: {
       id, passwordAuthenticatedAt: Math.floor(Date.now()/1000), expiresAt: Math.floor(Date.now()/1000)+600,
     },
   });
@@ -102,7 +102,17 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
     coaching_assignments:[{category_id:category,role:'HEAD_COACH'}],parent_links:[{player_id:child,relationship:'guardian'}]});
   assert.equal(newInvite.status,201);
   assert.equal((await request('/invitations/accept','unconfirmed',{token:newInvite.body.token})).status,401);
-  assert.equal((await request('/invitations/accept','new',{token:newInvite.body.token,first_name:'New',last_name:'Parent'})).status,200);
+  const selection = { invitation_id:newInvite.body.invitation.id, first_name:'New', last_name:'Parent' };
+  authTokens.set('callback', { ...authTokens.get('new')!, workSession:undefined });
+  assert.equal((await request('/invitations/lookup','unconfirmed',{})).status,401);
+  assert.deepEqual((await request('/invitations/lookup','callback',{})).body.invitations,
+    [{id:selection.invitation_id,school:'School A'}]);
+  assert.equal((await request('/invitations/accept','callback',selection)).status,401);
+  assert.equal((await request('/invitations/accept','existing',selection)).status,404);
+  assert.equal((await request('/invitations/accept','new',{...selection, token:newInvite.body.token})).status,400);
+  assert.equal((await request('/invitations/accept','new',selection)).status,200);
+  assert.equal((await request('/invitations/accept','new',selection)).status,404);
+  assert.deepEqual((await request('/invitations/lookup','new',{})).body.invitations,[]);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM public.users WHERE auth_user_id=$1',[freshAuth])).rows[0].n,1);
   const { rows: [activation] } = await pool.query(`
     SELECT (SELECT count(*)::int FROM public.school_coach_assignments WHERE user_id=u.id AND category_id=$2) AS assignments,
@@ -121,11 +131,6 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
   assert.deepEqual(new Set(listing.body.invitations.map((i: { status: string }) => i.status)),
     new Set(['replaced','accepted','declined','revoked','expired']));
   assert.equal(sent.length,6);
-  const limited = await Promise.all(Array.from({ length: 19 }, () =>
-    request('/invitations/accept','new',{token:'Z'.repeat(43)})));
-  assert.ok(limited.some((response) => response.status===429));
-  assert.ok(limited.every((response) => [404,429].includes(response.status)));
-
   const pending = await request('/invitations','admin',{email:'parent@example.invalid',roles:['HEAD_COACH']});
   assert.equal(pending.status,201);
   const deactivation = await pool.connect();
@@ -149,6 +154,11 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
     await deactivation.query('ROLLBACK');
     deactivation.release();
   }
+
+  const limited = await Promise.all(Array.from({ length: 19 }, () =>
+    request('/invitations/accept','new',{token:'Z'.repeat(43)})));
+  assert.ok(limited.some((response) => response.status===429));
+  assert.ok(limited.every((response) => [404,429].includes(response.status)));
 
   await assert.rejects(runtime.query('SELECT secret_hash FROM public.school_invitations'),{ code:'42501' });
 });
