@@ -1,3 +1,4 @@
+import { defaultReportLayout } from '../../shared/reports.ts';
 import type { GeneratedReport, ReportLayout } from '../../shared/reports.ts';
 
 export function reportOutputName(report: GeneratedReport, section?: string) {
@@ -43,3 +44,19 @@ export function reportColumnGroups(sectionId: string, count: number, withRowNumb
   return Array.from({ length: Math.ceil(measures.length / size) }, (_, index) =>
     [...identity, ...measures.slice(index * size, (index + 1) * size)].sort((a, b) => a - b));
 }
+
+export const analyticsPrintStyle = `${reportPageStyle(defaultReportLayout, 'analytics')} @media print {
+      [data-analytics] { page: analytics; color: #0b1d39; }
+      [data-analytics] :is(header, h2, h3, thead) { break-after: avoid; }
+      [data-analytics] :is(th, td) button { min-height: 0; }
+      [data-analytics] section { padding-block: 0.6em; }
+      [data-analytics] :is(section > h3 + *, [data-analytics-matrix-lead] + *, tbody > tr:first-child) { break-before: avoid; }
+      [data-analytics] [data-analytics-matrix-lead] { break-inside: avoid; break-after: avoid; }
+      [data-analytics] [data-analytics-development] td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      [data-analytics] svg { max-width: 100%; }
+      [data-analytics] thead { display: table-header-group; break-inside: avoid; }
+      [data-analytics] tr, [data-analytics] figure { break-inside: avoid; }
+      [data-analytics] table { width: 100%; }
+      [data-analytics] th { white-space: normal; overflow-wrap: normal; word-break: normal; }
+      [data-analytics] td { white-space: normal; overflow-wrap: anywhere; }
+    }`;

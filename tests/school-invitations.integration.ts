@@ -28,7 +28,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
            ($3,$4,'Other','Admin','other@example.invalid','SCHOOL_ADMIN')`,
      [randomUUID(), platformSchool, randomUUID(), otherSchool]);
   const migrations = new URL('../supabase/migrations/', import.meta.url);
-  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-8])_/.test(file))) {
+  for (const name of (await readdir(migrations)).sort().filter((file) => /^00(1[2-9]|2[0-9]|3[0-4])_/.test(file))) {
     await pool.query('BEGIN;\n' + await readFile(new URL(name, migrations), 'utf8') + '\nCOMMIT;');
   }
   await pool.query('ALTER ROLE academy_business_runtime LOGIN');

@@ -152,6 +152,7 @@ test('runMigrations applies SQL files in order and skips already applied ones', 
     '0031_historical_training_metadata.sql',
     '0032_controlled_training_deletion.sql',
     '0033_dashboard_record_availability.sql',
+    '0034_restrict_legacy_table_privileges.sql',
   ]);
 
   const secondRun = await runMigrations(pool);

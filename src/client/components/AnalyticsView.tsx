@@ -1,6 +1,5 @@
 import { ReportHeading } from './ReportDocumentView.tsx';
-import { reportPageStyle } from '../lib/report-output.ts';
-import { defaultReportLayout } from '../../shared/reports.ts';
+import { analyticsPrintStyle } from '../lib/report-output.ts';
 import { formatMeasure, formatProgress, progressMethod } from '../../shared/analytics-format.ts';
 import { DashboardContextNotice } from './DashboardContextNotice.tsx';
 import type { NavigationContext } from '../lib/dashboard-navigation.ts';
@@ -451,21 +450,7 @@ export function AnalyticsView({ context }: { context?: NavigationContext } = {})
   }
 
   return <div className="min-w-0 space-y-4 pb-8" data-analytics>
-    <style>{`${reportPageStyle(defaultReportLayout, 'analytics')} @media print {
-      [data-analytics] { page: analytics; color: #0b1d39; }
-      [data-analytics] :is(header, h2, h3, thead) { break-after: avoid; }
-      [data-analytics] :is(th, td) button { min-height: 0; }
-      [data-analytics] section { padding-block: 0.6em; }
-      [data-analytics] :is(section > h3 + *, [data-analytics-matrix-lead] + *, tbody > tr:first-child) { break-before: avoid; }
-      [data-analytics] [data-analytics-matrix-lead] { break-inside: avoid; break-after: avoid; }
-      [data-analytics] [data-analytics-development] td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-      [data-analytics] svg { max-width: 100%; }
-      [data-analytics] thead { display: table-header-group; break-inside: avoid; }
-      [data-analytics] tr, [data-analytics] figure { break-inside: avoid; }
-      [data-analytics] table { width: 100%; }
-      [data-analytics] th { white-space: normal; overflow-wrap: normal; word-break: normal; }
-      [data-analytics] td { white-space: normal; overflow-wrap: anywhere; }
-    }`}</style>
+    <style>{analyticsPrintStyle}</style>
     <h2 className="print:hidden flex items-center gap-2 text-xl font-bold text-slate-900 sm:text-2xl"><BarChart3 className="text-green-700" size={23} />{l('Analitika', 'Analytics')}</h2>
     {filters}
     {unavailable && <DashboardContextNotice onClear={() => {
