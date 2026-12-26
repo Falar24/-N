@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Building2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError, apiRequest } from '../lib/api.ts';
-import { supabaseClient } from '../lib/supabase.ts';
+import { invitationCallback, supabaseClient } from '../lib/supabase.ts';
 import { invitationFromUrl, workHeaders, type WorkSelection } from '../lib/work-session.ts';
 
 const field = 'w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900';
@@ -53,7 +53,9 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
   const { work, t, user, token, initializing, language, setLanguage, login, logout } = useAuth();
   const hr = language === 'hr';
   const l = (croatian: string, english: string) => hr ? croatian : english;
-  const [invitationOpen, setInvitationOpen] = useState(false);
+  const [invitationOpen, setInvitationOpen] = useState(invitationCallback);
+  const [choices, setChoices] = useState<{ id: string; school: string }[]>([]);
+  const [selected, setSelected] = useState('');
   const [invitation, setInvitation] = useState('');
   const [invitedEmail, setInvitedEmail] = useState('');
   const [activate, setActivate] = useState(false);
@@ -74,11 +76,22 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
     if (!invitationOpen || !supabaseClient) return;
     let active = true;
     const client = supabaseClient;
-    void client.auth.getUser().then(({ data }) => {
-      if (active && data.user?.invited_at && data.user.email_confirmed_at && data.user.email) {
-        setInvitedEmail(data.user.email);
-      }
-    }).catch(() => undefined);
+    async function discover() {
+      const { data: { session } } = await client.auth.getSession();
+      if (!session || !active) return;
+      const { data: { user } } = await client.auth.getUser(session.access_token);
+      if (!active || !user?.invited_at || !user.email_confirmed_at || !user.email) return;
+      setInvitedEmail(user.email);
+      setActivate(invitationCallback);
+      const { invitations } = await apiRequest<{ invitations: typeof choices }>('/api/invitations/lookup', {
+        method: 'POST', headers: workHeaders(session.access_token), body: {},
+      });
+      if (!active) return;
+      setChoices(invitations);
+      setSelected(invitations.length === 1 ? invitations[0].id : '');
+      if (!invitations.length) setFeedback('INVITATION_UNAVAILABLE');
+    }
+    void discover().catch(() => { if (active) setFeedback('REQUEST_FAILED'); });
     return () => { active = false; };
   }, [invitationOpen]);
 
@@ -118,7 +131,7 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
   async function resolveInvitation(form: FormData, intent?: string) {
     const decision = intent === 'decline' ? 'decline' : 'accept';
     const secret = invitation.trim();
-    if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new ApiError(400, 'INVITATION_UNAVAILABLE');
+    if (secret ? !/^[A-Za-z0-9_-]{43}$/.test(secret) : !selected) throw new ApiError(400, 'INVITATION_UNAVAILABLE');
     if (!supabaseClient) throw new ApiError(503, 'AUTH_UNAVAILABLE');
     const email = (activate ? invitedEmail : read(form, 'email')).trim().toLowerCase();
     const password = read(form, 'password');
@@ -138,11 +151,14 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
     try {
       await apiRequest('/api/invitations/' + decision, {
         method: 'POST', headers: workHeaders(data.session.access_token),
-        body: { token: secret, first_name: read(form, 'firstName'), last_name: read(form, 'lastName') },
+        body: { ...(secret ? { token: secret } : { invitation_id: selected }), first_name: read(form, 'firstName'), last_name: read(form, 'lastName') },
       });
     } finally {
       await supabaseClient.auth.signOut({ scope: 'local' }).catch(() => undefined);
     }
+    setChoices([]);
+    setSelected('');
+    setInvitedEmail('');
     setInvitation('');
     setInvitationOpen(false);
     if (decision === 'accept') {
@@ -183,7 +199,15 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
         ) : invitationOpen ? (
           <form className="grid gap-3" onSubmit={submit(resolveInvitation)}>
             <h1 className="text-xl font-semibold">{l('Pozivnica za školu', 'School invitation')}</h1>
-            <label>{l('Kod pozivnice', 'Invitation code')}<input className={field} value={invitation} onChange={(e) => setInvitation(e.target.value)} autoComplete="off" spellCheck={false} required /></label>
+            {choices.length > 0 && !invitation.trim() && (
+              <label>{l('Škola', 'School')}
+                <select className={field} value={selected} required onChange={(e) => setSelected(e.target.value)}>
+                  <option value="" disabled>{l('Odaberite školu', 'Choose a school')}</option>
+                  {choices.map(({ id, school }) => <option key={id} value={id}>{school}</option>)}
+                </select>
+              </label>
+            )}
+            <label>{choices.length ? l('Ili ručno unesite kod pozivnice', 'Or enter the invitation code manually') : l('Kod pozivnice', 'Invitation code')}<input className={field} value={invitation} onChange={(e) => setInvitation(e.target.value)} autoComplete="off" spellCheck={false} required={!selected} /></label>
             {invitedEmail && <label className="flex items-center gap-2"><input type="checkbox" checked={activate} onChange={(e) => setActivate(e.target.checked)} />{l('Postavi lozinku za novi račun', 'Set a password for the new account')}</label>}
             {activate ? <p>{invitedEmail}</p> : <label>E-mail<input className={field} name="email" type="email" defaultValue={snapshot?.user.email ?? invitedEmail} autoComplete="username" required /></label>}
             <label>{l('Lozinka', 'Password')}<input className={field} name="password" type="password" autoComplete={activate ? 'new-password' : 'current-password'} minLength={activate ? 12 : undefined} required /></label>
@@ -194,7 +218,7 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
               <button disabled={busy} className={primary} value="accept">{l('Prihvati pozivnicu', 'Accept invitation')}</button>
               <button disabled={busy} className={secondary} value="decline">{l('Odbij pozivnicu', 'Decline invitation')}</button>
             </div>
-            <button className={secondary} disabled={busy} type="button" onClick={() => { setInvitationOpen(false); setActivate(false); setFeedback(null); }}>{l('Natrag', 'Back')}</button>
+            <button className={secondary} disabled={busy} type="button" onClick={() => { setInvitationOpen(false); setChoices([]); setSelected(''); setInvitedEmail(''); setActivate(false); setFeedback(null); }}>{l('Natrag', 'Back')}</button>
           </form>
         ) : snapshot ? (
           <div className="grid gap-3">

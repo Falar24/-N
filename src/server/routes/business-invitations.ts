@@ -80,22 +80,35 @@ export function registerInvitationRoutes(router: Router, endpoint: Endpoint, poo
     windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
     message: { error: 'INVITATION_RATE_LIMIT' },
   })];
-  for (const decision of ['accept', 'decline'] as const) {
+  for (const decision of ['accept', 'decline', 'lookup'] as const) {
     router.post('/invitations/' + decision, ...limiter, async (req, res) => {
       try {
         if (req.get('X-Work-Session-Protocol') !== '1') return res.status(426).json({ error: 'WORK_SESSION_PROTOCOL_REQUIRED' });
         const bearer = req.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
         const user = bearer ? await auth.verifyAccessToken(bearer) : null;
+        if (decision === 'lookup') {
+          if (!user?.invited || !user.emailConfirmed || !user.email) return res.status(401).json({ error: 'INVITATION_UNAVAILABLE' });
+          const invitations = await withPgTransaction(pool, async (db) =>
+            (await db.query('SELECT * FROM public.academy_pending_invitations($1)', [user.email])).rows);
+          return res.set('Cache-Control', 'no-store').json({ invitations });
+        }
         if (!user?.email || !user.emailConfirmed || !user.workSession) return res.status(401).json({ error: 'CONFIRMED_PASSWORD_LOGIN_REQUIRED' });
-        const { token, first_name, last_name } = req.body ?? {};
-        if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+        const { token, invitation_id, first_name, last_name } = req.body ?? {};
+        const byIdentity = invitation_id !== undefined;
+        const valid = byIdentity
+          ? user.invited && token === undefined && typeof invitation_id === 'string' &&
+            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(invitation_id)
+          : typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
+        if (!valid ||
             [first_name, last_name].some((value) => value !== undefined && (typeof value !== 'string' || value.length > 100))) {
           return res.status(400).json({ error: 'INVALID_INVITATION' });
         }
         const status = await withPgTransaction(pool, async (db) => {
           const { rows: [row] } = await db.query(
-            'SELECT public.academy_resolve_invitation($1,$2,$3,$4,$5,$6,$7,$8,$9) AS outcome',
-            [user.authUserId, user.email, hash(token), decision, first_name ?? null, last_name ?? null,
+            byIdentity
+              ? 'SELECT public.academy_resolve_identity_invitation($1,$2,$3,$4,$5,$6,$7,$8,$9) AS outcome'
+              : 'SELECT public.academy_resolve_invitation($1,$2,$3,$4,$5,$6,$7,$8,$9) AS outcome',
+            [user.authUserId, user.email, byIdentity ? invitation_id : hash(token), decision, first_name ?? null, last_name ?? null,
               user.workSession!.id, user.workSession!.passwordAuthenticatedAt, user.workSession!.expiresAt],
           );
           return row.outcome;

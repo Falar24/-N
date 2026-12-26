@@ -106,7 +106,7 @@ export function SchoolAdministration() {
         </form>
         {generated?.token && <div className="space-y-2 rounded-lg bg-slate-100 p-3 dark:bg-slate-800">
           <p role="status">{generated.authDelivery === 'sent'
-            ? l('Zatražena je Auth poruka. Zasebno podijelite kod škole.', 'An Auth email was requested. Share the school code separately.')
+            ? l('Zatraženo je slanje pozivnice e-poštom. Kod služi za ručni unos.', 'An invitation email was requested. The code is for manual entry.')
             : l('Auth dostava nije potvrđena. Podijelite kod izravno s pozvanim korisnikom.', 'Auth delivery was not confirmed. Share the code with the invitee directly.')}</p>
           <label>{l('Kod pozivnice', 'Invitation code')}<input className={input} readOnly value={generated.token} onFocus={(event) => event.currentTarget.select()} /></label>
           <button type="button" className={button} onClick={() => setGenerated(undefined)}>{l('Sakrij kod', 'Hide code')}</button>

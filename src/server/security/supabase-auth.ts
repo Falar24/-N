@@ -7,6 +7,7 @@ export interface VerifiedSupabaseToken {
   email: string | null;
   tokenJti: string;
   emailConfirmed?: boolean;
+  invited?: boolean;
   workSession?: { id: string; passwordAuthenticatedAt: number; expiresAt: number };
 }
 
@@ -167,6 +168,7 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
         email: data.user.email ? data.user.email.trim().toLowerCase() : null,
         tokenJti: extractJwtRevocationId(token),
         emailConfirmed: Boolean(data.user.email_confirmed_at),
+        invited: Boolean(data.user.invited_at),
         workSession: verifiedWorkSession(token, data.user.id),
       };
     } catch {

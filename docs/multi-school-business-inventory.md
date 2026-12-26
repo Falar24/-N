@@ -4,7 +4,7 @@ Putanje su relativne prema prefiksu `/api`. Novi model zahtijeva zaseban runtime
 
 Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim registracijama routera. Dvije disciplinske rute imaju zasebne obrađivače za trening i natjecanja te se svaka računa jednom. Četiri blokirane rute nemaju registraciju u novom routeru.
 
-## Potpuno prilagođene poslovne rute (98)
+## Potpuno prilagođene poslovne rute (99)
 
 - `GET /schools/current`
 - `GET /schools/:id`
@@ -100,6 +100,7 @@ Podfaza 0B.4.8 uspoređuje svih 79 dokumentiranih metoda i putanja sa stvarnim r
 - `POST /invitations`
 - `POST /invitations/:id/resend`
 - `POST /invitations/:id/revoke`
+- `POST /invitations/lookup`
 - `POST /invitations/accept`
 - `POST /invitations/decline`
 
@@ -109,7 +110,7 @@ Administrator izdaje poziv za aktivnu školu s poljima `email`, `roles`, opciona
 
 Primatelj se prijavljuje postojećim Supabase računom. Novi primatelj kroz Supabase poziv potvrđuje adresu, postavlja vlastitu lozinku kroz Supabase Auth i prijavljuje se lozinkom. Zatim poziva `accept` ili `decline` s potvrđenim Bearer tokenom, zaglavljem `X-Work-Session-Protocol: 1` i poljem `token`. Pri prvom prihvaćanju šalje i `first_name` te `last_name`. Valjano prihvaćanje atomski aktivira školsko članstvo i predložene ovlasti.
 
-Opcionalna Supabase Auth dostava za aktivaciju računa zahtijeva odobrenu HTTPS putanju `SUPABASE_INVITATION_REDIRECT_URL` i postojeću serversku Auth konfiguraciju. Pozivni kod se dostavlja odvojeno sigurnim ručnim kanalom, uključujući postojeće račune. Stvarna dostava, povratna Auth putanja i postavljanje lozinke preduvjeti su produkcijske aktivacije.
+Opcionalna Supabase Auth dostava za aktivaciju računa zahtijeva odobrenu HTTPS putanju `SUPABASE_INVITATION_REDIRECT_URL` i postojeću serversku Auth konfiguraciju. Za ručni unos kod se dostavlja zasebnim sigurnim kanalom. Stvarna dostava, povratna Auth putanja i postavljanje lozinke preduvjeti su produkcijske aktivacije.
 
 ### Ugovor upravljanja članstvima 0B.5.1
 
@@ -269,7 +270,7 @@ Naslijeđeni `AcademyRepository` zadržava ove metode u starom načinu rada. Nov
 
 Za lokalni rad zajedno uključiti `ENABLE_LOCAL_WORK_SESSIONS` i `VITE_ENABLE_LOCAL_WORK_SESSIONS` te koristiti lokalne PostgreSQL i Supabase usluge. Preglednik obnavlja radnu sesiju nakon serverske provjere kratkotrajne HttpOnly i SameSite=Strict sesijske oznake. HTTPS koristi Secure oznaku, a HTTP je dopušten samo na lokalnoj adresi. Lozinke i osvježavajući tokeni ne pohranjuju se. Nakon isteka potrebna je nova prijava. Postojeći način prijave koristi se dok je nova zastavica sučelja isključena.
 
-Korisnik može unijeti kod pozivnice ili otvoriti adresu s parametrom `invitation`. Kod se uklanja iz adresne trake i čuva u memoriji obrasca. Novi korisnik najprije otvara Supabase pozivnicu za potvrdu e-maila, zatim u otvorenom obrascu postavlja lozinku i potvrđuje zaseban kod škole. Izravno kreirani račun potvrđuje e-mail i prijavljuje se početnom lozinkom prije obvezne promjene. Dostavu e-pošte, povratne adrese, potvrdu identiteta i oporavak sa stvarnim Supabase Authom treba potvrditi prije produkcijske aktivacije.
+Korisnik može unijeti kod pozivnice ili otvoriti adresu s parametrom `invitation`. Kod se uklanja iz adresne trake i čuva u memoriji obrasca. Novi korisnik najprije otvara Supabase pozivnicu za potvrdu e-maila, zatim u otvorenom obrascu postavlja lozinku i potvrđuje odabranu pozivnicu. Nakon migracije 0035 poslužitelj prema potvrđenoj adresi pozvanog računa vraća samo ID pozivnice i naziv škole. Za više pozivnica odabir je obvezan. Za prihvat i odbijanje uvijek se zahtijeva nova prijava lozinkom. Izravno kreirani račun potvrđuje e-mail i prijavljuje se početnom lozinkom prije obvezne promjene. Dostavu e-pošte, povratne adrese, potvrdu identiteta i oporavak sa stvarnim Supabase Authom treba potvrditi prije produkcijske aktivacije.
 
 Podfaza 0B.6.2 sinkronizira kartice istog preglednika signalima bez vjerodajnica. Svaki je uređaj zasebna radna sesija. Pri promjeni konteksta sučelje uklanja prethodne module, filtre i izvješća te prekida stare zahtjeve. Migracija `0027_work_scope_revision.sql` omogućuje provjeru promjene trenerskih zaduženja i roditeljskih poveznica pri sljedećem poslovnom zahtjevu.
 

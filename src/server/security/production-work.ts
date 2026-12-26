@@ -49,7 +49,7 @@ export function productionWorkIngress(origin: string, secret: string, system: Qu
     }
     const group = req.path === '/auth/login' ? 'login'
       : req.path === '/auth/change-initial-password' ? 'password'
-      : /^\/invitations\/(accept|decline)$/.test(req.path) ? 'invitation'
+      : /^\/invitations\/(accept|decline|lookup)$/.test(req.path) ? 'invitation'
       : /^\/(auth|me)(\/|$)/.test(req.path) ? 'session' : null;
     if (!group || req.method === 'OPTIONS') return next();
     const key = createHmac('sha256', secret).update(ip).digest('hex');

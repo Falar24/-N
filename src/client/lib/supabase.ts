@@ -13,6 +13,10 @@ export const isDemoLoginEnabled =
   import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true' ||
   (!isSupabaseAuthEnabled && import.meta.env.VITE_ENABLE_DEMO_LOGIN !== 'false');
 
+// The SDK removes the fragment during initialization. This is only a UI hint.
+export const invitationCallback = typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.hash.slice(1)).get('type') === 'invite';
+
 export const supabaseClient: SupabaseClient | null = isSupabaseAuthEnabled
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
