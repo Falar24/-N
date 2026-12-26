@@ -53,6 +53,8 @@ test('worker only handles root navigation and generates an offline notice withou
   assert.equal(response, undefined);
   request('/');
   assert.equal((await response!)?.status, 503);
+  assert.equal((await response!)?.headers.get('X-Frame-Options'), 'DENY');
+  assert.match((await response!)?.headers.get('Content-Security-Policy') ?? '', /frame-ancestors 'none'/);
   assert.match(await (await response!)!.text(), /Nema internetske veze/);
 });
 

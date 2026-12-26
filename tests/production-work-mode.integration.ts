@@ -17,7 +17,7 @@ test('production role works with session locks and a shared rate budget without 
     ($4,$5,$3,'Local','Global','global@example.invalid','SUPERADMIN')`,
   [admin, subject, school, randomUUID(), randomUUID()]);
   const folder = new URL('../supabase/migrations/', import.meta.url);
-  for (const filename of (await readdir(folder)).sort().filter((name) => /^00(1[2-9]|2[0-9])_/.test(name))) {
+  for (const filename of (await readdir(folder)).sort().filter((name) => /^00(1[2-9]|2[0-9]|3[0-4])_/.test(name))) {
     await owner.query('BEGIN;\n' + await readFile(new URL(filename, folder), 'utf8') + '\nCOMMIT;');
   }
   await owner.query('ALTER ROLE academy_work_system LOGIN');
