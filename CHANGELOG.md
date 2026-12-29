@@ -2,6 +2,12 @@
 
 Sažetak prema dosadašnjem radu, ne potpuni Git log. SHA/tagove provjeriti na GitHubu prije povratka na staru verziju.
 
+## v12.5 — Pozivnice i obnova pristupa
+
+- Za novi račun šalje se pozivnica, a za postojeći poveznica za prijavu ili potvrdu adrese. Administrator vidi zaseban ishod zahtjeva za e-poštu. Ponovno izdavanje poništava prethodni kod.
+- U opciji „Nastavi aktivaciju” prijava lozinkom pronalazi aktivne pozivnice potvrđene adrese. Korisnik odabire školu i izričito prihvaća ili odbija pozivnicu. Za nepostavljenu ili zaboravljenu lozinku može zatražiti poveznicu za obnovu.
+- Nema nove migracije. Potrebna je postojeća migracija 0035. U Supabase Auth provjeriti dopuštene povratne URL-ove za pozivnicu i korijen aplikacije te predloške Invite, Magic Link, Confirm signup i Reset Password s poveznicom `{{ .ConfirmationURL }}`.
+
 ## v12 — Povijesni treninzi i instalacija aplikacije
 
 - Održani treninzi mogu imati nepoznatu vrstu i satnicu. U broj održanih treninga ulaze svi, a u zbroj i prosjek trajanja samo oni s poznatim trajanjem. Nedostajući podaci mogu se naknadno dopuniti.

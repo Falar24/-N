@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Building2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { ApiError, apiRequest } from '../lib/api.ts';
-import { invitationCallback, supabaseClient } from '../lib/supabase.ts';
+import { invalidCallback, passwordCallback, invitationCallback, supabaseClient } from '../lib/supabase.ts';
 import { invitationFromUrl, workHeaders, type WorkSelection } from '../lib/work-session.ts';
 
 const field = 'w-full min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-900';
@@ -19,8 +19,10 @@ const roleLabels = {
 
 function message(code: string | null, hr: boolean) {
   const labels: Record<string, [string, string]> = {
+    LINK_INVALID: ['Poveznica je istekla ili je već korištena. Prijavite se za pregled pozivnica ili zatražite novu poveznicu.', 'Link expired or already used. Sign in to find invitations or request a new link.'],
+    RECOVERY_REQUEST: ['Ako je račun dostupan, provjerite e-poštu i neželjenu poštu. Ako poruka ne stigne, pokušajte ponovno kasnije.', 'If the account is available, check your inbox and spam folder. Retry later if no email arrives.'],
     INVALID_CREDENTIALS: ['Provjerite e-mail, potvrdu adrese i lozinku.', 'Check your email address, confirmation and password.'],
-    IDENTITY_NOT_LINKED: ['Za povezivanje računa otvorite pozivnicu.', 'Open your invitation to link this account.'],
+    IDENTITY_NOT_LINKED: ['Odaberite „Nastavi aktivaciju” i pronađite pozivnice prijavom.', 'Open your invitation to link this account.'],
     PASSWORD_CHANGED: ['Lozinka je promijenjena. Prijavite se novom lozinkom.', 'Password changed. Sign in with your new password.'],
     SESSION_RESTORE_FAILED: ['Obnova sesije nije uspjela. Osvježite stranicu ili se ponovno prijavite.', 'Could not restore the session. Reload the page or sign in again.'],
     WORK_RATE_LIMIT: ['Previše pokušaja. Pričekajte i pokušajte ponovno.', 'Too many attempts. Wait and try again.'],
@@ -28,7 +30,7 @@ function message(code: string | null, hr: boolean) {
     SESSION_EXPIRED: ['Sesija je istekla. Prijavite se ponovno.', 'Your session expired. Sign in again.'],
     CONTEXT_NOT_AVAILABLE: ['Radni kontekst više nije dostupan. Provjerite dostupne uloge.', 'This workspace is no longer available. Check your available roles.'],
     STALE_CONTEXT: ['Radni kontekst se promijenio. Odaberite ga ponovno.', 'Your workspace changed. Select it again.'],
-    INVITATION_UNAVAILABLE: ['Pozivnica je nevažeća, istekla ili više nije dostupna za ovaj račun.', 'The invitation is invalid, expired or no longer available for this account.'],
+    INVITATION_UNAVAILABLE: ['Nema dostupne pozivnice za ovaj račun ili kod. Provjerite adresu i kod. Ako je pozivnica istekla, zatražite novu od škole.', 'The invitation is invalid, expired or no longer available for this account.'],
     INVITATION_RATE_LIMIT: ['Previše pokušaja. Pokušajte kasnije.', 'Too many attempts. Try again later.'],
     INVITATION_DECLINED: ['Pozivnica je odbijena.', 'Invitation declined.'],
     INVITATION_ACCEPTED: ['Pozivnica je prihvaćena. Prijavite se za nastavak.', 'Invitation accepted. Sign in to continue.'],
@@ -59,7 +61,8 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
   const [invitation, setInvitation] = useState('');
   const [invitedEmail, setInvitedEmail] = useState('');
   const [activate, setActivate] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [recover, setRecover] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(invalidCallback ? 'LINK_INVALID' : null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
 
@@ -78,18 +81,26 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
     const client = supabaseClient;
     async function discover() {
       const { data: { session } } = await client.auth.getSession();
-      if (!session || !active) return;
+      if (!active) return;
+      if (!session) {
+        if (invitationCallback) setFeedback('LINK_INVALID');
+        return;
+      }
       const { data: { user } } = await client.auth.getUser(session.access_token);
-      if (!active || !user?.invited_at || !user.email_confirmed_at || !user.email) return;
+      if (!active) return;
+      if (!user?.email_confirmed_at || !user.email) {
+        setFeedback('LINK_INVALID');
+        return;
+      }
       setInvitedEmail(user.email);
-      setActivate(invitationCallback);
+      setActivate(passwordCallback);
       const { invitations } = await apiRequest<{ invitations: typeof choices }>('/api/invitations/lookup', {
         method: 'POST', headers: workHeaders(session.access_token), body: {},
       });
       if (!active) return;
       setChoices(invitations);
       setSelected(invitations.length === 1 ? invitations[0].id : '');
-      if (!invitations.length) setFeedback('INVITATION_UNAVAILABLE');
+      if (!invitations.length && !passwordCallback) setFeedback('INVITATION_UNAVAILABLE');
     }
     void discover().catch(() => { if (active) setFeedback('REQUEST_FAILED'); });
     return () => { active = false; };
@@ -128,27 +139,52 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
     if (work) void run(() => work.select(selection));
   }
 
+  async function requestRecovery(form: FormData) {
+    if (!supabaseClient) throw new ApiError(503, 'AUTH_UNAVAILABLE');
+    const { error } = await supabaseClient.auth.resetPasswordForEmail(read(form, 'email').trim(), {
+      redirectTo: window.location.origin + '/',
+    });
+    if (error && !error.status) throw new ApiError(503, 'REQUEST_FAILED');
+    setFeedback('RECOVERY_REQUEST');
+  }
+
+  async function setPassword(form: FormData) {
+    if (!supabaseClient || !passwordCallback) throw new ApiError(401, 'LINK_INVALID');
+    const password = read(form, 'password');
+    if (password !== read(form, 'confirmation')) throw new ApiError(400, 'PASSWORD_MISMATCH');
+    if (password.length < 12 || new TextEncoder().encode(password).length > 72) throw new ApiError(400, 'INVALID_PASSWORD');
+    const { data } = await supabaseClient.auth.getUser();
+    if (!data.user?.email_confirmed_at || data.user.email !== invitedEmail) throw new ApiError(401, 'LINK_INVALID');
+    const result = await supabaseClient.auth.updateUser({ password });
+    if (result.error) throw new ApiError(400, 'ACTIVATION_FAILED');
+    await supabaseClient.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    setActivate(false);
+    setInvitationOpen(Boolean(choices.length || invitation));
+    setFeedback('PASSWORD_CHANGED');
+  }
+
   async function resolveInvitation(form: FormData, intent?: string) {
     const decision = intent === 'decline' ? 'decline' : 'accept';
     const secret = invitation.trim();
-    if (secret ? !/^[A-Za-z0-9_-]{43}$/.test(secret) : !selected) throw new ApiError(400, 'INVITATION_UNAVAILABLE');
+    const lookup = !secret && !selected;
+    if (secret && !/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new ApiError(400, 'INVITATION_UNAVAILABLE');
     if (!supabaseClient) throw new ApiError(503, 'AUTH_UNAVAILABLE');
-    const email = (activate ? invitedEmail : read(form, 'email')).trim().toLowerCase();
+    const email = read(form, 'email').trim().toLowerCase();
     const password = read(form, 'password');
-    if (activate) {
-      const { data } = await supabaseClient.auth.getUser();
-      if (!data.user?.invited_at || !data.user.email_confirmed_at || data.user.email?.toLowerCase() !== email) {
-        throw new ApiError(401, 'CONFIRMED_PASSWORD_LOGIN_REQUIRED');
-      }
-      const result = await supabaseClient.auth.updateUser({ password });
-      if (result.error) throw new ApiError(400, 'ACTIVATION_FAILED');
-      setActivate(false);
-    }
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (error || !data.session || !data.user?.email_confirmed_at) {
       throw new ApiError(401, 'CONFIRMED_PASSWORD_LOGIN_REQUIRED');
     }
     try {
+      if (lookup) {
+        const { invitations } = await apiRequest<{ invitations: typeof choices }>('/api/invitations/lookup', {
+          method: 'POST', headers: workHeaders(data.session.access_token), body: {},
+        });
+        setChoices(invitations);
+        setSelected(invitations.length === 1 ? invitations[0].id : '');
+        if (!invitations.length) setFeedback('INVITATION_UNAVAILABLE');
+        return;
+      }
       await apiRequest('/api/invitations/' + decision, {
         method: 'POST', headers: workHeaders(data.session.access_token),
         body: { ...(secret ? { token: secret } : { invitation_id: selected }), first_name: read(form, 'firstName'), last_name: read(form, 'lastName') },
@@ -196,6 +232,21 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
             <label>{l('Ponovite novu lozinku', 'Repeat new password')}<input className={field} name="confirmation" type="password" autoComplete="new-password" minLength={12} required /></label>
             <button disabled={busy} className={primary}>{l('Promijeni lozinku', 'Change password')}</button>
           </form>
+        ) : recover ? (
+          <form key="recover" className="grid gap-3" onSubmit={submit(requestRecovery)}>
+            <h1>{l('Zaboravljena ili nepostavljena lozinka', 'Forgotten or unset password')}</h1>
+            <label>E-mail<input className={field} name="email" type="email" defaultValue={invitedEmail} required /></label>
+            <button disabled={busy} className={primary}>{l('Zatraži novu poveznicu', 'Request a new link')}</button>
+            <button type="button" className={secondary} onClick={() => { setRecover(false); setFeedback(null); }}>{l('Natrag', 'Back')}</button>
+          </form>
+        ) : invitationOpen && activate ? (
+          <form key="activation" className="grid gap-3" onSubmit={submit(setPassword)}>
+            <h1>{l('Postavljanje lozinke', 'Set password')} · {invitedEmail}</h1>
+            <label>{l('Nova lozinka (najmanje 12 znakova)', 'New password (at least 12 characters)')}<input className={field} name="password" type="password" autoComplete="new-password" minLength={12} required /></label>
+            <label>{l('Ponovite lozinku', 'Repeat password')}<input className={field} name="confirmation" type="password" autoComplete="new-password" required /></label>
+            <button disabled={busy} className={primary}>{l('Spremi lozinku', 'Save password')}</button>
+            <button disabled={busy} type="button" className={secondary} onClick={() => setActivate(false)}>{l('Koristi postojeću lozinku', 'Use existing password')}</button>
+          </form>
         ) : invitationOpen ? (
           <form className="grid gap-3" onSubmit={submit(resolveInvitation)}>
             <h1 className="text-xl font-semibold">{l('Pozivnica za školu', 'School invitation')}</h1>
@@ -207,18 +258,21 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
                 </select>
               </label>
             )}
-            <label>{choices.length ? l('Ili ručno unesite kod pozivnice', 'Or enter the invitation code manually') : l('Kod pozivnice', 'Invitation code')}<input className={field} value={invitation} onChange={(e) => setInvitation(e.target.value)} autoComplete="off" spellCheck={false} required={!selected} /></label>
-            {invitedEmail && <label className="flex items-center gap-2"><input type="checkbox" checked={activate} onChange={(e) => setActivate(e.target.checked)} />{l('Postavi lozinku za novi račun', 'Set a password for the new account')}</label>}
-            {activate ? <p>{invitedEmail}</p> : <label>E-mail<input className={field} name="email" type="email" defaultValue={snapshot?.user.email ?? invitedEmail} autoComplete="username" required /></label>}
-            <label>{l('Lozinka', 'Password')}<input className={field} name="password" type="password" autoComplete={activate ? 'new-password' : 'current-password'} minLength={activate ? 12 : undefined} required /></label>
-            <p className="text-sm">{l('Za prvi pristup unesite ime i prezime. Novi račun zahtijeva potvrdu e-maila iz Supabase pozivnice.', 'For first-time access, enter your first and last names. A new account requires email confirmation from the Supabase invitation.')}</p>
+            <label>{l('Kod pozivnice (neobavezno)', 'Invitation code (optional)')}<input className={field} value={invitation} onChange={(e) => setInvitation(e.target.value)} autoComplete="off" spellCheck={false} /></label>
+            <label>E-mail<input key={invitedEmail} className={field} name="email" type="email" defaultValue={invitedEmail || snapshot?.user.email} autoComplete="username" required onChange={() => { setChoices([]); setSelected(''); }} /></label>
+            <label>{l('Lozinka', 'Password')}<input className={field} name="password" type="password" autoComplete="current-password" required /></label>
+            {!invitation.trim() && !choices.length ? <>
+              <p>{l('Prijavite se za pregled aktivnih pozivnica bez koda.', 'Sign in to find active invitations without a code.')}</p>
+              <button disabled={busy} className={primary}>{l('Pronađi pozivnice', 'Find invitations')}</button>
+            </> : <>
+            <p className="text-sm">{l('Za prvi pristup obavezno unesite ime i prezime. Ako već imate račun, možete ostaviti polja prazna.', 'First and last names are required for first-time access only.')}</p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label>{l('Ime', 'First name')}<input className={field} name="firstName" autoComplete="given-name" maxLength={100} required={activate} /></label>
-              <label>{l('Prezime', 'Last name')}<input className={field} name="lastName" autoComplete="family-name" maxLength={100} required={activate} /></label>
+              <label>{l('Ime', 'First name')}<input className={field} name="firstName" autoComplete="given-name" maxLength={100} /></label>
+              <label>{l('Prezime', 'Last name')}<input className={field} name="lastName" autoComplete="family-name" maxLength={100} /></label>
               <button disabled={busy} className={primary} value="accept">{l('Prihvati pozivnicu', 'Accept invitation')}</button>
               <button disabled={busy} className={secondary} value="decline">{l('Odbij pozivnicu', 'Decline invitation')}</button>
-            </div>
-            <button className={secondary} disabled={busy} type="button" onClick={() => { setInvitationOpen(false); setChoices([]); setSelected(''); setInvitedEmail(''); setActivate(false); setFeedback(null); }}>{l('Natrag', 'Back')}</button>
+            </div></>}
+            <button className={secondary} disabled={busy} type="button" onClick={() => { setInvitationOpen(false); setInvitation(''); setChoices([]); setSelected(''); setInvitedEmail(''); setActivate(false); setFeedback(null); }}>{l('Natrag', 'Back')}</button>
           </form>
         ) : snapshot ? (
           <div className="grid gap-3">
@@ -242,7 +296,8 @@ export function WorkAccountView({ children }: { children: React.ReactNode }) {
           </form>
         )}
         <footer className="mt-4 flex flex-wrap gap-2">
-          {!invitationOpen && !passwordRequired && <button className={secondary} disabled={busy} onClick={() => { setFeedback(null); setInvitationOpen(true); }}>{l('Otvori pozivnicu', 'Open invitation')}</button>}
+          {!recover && !passwordRequired && <button className={secondary} disabled={busy} onClick={() => { setFeedback(null); setRecover(true); }}>{l('Nemate lozinku ili ste je zaboravili? Zatražite poveznicu', 'No password or forgot it? Request a link')}</button>}
+          {!recover && !invitationOpen && !passwordRequired && <button className={secondary} disabled={busy} onClick={() => { setFeedback(null); setInvitationOpen(true); }}>{l('Nastavi aktivaciju / otvori pozivnicu', 'Continue activation / open invitation')}</button>}
           {choosing && token && !invitationOpen && !passwordRequired &&
             <button className={secondary} disabled={busy} onClick={work.close}>{l('Povratak u radni kontekst', 'Return to workspace')}</button>}
           {snapshot && <button className={secondary} disabled={busy} onClick={() => { setFeedback(null); setInvitationOpen(false); void logout(); }}>{t.logout}</button>}
