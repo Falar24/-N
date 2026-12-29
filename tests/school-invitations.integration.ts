@@ -40,7 +40,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
      VALUES($1,$2,$3,0,1,$4,'SCHOOL_ADMIN',now()+interval '1 hour')`, [sessionId, admin, authSession, school]);
 
   const proof = (authUserId: string, email: string, id = randomUUID(), emailConfirmed = true): VerifiedSupabaseToken => ({
-    authUserId, email, emailConfirmed, invited: true, tokenJti: id, workSession: {
+    authUserId, email, emailConfirmed, invited: false, tokenJti: id, workSession: {
       id, passwordAuthenticatedAt: Math.floor(Date.now()/1000), expiresAt: Math.floor(Date.now()/1000)+600,
     },
   });
@@ -60,7 +60,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
     deleteAuthUser: async () => { throw new Error('Unexpected account deletion'); },
     sendAccountInvitation: async (email) => {
       assert.ok((await pool.query("SELECT 1 FROM public.school_invitations WHERE email=$1 AND status='pending'", [email])).rowCount);
-      sent.push(email); return 'sent';
+      sent.push(email); return sent.length === 1 ? 'unavailable' : 'sent';
     },
   };
   const app = express(); app.use(express.json(), createBusinessContextRouter(runtime, auth));
@@ -86,12 +86,13 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
   })).status,403);
   const first = await request('/invitations','admin',{email:' Parent@EXAMPLE.INVALID ',roles:['PARENT']});
   assert.equal(first.status,201,JSON.stringify(first.body));
-  assert.equal(first.body.authDelivery,'sent');
+  assert.equal(first.body.authDelivery,'unavailable');
   const issued = first.body.invitation;
   assert.equal(Date.parse(issued.expires_at)-Date.parse(issued.issued_at),7*86400000);
   assert.equal((await request('/invitations','admin',{email:'parent@example.invalid',roles:['PARENT']})).status,409);
   assert.equal((await request('/invitations','existing')).status,403);
   const replacement = await request('/invitations/'+issued.id+'/resend','admin',{});
+  assert.equal(replacement.body.authDelivery,'sent');
   assert.equal(replacement.status,201,JSON.stringify(replacement.body));
   assert.equal((await request('/invitations/accept','existing',{token:first.body.token})).status,404);
   assert.equal((await request('/invitations/accept','new',{token:replacement.body.token})).status,404);
@@ -105,14 +106,19 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
   const selection = { invitation_id:newInvite.body.invitation.id, first_name:'New', last_name:'Parent' };
   authTokens.set('callback', { ...authTokens.get('new')!, workSession:undefined });
   assert.equal((await request('/invitations/lookup','unconfirmed',{})).status,401);
+  const second = randomUUID();
+  await pool.query(`INSERT INTO public.school_invitations(id,school_id,email,issued_by,secret_hash)
+    SELECT $1,$2,'new@example.invalid',id,repeat('b',64) FROM public.users WHERE email='other@example.invalid'`,[second,otherSchool]);
+  await pool.query("INSERT INTO public.school_invitation_roles VALUES ($1,$2,'PARENT')",[otherSchool,second]);
   assert.deepEqual((await request('/invitations/lookup','callback',{})).body.invitations,
-    [{id:selection.invitation_id,school:'School A'}]);
+    [{id:selection.invitation_id,school:'School A'},{id:second,school:'School B'}]);
   assert.equal((await request('/invitations/accept','callback',selection)).status,401);
   assert.equal((await request('/invitations/accept','existing',selection)).status,404);
   assert.equal((await request('/invitations/accept','new',{...selection, token:newInvite.body.token})).status,400);
   assert.equal((await request('/invitations/accept','new',selection)).status,200);
   assert.equal((await request('/invitations/accept','new',selection)).status,404);
-  assert.deepEqual((await request('/invitations/lookup','new',{})).body.invitations,[]);
+  assert.deepEqual((await request('/invitations/lookup','new',{})).body.invitations,[{id:second,school:'School B'}]);
+  assert.equal((await request('/invitations/accept','new',{invitation_id:second})).status,200);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM public.users WHERE auth_user_id=$1',[freshAuth])).rows[0].n,1);
   const { rows: [activation] } = await pool.query(`
     SELECT (SELECT count(*)::int FROM public.school_coach_assignments WHERE user_id=u.id AND category_id=$2) AS assignments,
@@ -123,6 +129,7 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
   assert.equal((await request('/invitations/decline','new',{token:declined.body.token})).status,200);
   const revoked = await request('/invitations','admin',{email:'new@example.invalid',roles:['HEAD_COACH']});
   assert.equal((await request('/invitations/'+revoked.body.invitation.id+'/revoke','admin',{})).status,200);
+  assert.equal((await request('/invitations/accept','new',{invitation_id:revoked.body.invitation.id})).status,404);
   const expiring = await request('/invitations','admin',{email:'new@example.invalid',roles:['HEAD_COACH']});
   await pool.query("UPDATE public.school_invitations SET issued_at=now()-interval '8 days' WHERE id=$1",[expiring.body.invitation.id]);
   assert.equal((await request('/invitations/accept','new',{token:expiring.body.token})).status,404);
@@ -133,6 +140,11 @@ test('invitation lifecycle on PostgreSQL 17.12', async (t) => {
   assert.equal(sent.length,6);
   const pending = await request('/invitations','admin',{email:'parent@example.invalid',roles:['HEAD_COACH']});
   assert.equal(pending.status,201);
+  const additional = await request('/invitations','admin',{email:'new@example.invalid',roles:['ASSISTANT_COACH']});
+  assert.equal((await request('/invitations/accept','new',{invitation_id:additional.body.invitation.id})).status,200);
+  assert.deepEqual((await pool.query(`SELECT r.role FROM public.school_membership_roles r JOIN public.users u ON r.user_id=u.id
+    WHERE u.auth_user_id=$1 AND r.school_id=$2 ORDER BY r.role`,[freshAuth,school])).rows.map(r=>r.role),
+    ['ASSISTANT_COACH','HEAD_COACH','PARENT']);
   const deactivation = await pool.connect();
   try {
     await deactivation.query('BEGIN');

@@ -13,7 +13,7 @@ interface Invitation {
   id: string; email: string; roles: typeof schoolRoles[number][];
   status: string; expires_at: string; coaching_assignments: CoachAssignment[]; parent_links: ParentLink[];
 }
-interface InviteResult { invitation: Invitation; token?: string; authDelivery?: 'manual' | 'sent' | 'unavailable' }
+interface InviteResult { invitation: Invitation; token?: string; authDelivery?: 'manual' | 'sent' | 'rejected' | 'unavailable' }
 interface Directory { users: Member[]; invitations: Invitation[]; categories: CategoryOption[]; players: PlayerOption[] }
 
 function mustConfirmAdmin(member: Member) {
@@ -106,8 +106,12 @@ export function SchoolAdministration() {
         </form>
         {generated?.token && <div className="space-y-2 rounded-lg bg-slate-100 p-3 dark:bg-slate-800">
           <p role="status">{generated.authDelivery === 'sent'
-            ? l('Zatraženo je slanje pozivnice e-poštom. Kod služi za ručni unos.', 'An invitation email was requested. The code is for manual entry.')
-            : l('Auth dostava nije potvrđena. Podijelite kod izravno s pozvanim korisnikom.', 'Auth delivery was not confirmed. Share the code with the invitee directly.')}</p>
+            ? l('Pozivnica je izdana. Zahtjev za slanje e-pošte je prihvaćen. Isporuka nije potvrđena.', 'Invitation issued. Email request accepted. Delivery is unconfirmed.')
+            : generated.authDelivery === 'manual'
+              ? l('Pozivnica je izdana bez e-pošte. Predajte kod samo primatelju.', 'Invitation issued without email. Give the code only to the recipient.')
+              : generated.authDelivery === 'rejected'
+                ? l('Pozivnica je izdana, ali je zahtjev za slanje odbijen. Pokušajte kasnije putem „Ponovno izdaj”. Prethodni kod tada prestaje vrijediti.', 'Invitation issued. Email request rejected. Retry later using Reissue. This invalidates the previous code.')
+                : l('Pozivnica je izdana. Slanje nije potvrđeno. Pokušajte kasnije putem „Ponovno izdaj”.', 'Invitation issued. Email request unconfirmed. Retry later using Reissue.')}</p>
           <label>{l('Kod pozivnice', 'Invitation code')}<input className={input} readOnly value={generated.token} onFocus={(event) => event.currentTarget.select()} /></label>
           <button type="button" className={button} onClick={() => setGenerated(undefined)}>{l('Sakrij kod', 'Hide code')}</button>
         </div>}

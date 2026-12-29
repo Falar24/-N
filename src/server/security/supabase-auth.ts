@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { UserRole } from '../../shared/types.ts';
 
+export type InvitationDelivery = 'manual' | 'sent' | 'rejected' | 'unavailable';
+
+function deliveryFailure(status?: number): InvitationDelivery {
+  return status && status >= 400 && status < 500 ? 'rejected' : 'unavailable';
+}
+
 export interface VerifiedSupabaseToken {
   authUserId: string;
   email: string | null;
@@ -51,7 +57,7 @@ export interface SupabaseAuthProvider {
   updateAuthUser(authUserId: string, params: UpdateSupabaseUserParams): Promise<void>;
   deleteAuthUser(authUserId: string): Promise<void>;
   sendAccountConfirmation?(email: string): Promise<void>;
-  sendAccountInvitation?(email: string): Promise<'manual' | 'sent' | 'unavailable'>;
+  sendAccountInvitation?(email: string): Promise<InvitationDelivery>;
 }
 
 function extractJwtRevocationId(token: string): string {
@@ -205,11 +211,34 @@ export class EnvSupabaseAuthProvider implements SupabaseAuthProvider {
     };
   }
 
-  public async sendAccountInvitation(email: string): Promise<'manual' | 'sent' | 'unavailable'> {
+  public async sendAccountInvitation(email: string): Promise<InvitationDelivery> {
     if (!this.invitationRedirect) return 'manual';
     if (!this.canProvisionUsers() || new URL(this.invitationRedirect).protocol !== 'https:') return 'unavailable';
-    const { error } = await this.getAdminClient().auth.admin.inviteUserByEmail(email, { redirectTo: this.invitationRedirect });
-    return error ? 'unavailable' : 'sent';
+    const admin = this.getAdminClient().auth.admin;
+    const address = email.trim().toLowerCase();
+    const sendLink = async (): Promise<InvitationDelivery> => {
+      const { error } = await this.getVerifierClient().auth.signInWithOtp({
+        email: address, options: { shouldCreateUser: false, emailRedirectTo: this.invitationRedirect },
+      });
+      return error ? deliveryFailure(error.status) : 'sent';
+    };
+
+    // The Admin SDK has no getUserByEmail. Keep the directory server-side
+    // and fail closed if a page cannot be read.
+    const perPage = 200;
+    for (let page = 1; ; page++) {
+      const { data, error } = await admin.listUsers({ page, perPage });
+      if (error) return 'unavailable';
+      if (data.users.some(user => user.email?.trim().toLowerCase() === address)) return sendLink();
+      if (!data.users.length || (!data.nextPage && data.users.length < perPage)) break;
+    }
+    const { error } = await admin.inviteUserByEmail(address, { redirectTo: this.invitationRedirect });
+    if (!error) return 'sent';
+    // Registration can race the directory read. Other 422s are not duplicates.
+    if (error.status === 422 && (error.code === 'email_exists' || error.code === 'user_already_exists')) {
+      return sendLink();
+    }
+    return deliveryFailure(error.status);
   }
 
   public async sendAccountConfirmation(email: string): Promise<void> {
